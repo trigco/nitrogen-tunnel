@@ -33,6 +33,9 @@ class GoTunnelEngine : TunnelEngine {
     @Volatile
     private var userStopped = false
 
+    @Volatile
+    private var currentResolver: String = ""
+
     private val callback = object : Callback {
         override fun onState(state: String, message: String, recordType: String) {
             when (state) {
@@ -42,9 +45,15 @@ class GoTunnelEngine : TunnelEngine {
                     message = message,
                 )
                 Mobile.StateConnected -> _status.value = TunnelStatus(
+                    // Only the Go session-established callback may set
+                    // CONNECTED; the message names the exact record
+                    // type, transport and resolver that worked.
                     TunnelState.CONNECTED,
                     activeRecordType = recordType.uppercase().ifEmpty { null },
-                    message = "SOCKS5 ready at 127.0.0.1:1080",
+                    message = "Connected via " +
+                        "${recordType.uppercase().ifEmpty { "DNS" }} · " +
+                        "${profile?.transport?.name ?: ""} · resolver " +
+                        "$currentResolver · SOCKS5 127.0.0.1:1080",
                 )
                 Mobile.StateDisconnected -> {
                     if (_status.value.state != TunnelState.ERROR) {
@@ -106,6 +115,7 @@ class GoTunnelEngine : TunnelEngine {
     private fun startWithResolver(profile: TunnelProfile, index: Int) {
         val resolvers = profile.activeResolvers()
         val resolver = resolvers.getOrNull(index)?.address ?: profile.resolver
+        currentResolver = resolver
         val config = JSONObject().apply {
             put("domain", profile.domain)
             put("publicKey", profile.publicKey)

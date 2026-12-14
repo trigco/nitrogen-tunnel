@@ -1,12 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash mark: full-bleed brand gradient, big rings + bolt centred.
+     Android 12+ masks this into a circle; pre-12 shows it as-is. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="288dp"
     android:height="288dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <path android:pathData="M0,0h288v288h-288z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startColor="#03231E"
+                android:centerColor="#006B5E"
+                android:endColor="#00A67E"
+                android:angle="135"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#268FF0CE"
+        android:pathData="M288,0 m-120,0 a120,120 0 1,0 240,0 a120,120 0 1,0 -240,0" />
+    <path
+        android:strokeColor="#4DFFFFFF"
+        android:strokeWidth="7"
+        android:fillColor="#00000000"
+        android:pathData="M144,144 m-72,0 a72,72 0 1,0 144,0 a72,72 0 1,0 -144,0" />
+    <path
+        android:strokeColor="#8CFFFFFF"
+        android:strokeWidth="8"
+        android:fillColor="#00000000"
+        android:pathData="M144,144 m-50,0 a50,50 0 1,0 100,0 a50,50 0 1,0 -100,0" />
+    <path
+        android:strokeColor="#E6FFFFFF"
+        android:strokeWidth="8"
+        android:fillColor="#00000000"
+        android:pathData="M144,144 m-29,0 a29,29 0 1,0 58,0 a29,29 0 1,0 -58,0" />
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,22 L76,30 L76,52 C76,68 66,79 54,86 C42,79 32,68 32,52 L32,30 Z" />
-    <path
-        android:fillColor="#006B5E"
-        android:pathData="M58,36 L44,58 L52,58 L48,74 L64,50 L55,50 Z" />
+        android:pathData="M157,106 L122,152 L139,152 L128,184 L167,134 L147,134 Z" />
 </vector>

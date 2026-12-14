@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brand gradient: deep teal -> emerald, diagonal. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startColor="#04332C"
+                android:centerColor="#006B5E"
+                android:endColor="#00A67E"
+                android:angle="135"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <!-- Soft glow top-right -->
+    <path
+        android:fillColor="#2E8FF0CE"
+        android:pathData="M108,0 m-46,0 a46,46 0 1,0 92,0 a46,46 0 1,0 -92,0" />
+</vector>

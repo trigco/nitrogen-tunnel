@@ -38,6 +38,52 @@ class NitrogenVpnService : VpnService() {
     @Volatile
     private var running = false
 
+    // Resolver failover state (mirrors GoTunnelEngine): the selected
+    // resolvers are tried in order, primary first; if the Go core
+    // errors before a session is established, the next resolver is
+    // started. Once connected, no resolver switching happens.
+    @Volatile
+    private var config: VpnConfig? = null
+
+    @Volatile
+    private var resolverIndex = 0
+
+    @Volatile
+    private var sessionEstablished = false
+
+    @Volatile
+    private var switchingResolver = false
+
+    @Volatile
+    private var userStopped = false
+
+    private data class VpnConfig(
+        val domain: String,
+        val publicKey: String,
+        val resolvers: List<String>,
+        val transport: String,
+        val recordTypes: List<String>,
+    ) {
+        fun toJson(resolver: String): String = JSONObject().apply {
+            put("domain", domain)
+            put("publicKey", publicKey)
+            put("resolver", resolver)
+            put("transport", transport)
+            put("recordTypes", JSONArray(recordTypes))
+            put("socksAddr", "127.0.0.1:1080")
+            // 6s per record type so failover stays fast.
+            put("connectTimeoutSeconds", 6)
+        }.toString()
+
+        fun toSavedJson(): String = JSONObject().apply {
+            put("domain", domain)
+            put("publicKey", publicKey)
+            put("resolvers", JSONArray(resolvers))
+            put("transport", transport)
+            put("recordTypes", JSONArray(recordTypes))
+        }.toString()
+    }
+
     @Volatile
     private var resolverLabel: String = "8.8.8.8"
 
@@ -49,23 +95,71 @@ class NitrogenVpnService : VpnService() {
 
     private val callback = object : Callback {
         override fun onState(state: String, message: String, recordType: String) {
+            // Ignore callbacks from the attempt we are tearing down
+            // while switching resolvers.
+            if (switchingResolver) return
             val type = recordType.uppercase().ifEmpty { null }
             if (type != null) activeRecordType = type
-            _status.value = when (state) {
-                Mobile.StateConnecting -> TunnelStatus(
+            when (state) {
+                Mobile.StateConnecting -> _status.value = TunnelStatus(
                     TunnelState.CONNECTING,
                     activeRecordType = type,
                     message = message,
                 )
-                Mobile.StateConnected -> TunnelStatus(
-                    TunnelState.CONNECTED,
-                    activeRecordType = type,
-                    message = "VPN active - all traffic via DNS tunnel",
-                )
-                Mobile.StateError -> TunnelStatus(TunnelState.ERROR, message = message)
-                else -> TunnelStatus(message = message)
+                Mobile.StateConnected -> {
+                    // Only the Go core's session-established callback
+                    // may produce CONNECTED — never simulated here.
+                    sessionEstablished = true
+                    _status.value = TunnelStatus(
+                        TunnelState.CONNECTED,
+                        activeRecordType = type,
+                        message = "Connected via ${type ?: "DNS"} · " +
+                            "$transportLabel · resolver $resolverLabel",
+                    )
+                }
+                Mobile.StateError -> {
+                    if (!sessionEstablished && tryNextResolver(message)) {
+                        updateNotification()
+                        return
+                    }
+                    _status.value = TunnelStatus(TunnelState.ERROR, message = message)
+                }
+                else -> {
+                    if (_status.value.state != TunnelState.ERROR) {
+                        _status.value = TunnelStatus(message = message)
+                    }
+                }
             }
             updateNotification()
+        }
+    }
+
+    /**
+     * Starts the Go core with the next selected resolver after a
+     * pre-connect error. The TUN interface stays up; tun2socks keeps
+     * pointing at the same local SOCKS endpoint. Returns false when
+     * no resolvers remain.
+     */
+    private fun tryNextResolver(errorMessage: String): Boolean {
+        val cfg = config ?: return false
+        if (userStopped) return false
+        if (resolverIndex + 1 >= cfg.resolvers.size) return false
+        resolverIndex += 1
+        val next = cfg.resolvers[resolverIndex]
+        resolverLabel = next
+        _status.value = TunnelStatus(
+            TunnelState.CONNECTING,
+            message = "Resolver failed ($errorMessage), trying $next…",
+        )
+        switchingResolver = true
+        return try {
+            try { Mobile.stop() } catch (_: Exception) {}
+            Mobile.start(cfg.toJson(next), callback)
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            switchingResolver = false
         }
     }
 
@@ -77,12 +171,16 @@ class NitrogenVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val configJson = configFromIntent(intent) ?: lastSavedConfig()
-        if (configJson == null) {
+        val cfg = configFromIntent(intent) ?: lastSavedConfig()
+        if (cfg == null) {
             stopSelf()
             return START_NOT_STICKY
         }
-        saveConfig(configJson)
+        config = cfg
+        saveConfig(cfg.toSavedJson())
+        userStopped = false
+        resolverIndex = 0
+        sessionEstablished = false
 
         if (running && Mobile.isRunning()) {
             startForegroundWithNotification()
@@ -91,12 +189,14 @@ class NitrogenVpnService : VpnService() {
 
         startForegroundWithNotification()
         try {
-            val config = JSONObject(configJson)
-            resolverLabel = config.optString("resolver", resolverLabel)
-            transportLabel = config.optString("transport", "udp").uppercase()
-            _status.value = TunnelStatus(TunnelState.CONNECTING, message = "Starting VPN...")
+            resolverLabel = cfg.resolvers.firstOrNull() ?: "8.8.8.8"
+            transportLabel = cfg.transport.uppercase()
+            _status.value = TunnelStatus(
+                TunnelState.CONNECTING,
+                message = "Connecting via $resolverLabel ($transportLabel)…",
+            )
             updateNotification()
-            Mobile.start(configJson, callback)
+            Mobile.start(cfg.toJson(resolverLabel), callback)
 
             val builder = Builder()
                 .setSession("Nitrogen Tunnel")
@@ -145,7 +245,9 @@ class NitrogenVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        userStopped = true
         running = false
+        sessionEstablished = false
         try { Mobile.stopTun() } catch (_: Exception) {}
         try { Mobile.stop() } catch (_: Exception) {}
         tun?.close()
@@ -155,24 +257,23 @@ class NitrogenVpnService : VpnService() {
         }
     }
 
-    private fun configFromIntent(intent: Intent?): String? {
+    private fun configFromIntent(intent: Intent?): VpnConfig? {
         if (intent == null || !intent.hasExtra(EXTRA_DOMAIN)) return null
-        return JSONObject().apply {
-            put("domain", intent.getStringExtra(EXTRA_DOMAIN) ?: "v.nitrogen.bond")
-            put("publicKey", intent.getStringExtra(EXTRA_PUBLIC_KEY) ?: "")
-            put("resolver", intent.getStringExtra(EXTRA_RESOLVER) ?: "8.8.8.8")
-            put("transport", intent.getStringExtra(EXTRA_TRANSPORT) ?: "udp")
-            put(
-                "recordTypes",
-                JSONArray(
-                    (intent.getStringExtra(EXTRA_RECORD_TYPES) ?: "TXT")
-                        .split(",").filter { it.isNotBlank() },
-                ),
-            )
-            put("socksAddr", "127.0.0.1:1080")
-            // 6s per record type so failover stays fast.
-            put("connectTimeoutSeconds", 6)
-        }.toString()
+        // EXTRA_RESOLVERS: comma-joined, primary first (failover order).
+        // EXTRA_RESOLVER kept as a single-resolver fallback.
+        val resolvers = (intent.getStringExtra(EXTRA_RESOLVERS) ?: "")
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty {
+                listOf(intent.getStringExtra(EXTRA_RESOLVER) ?: "8.8.8.8")
+            }
+        return VpnConfig(
+            domain = intent.getStringExtra(EXTRA_DOMAIN) ?: "v.nitrogen.bond",
+            publicKey = intent.getStringExtra(EXTRA_PUBLIC_KEY) ?: "",
+            resolvers = resolvers,
+            transport = intent.getStringExtra(EXTRA_TRANSPORT) ?: "udp",
+            recordTypes = (intent.getStringExtra(EXTRA_RECORD_TYPES) ?: "TXT")
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() },
+        )
     }
 
     private fun saveConfig(configJson: String) {
@@ -182,8 +283,30 @@ class NitrogenVpnService : VpnService() {
             .apply()
     }
 
-    private fun lastSavedConfig(): String? =
-        getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_LAST_CONFIG, null)
+    private fun lastSavedConfig(): VpnConfig? {
+        val json = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getString(KEY_LAST_CONFIG, null) ?: return null
+        return try {
+            val obj = JSONObject(json)
+            fun stringList(key: String): List<String> {
+                val array = obj.optJSONArray(key) ?: return emptyList()
+                return (0 until array.length()).map { array.optString(it) }
+                    .filter { it.isNotEmpty() }
+            }
+            val resolvers = stringList("resolvers").ifEmpty {
+                listOf(obj.optString("resolver", "8.8.8.8"))
+            }
+            VpnConfig(
+                domain = obj.optString("domain", "v.nitrogen.bond"),
+                publicKey = obj.optString("publicKey", ""),
+                resolvers = resolvers,
+                transport = obj.optString("transport", "udp"),
+                recordTypes = stringList("recordTypes").ifEmpty { listOf("TXT") },
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun startForegroundWithNotification() {
         val notification = buildNotification()
@@ -282,6 +405,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_DOMAIN = "domain"
         const val EXTRA_PUBLIC_KEY = "publicKey"
         const val EXTRA_RESOLVER = "resolver"
+        const val EXTRA_RESOLVERS = "resolvers"
         const val EXTRA_TRANSPORT = "transport"
         const val EXTRA_RECORD_TYPES = "recordTypes"
         private const val NOTIFICATION_ID = 1

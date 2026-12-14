@@ -104,15 +104,23 @@ class MainViewModel(
     // ---- Resolvers ------------------------------------------------------
 
     /**
-     * Adds a custom resolver and selects it. Returns false when the
-     * address is blank, contains spaces, or is already in the list.
+     * Adds a custom resolver, selects it AND makes it primary, so the
+     * very next connect actually uses it (previously it was only added
+     * to the rotation and the old primary kept being tried first, so
+     * custom resolvers appeared to never connect). Returns false when
+     * the address is blank, contains spaces, or is already listed.
      */
     fun addResolver(name: String, address: String): Boolean {
         val cleanAddress = address.trim()
         if (cleanAddress.isEmpty() || cleanAddress.any { it.isWhitespace() }) return false
         val profile = _profile.value
-        if (profile.resolvers.any { it.address.equals(cleanAddress, ignoreCase = true) }) {
-            return false
+        val existing = profile.resolvers.firstOrNull {
+            it.address.equals(cleanAddress, ignoreCase = true)
+        }
+        if (existing != null) {
+            // Already listed: just make it primary + selected.
+            setPrimaryResolver(existing.address)
+            return true
         }
         val entry = ResolverEntry(
             name = name.trim().ifEmpty { cleanAddress },
@@ -124,7 +132,8 @@ class MainViewModel(
             it.copy(
                 resolvers = it.resolvers + entry,
                 selectedResolvers = selected,
-                resolver = if (it.selectedResolvers.isEmpty()) cleanAddress else it.resolver,
+                // New custom resolver becomes primary immediately.
+                resolver = cleanAddress,
             )
         }
         return true
@@ -182,15 +191,35 @@ class MainViewModel(
         profile.copy(selectedResolvers = emptySet())
     }
 
-    /** Legacy single-resolver setter (Settings field); keeps selection in sync. */
+    /**
+     * Primary-resolver setter (Settings field). The typed address
+     * becomes primary and selected; if it is not a known entry yet it
+     * is added as a custom resolver so it shows in the Resolvers tab
+     * and is genuinely used on the next connect. Blank input is
+     * ignored so a half-typed field cannot wipe the primary.
+     */
     fun setResolver(resolver: String) = update { profile ->
-        val known = profile.resolvers.any { it.address == resolver }
-        profile.copy(
-            resolver = resolver,
-            selectedResolvers =
-                if (known) profile.selectedResolvers + resolver
-                else profile.selectedResolvers,
-        )
+        val clean = resolver.trim()
+        if (clean.isEmpty() || clean.any { it.isWhitespace() }) {
+            profile
+        } else {
+            val known = profile.resolvers.any {
+                it.address.equals(clean, ignoreCase = true)
+            }
+            profile.copy(
+                resolver = clean,
+                resolvers = if (known) {
+                    profile.resolvers
+                } else {
+                    profile.resolvers + ResolverEntry(
+                        name = clean,
+                        address = clean,
+                        custom = true,
+                    )
+                },
+                selectedResolvers = profile.selectedResolvers + clean,
+            )
+        }
     }
 
     // ---- Profile fields ---------------------------------------------------
