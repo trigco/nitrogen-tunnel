@@ -177,6 +177,11 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                     onToggle = ::toggleConnection,
                     onOpenRecords = { tab = 1 },
                     onOpenResolvers = { tab = 2 },
+                    onToggleMode = {
+                        viewModel.setMode(
+                            if (profile.mode == TunnelMode.VPN) TunnelMode.SOCKS else TunnelMode.VPN
+                        )
+                    },
                 )
                 1 -> RecordsScreen(
                     selected = profile.recordTypes,
@@ -206,6 +211,7 @@ private fun HomeScreen(
     onToggle: () -> Unit,
     onOpenRecords: () -> Unit,
     onOpenResolvers: () -> Unit,
+    onToggleMode: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val (buttonColor, onButtonColor) = when (state) {
@@ -327,9 +333,10 @@ private fun HomeScreen(
                     )
                     InfoCard(
                         icon = Icons.Filled.Shield,
-                        label = "Mode",
+                        label = "Mode (tap to switch)",
                         value = profile.mode.name,
                         modifier = Modifier.weight(1f),
+                        onClick = onToggleMode,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

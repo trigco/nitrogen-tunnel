@@ -30,7 +30,7 @@ data class TunnelProfile(
      */
     val selectedResolvers: Set<String> = setOf("8.8.8.8", "1.1.1.1"),
     val transport: Transport = Transport.UDP,
-    val mode: TunnelMode = TunnelMode.SOCKS,
+    val mode: TunnelMode = TunnelMode.VPN,
     /** Multi-select: the engine rotates / fails over across these types. */
     val recordTypes: Set<String> = RecordTypes.recommended,
 ) {
