@@ -1,8 +1,10 @@
 package com.trigco.nitrogen.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.trigco.nitrogen.core.GoTunnelEngine
+import com.trigco.nitrogen.data.ProfileStore
 import com.trigco.nitrogen.core.TunnelEngine
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.model.RecordTypes
@@ -16,16 +18,64 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class MainViewModel(
-    private val engine: TunnelEngine = GoTunnelEngine(),
-) : ViewModel() {
+    application: Application,
+    private val engine: TunnelEngine,
+) : AndroidViewModel(application) {
+
+    // Secondary constructor so the default AndroidViewModel factory works.
+    constructor(application: Application) : this(application, GoTunnelEngine())
+
+    private val store = ProfileStore(application)
 
     private val _profile = MutableStateFlow(TunnelProfile())
     val profile: StateFlow<TunnelProfile> = _profile.asStateFlow()
 
     val status = engine.status
 
+    /** True once the saved profile has been loaded (or found absent). */
+    @Volatile
+    private var loaded = false
+
+    /** True if the user edited before loading finished; keep their edit. */
+    @Volatile
+    private var editedBeforeLoad = false
+
+    init {
+        viewModelScope.launch {
+            val saved = try {
+                store.load()
+            } catch (_: Exception) {
+                null
+            }
+            if (saved != null && !editedBeforeLoad) {
+                _profile.value = saved
+            }
+            loaded = true
+            // Persist whatever we ended up with so first-run defaults and
+            // any pre-load edit are stored too.
+            persist(_profile.value)
+        }
+    }
+
+    private fun persist(profile: TunnelProfile) {
+        viewModelScope.launch {
+            try {
+                store.save(profile)
+            } catch (_: Exception) {
+                // Persistence failure must never crash the UI.
+            }
+        }
+    }
+
     private fun update(transform: (TunnelProfile) -> TunnelProfile) {
-        _profile.value = transform(_profile.value)
+        val next = transform(_profile.value)
+        if (next == _profile.value) return
+        _profile.value = next
+        if (loaded) {
+            persist(next)
+        } else {
+            editedBeforeLoad = true
+        }
     }
 
     // ---- Record types ---------------------------------------------------
@@ -70,11 +120,13 @@ class MainViewModel(
             custom = true,
         )
         val selected = profile.selectedResolvers + cleanAddress
-        _profile.value = profile.copy(
-            resolvers = profile.resolvers + entry,
-            selectedResolvers = selected,
-            resolver = if (profile.selectedResolvers.isEmpty()) cleanAddress else profile.resolver,
-        )
+        update {
+            it.copy(
+                resolvers = it.resolvers + entry,
+                selectedResolvers = selected,
+                resolver = if (it.selectedResolvers.isEmpty()) cleanAddress else it.resolver,
+            )
+        }
         return true
     }
 

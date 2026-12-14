@@ -11,3 +11,8 @@
 # Built by gomobile in CI / locally, not committed
 app/libs/*.aar
 gradle/wrapper/gradle-wrapper.jar
+
+# Signing secrets: never commit
+*.keystore
+*.jks
+keystore.properties

@@ -1,6 +1,6 @@
 package com.trigco.nitrogen.model
 
-enum class Transport { UDP, DOH, DOT }
+enum class Transport { UDP, TCP, DOH, DOT }
 enum class TunnelMode { SOCKS, VPN }
 
 /** One DNS resolver the user can pick for tunnel traffic. */

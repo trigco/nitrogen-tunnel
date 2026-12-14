@@ -1,6 +1,9 @@
 package com.trigco.nitrogen.ui
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Intent
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -38,7 +42,12 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -49,6 +58,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,13 +78,16 @@ import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,15 +95,21 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.trigco.nitrogen.BuildConfig
 import com.trigco.nitrogen.core.TunnelState
+import com.trigco.nitrogen.core.UpdateInfo
+import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.model.Carrier
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.service.NitrogenVpnService
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,10 +129,23 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
             putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
             putExtra(
                 NitrogenVpnService.EXTRA_RECORD_TYPES,
-                profile.recordTypes.joinToString(",")
+                RecordTypes.orderedForConnect(profile.recordTypes).joinToString(",")
             )
         }
-        context.startService(intent)
+        ContextCompat.startForegroundService(context, intent)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -484,9 +520,13 @@ private fun RecordsScreen(
         if (q.isEmpty()) {
             RecordTypes.all
         } else {
-            RecordTypes.all.filter { it.name.contains(q, ignoreCase = true) }
+            RecordTypes.all.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    carrierShortLabel(it.carrier).contains(q, ignoreCase = true)
+            }
         }
     }
+    val colors = MaterialTheme.colorScheme
 
     Column(Modifier.fillMaxSize()) {
         // Fixed header: stays visible while the grid scrolls.
@@ -497,17 +537,18 @@ private fun RecordsScreen(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                "36 types on one domain. Selected types are tried in order " +
-                    "with automatic failover.",
+                "36 types on one domain. Selected types are tried with " +
+                    "automatic failover — recommended types go first, " +
+                    "6 seconds each.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
+            // M3 pill search field.
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                label = { Text("Search record types") },
-                placeholder = { Text("e.g. TXT, HTTPS, DS…") },
+                placeholder = { Text("Search record types") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = if (query.isNotEmpty()) {
                     {
@@ -519,18 +560,59 @@ private fun RecordsScreen(
                     null
                 },
                 singleLine = true,
+                shape = RoundedCornerShape(50),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = colors.surfaceContainerHigh,
+                    unfocusedContainerColor = colors.surfaceContainerHigh,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${selected.size} of ${RecordTypes.all.size} selected",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.weight(1f),
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AssistChip(
+                    onClick = {},
+                    label = {
+                        Text("${selected.size} of ${RecordTypes.all.size} selected")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
                 )
-                TextButton(onClick = onRecommended) { Text("Recommended") }
-                TextButton(onClick = onAll) { Text("All") }
-                TextButton(onClick = onClear) { Text("Clear") }
+                Spacer(Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selected == RecordTypes.recommended,
+                    onClick = onRecommended,
+                    label = { Text("Recommended") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+                FilterChip(
+                    selected = selected.size == RecordTypes.all.size,
+                    onClick = onAll,
+                    label = { Text("All 36") },
+                )
+                FilterChip(
+                    selected = selected.isEmpty(),
+                    onClick = onClear,
+                    label = { Text("Clear") },
+                )
             }
         }
         HorizontalDivider()
@@ -539,15 +621,15 @@ private fun RecordsScreen(
             columns = GridCells.Fixed(3),
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (filtered.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(
                         "No record type matches “$query”.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.onSurfaceVariant,
                     )
                 }
             }
@@ -558,7 +640,7 @@ private fun RecordsScreen(
                     Text(
                         carrier.label,
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = colors.primary,
                         modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                     )
                 }
@@ -566,23 +648,23 @@ private fun RecordsScreen(
                     val isSelected = type.name in selected
                     Surface(
                         onClick = { onToggle(type.name) },
-                        shape = MaterialTheme.shapes.medium,
+                        shape = RoundedCornerShape(16.dp),
                         color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
+                            colors.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant
+                            colors.surfaceContainerHigh
                         },
                         contentColor = if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                            colors.onPrimaryContainer
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            colors.onSurfaceVariant
                         },
                         border = if (isSelected) {
-                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                            BorderStroke(1.5.dp, colors.primary)
                         } else {
-                            null
+                            BorderStroke(1.dp, colors.outlineVariant)
                         },
-                        modifier = Modifier.height(72.dp),
+                        modifier = Modifier.height(80.dp),
                     ) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -595,9 +677,25 @@ private fun RecordsScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (isSelected) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.primary,
+                                        contentColor = colors.onPrimary,
+                                        modifier = Modifier.size(18.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = "Selected",
+                                            modifier = Modifier
+                                                .padding(2.dp)
+                                                .size(14.dp),
+                                        )
+                                    }
+                                } else if (type.recommended) {
                                     Icon(
-                                        Icons.Filled.Check,
-                                        contentDescription = "Selected",
+                                        Icons.Filled.Star,
+                                        contentDescription = "Recommended",
+                                        tint = colors.tertiary,
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
@@ -617,6 +715,7 @@ private fun RecordsScreen(
         }
     }
 }
+
 
 // ---------------------------------------------------------------------------
 // Resolvers
@@ -768,85 +867,422 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
+    val context = LocalContext.current
+    var showUpdateSheet by remember { mutableStateOf(false) }
+
     LazyColumn(
-        Modifier.fillMaxSize().padding(16.dp),
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
             Text(
-                "Profile",
+                "Settings",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
-        }
-        item {
-            OutlinedTextField(
-                value = profile.domain,
-                onValueChange = viewModel::setDomain,
-                label = { Text("Tunnel domain") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
+            Text(
+                "Changes save automatically and survive restarts.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        item { SectionHeader(Icons.Filled.Language, "Profile") }
         item {
-            OutlinedTextField(
-                value = profile.publicKey,
-                onValueChange = viewModel::setPublicKey,
-                label = { Text("Server public key (hex)") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
-            Column {
+            SettingsCard {
                 OutlinedTextField(
-                    value = profile.resolver,
-                    onValueChange = viewModel::setResolver,
-                    label = { Text("Primary resolver") },
+                    value = profile.domain,
+                    onValueChange = viewModel::setDomain,
+                    label = { Text("Tunnel domain") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = profile.publicKey,
+                    onValueChange = viewModel::setPublicKey,
+                    label = { Text("Server public key (hex)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Column {
+                    OutlinedTextField(
+                        value = profile.resolver,
+                        onValueChange = viewModel::setResolver,
+                        label = { Text("Primary resolver") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "${profile.selectedResolvers.size} resolver(s) selected for " +
+                            "rotation — manage them in the Resolvers tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item { SectionHeader(Icons.Filled.SwapHoriz, "Transport") }
+        item {
+            SettingsCard {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    Transport.entries.forEachIndexed { index, transport ->
+                        SegmentedButton(
+                            selected = profile.transport == transport,
+                            onClick = { viewModel.setTransport(transport) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                Transport.entries.size,
+                            ),
+                        ) { Text(transport.name) }
+                    }
+                }
                 Text(
-                    "${profile.selectedResolvers.size} resolver(s) selected for " +
-                        "rotation — manage them in the Resolvers tab.",
+                    when (profile.transport) {
+                        Transport.UDP -> "DNS over UDP — fastest, works on most networks."
+                        Transport.TCP -> "DNS over TCP — use when UDP is blocked or " +
+                            "answers are truncated."
+                        Transport.DOH -> "DNS over HTTPS — encrypted, blends with web traffic."
+                        Transport.DOT -> "DNS over TLS — encrypted on port 853."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+
+        item { SectionHeader(Icons.Filled.Shield, "Mode") }
         item {
-            Text("Transport", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                Transport.entries.forEachIndexed { index, transport ->
-                    SegmentedButton(
-                        selected = profile.transport == transport,
-                        onClick = { viewModel.setTransport(transport) },
-                        shape = SegmentedButtonDefaults.itemShape(index, Transport.entries.size),
-                    ) { Text(transport.name) }
+            SettingsCard {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    TunnelMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = profile.mode == mode,
+                            onClick = { viewModel.setMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                TunnelMode.entries.size,
+                            ),
+                        ) { Text(mode.name) }
+                    }
+                }
+                Text(
+                    if (profile.mode == TunnelMode.VPN) {
+                        "VPN: all device traffic goes through the DNS tunnel."
+                    } else {
+                        "SOCKS: only apps pointed at 127.0.0.1:1080 use the tunnel."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings
+                                        .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:${context.packageName}"),
+                                ),
+                            )
+                        } catch (_: Exception) {
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.BatterySaver, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Allow background (stop auto-disconnect)")
                 }
             }
         }
+
+        item { SectionHeader(Icons.Filled.Tune, "App") }
         item {
-            Text("Mode", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                TunnelMode.entries.forEachIndexed { index, mode ->
-                    SegmentedButton(
-                        selected = profile.mode == mode,
-                        onClick = { viewModel.setMode(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(index, TunnelMode.entries.size),
-                    ) { Text(mode.name) }
+            SettingsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Nitrogen Tunnel",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Version ${BuildConfig.VERSION_NAME} " +
+                                "(${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(onClick = { showUpdateSheet = true }) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null)
+                        Spacer(Modifier.size(8.dp))
+                        Text("Check for updates")
+                    }
                 }
+                HorizontalDivider()
+                Text(
+                    "About: DNS tunnel client for the VayDNS fork " +
+                        "(github.com/trigco/vaydns) with 36 record types on " +
+                        "one domain. DNSSEC: nitrogen.bond is signed (DS at " +
+                        "registrar, Cloudflare active); delegated tunnel " +
+                        "subdomains stay unsigned by design, so all record " +
+                        "types keep working through validating resolvers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        item {
+    }
+
+    if (showUpdateSheet) {
+        UpdateSheet(onDismiss = { showUpdateSheet = false })
+    }
+}
+
+@Composable
+private fun SectionHeader(icon: ImageVector, title: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(content: @Composable () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// In-app updater sheet
+// ---------------------------------------------------------------------------
+
+private sealed interface UpdateUiState {
+    data object Checking : UpdateUiState
+    data class Available(val info: UpdateInfo) : UpdateUiState
+    data class UpToDate(val info: UpdateInfo) : UpdateUiState
+    data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpdateSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Checking) }
+    var retryKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(retryKey) {
+        state = UpdateUiState.Checking
+        state = try {
+            val info = Updater.checkLatest()
+            if (Updater.isNewer(info.version, BuildConfig.VERSION_NAME)) {
+                UpdateUiState.Available(info)
+            } else {
+                UpdateUiState.UpToDate(info)
+            }
+        } catch (e: Exception) {
+            UpdateUiState.Error(e.message ?: "Could not check for updates")
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.size(12.dp))
+                Text(
+                    "App update",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Text(
-                "DNSSEC: nitrogen.bond is signed (DS at registrar, Cloudflare active). " +
-                    "Delegated tunnel subdomains stay unsigned by design, so all " +
-                    "36 record types keep working through validating resolvers.",
-                style = MaterialTheme.typography.bodySmall,
+                "Installed version ${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            when (val current = state) {
+                is UpdateUiState.Checking -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(12.dp))
+                        Text("Checking GitHub releases…")
+                    }
+                }
+                is UpdateUiState.UpToDate -> {
+                    Text(
+                        "You're up to date. Latest release is " +
+                            "${current.info.tagName}.",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                        Text("Done")
+                    }
+                }
+                is UpdateUiState.Error -> {
+                    Text(
+                        "Update check failed: ${current.message}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Close") }
+                        Button(
+                            onClick = { retryKey += 1 },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Retry") }
+                    }
+                }
+                is UpdateUiState.Available -> {
+                    UpdateDetails(current.info)
+                    val asset = current.info.asset
+                    if (asset == null) {
+                        Text(
+                            "This release has no APK asset to install.",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else if (!Updater.canInstall(context)) {
+                        Text(
+                            "Allow Nitrogen Tunnel to install apps, then " +
+                                "come back and tap Download & Install.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Button(
+                            onClick = { Updater.openInstallPermissionSettings(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Allow installs") }
+                    }
+                    Button(
+                        onClick = {
+                            if (asset == null) return@Button
+                            scope.launch {
+                                state = UpdateUiState.Downloading(current.info, 0f)
+                                try {
+                                    val apk = Updater.download(context, asset) { progress ->
+                                        state = UpdateUiState.Downloading(
+                                            current.info,
+                                            progress,
+                                        )
+                                    }
+                                    Updater.install(context, apk)
+                                    onDismiss()
+                                } catch (e: Exception) {
+                                    state = UpdateUiState.Error(
+                                        e.message ?: "Download failed",
+                                    )
+                                }
+                            }
+                        },
+                        enabled = asset != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null)
+                        Spacer(Modifier.size(8.dp))
+                        Text("Download & Install")
+                    }
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                        Text("Later")
+                    }
+                }
+                is UpdateUiState.Downloading -> {
+                    UpdateDetails(current.info)
+                    if (current.progress >= 0f) {
+                        LinearProgressIndicator(
+                            progress = { current.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Downloading… ${(current.progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(
+                            "Downloading…",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateDetails(info: UpdateInfo) {
+    Text(
+        info.releaseName.ifBlank { info.tagName },
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+    )
+    Text(
+        buildString {
+            append("New version ${info.version}")
+            info.asset?.let { asset ->
+                append(" · ")
+                append(asset.name)
+                if (asset.sizeBytes > 0) {
+                    append(" · ")
+                    append("%.1f MB".format(asset.sizeBytes / 1024.0 / 1024.0))
+                }
+            }
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (info.notes.isNotBlank()) {
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+        ) {
+            Text(
+                info.notes.trim(),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(12.dp),
             )
         }
     }

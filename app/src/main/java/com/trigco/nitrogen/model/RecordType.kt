@@ -61,4 +61,25 @@ object RecordTypes {
     )
 
     val recommended: Set<String> = all.filter { it.recommended }.map { it.name }.toSet()
+
+    /**
+     * Order selected types for connecting: recommended / high-capacity
+     * types first so failover finds a working type fast, then the rest
+     * in catalogue order. Unknown names keep their relative order last.
+     */
+    fun orderedForConnect(selected: Set<String>): List<String> {
+        val byName = all.associateBy { it.name }
+        return selected.sortedWith(
+            compareByDescending<String> { byName[it]?.recommended == true }
+                .thenBy {
+                    when (byName[it]?.carrier) {
+                        Carrier.TEXT, Carrier.RAW -> 0
+                        Carrier.NAME -> 1
+                        Carrier.MULTI -> 2
+                        null -> 3
+                    }
+                }
+                .thenBy { type -> all.indexOfFirst { it.name == type } }
+        )
+    }
 }

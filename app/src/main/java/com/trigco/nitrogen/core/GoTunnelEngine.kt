@@ -1,5 +1,6 @@
 package com.trigco.nitrogen.core
 
+import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.TunnelProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -110,9 +111,11 @@ class GoTunnelEngine : TunnelEngine {
             put("publicKey", profile.publicKey)
             put("resolver", resolver)
             put("transport", profile.transport.name.lowercase())
-            put("recordTypes", JSONArray(profile.recordTypes.toList()))
+            put("recordTypes", JSONArray(RecordTypes.orderedForConnect(profile.recordTypes)))
             put("socksAddr", "127.0.0.1:1080")
-            put("connectTimeoutSeconds", 20)
+            // 6s per type: with all 36 selected the worst case is
+            // ~3.5 minutes, not half an hour.
+            put("connectTimeoutSeconds", 6)
         }
         _status.value = TunnelStatus(
             TunnelState.CONNECTING,

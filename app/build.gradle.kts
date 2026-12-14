@@ -12,15 +12,42 @@ android {
         applicationId = "com.trigco.nitrogen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4.0"
         ndk {
             abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a")
         }
     }
 
+    // Stable signing for in-app updates: when the nitrogen.* gradle
+    // properties point at a keystore, sign BOTH debug and release with
+    // it so every build installs over the previous one. The keystore
+    // and passwords live outside git (gradle.properties / CI secrets).
+    // Without the properties, the default debug signing is kept.
+    val nitrogenKeystore = (project.findProperty("nitrogen.keystore") as String?)
+        ?.let { rootProject.file(it) }
+        ?.takeIf { it.exists() }
+    signingConfigs {
+        if (nitrogenKeystore != null) {
+            create("nitrogen") {
+                storeFile = nitrogenKeystore
+                storePassword = project.findProperty("nitrogen.keystorePassword") as String?
+                keyAlias = project.findProperty("nitrogen.keyAlias") as String?
+                keyPassword = project.findProperty("nitrogen.keyPassword") as String?
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (nitrogenKeystore != null) {
+                signingConfig = signingConfigs.getByName("nitrogen")
+            }
+        }
         release {
+            if (nitrogenKeystore != null) {
+                signingConfig = signingConfigs.getByName("nitrogen")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -37,6 +64,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -52,4 +80,5 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.core.splashscreen)
 }
