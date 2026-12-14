@@ -19,7 +19,7 @@ data class UpdateAsset(
     val sizeBytes: Long,
 )
 
-/** Latest GitHub release info for the in-app updater. */
+/** Latest release info for the in-app updater (CDN mirror or GitHub). */
 data class UpdateInfo(
     val tagName: String,
     val version: String,
@@ -30,32 +30,112 @@ data class UpdateInfo(
 )
 
 /**
- * In-app updater backed by GitHub Releases of trigco/nitrogen-tunnel.
- * No extra dependencies: HttpURLConnection + org.json. The downloaded
- * APK is installed through FileProvider; it must be signed with the
- * same key as the installed app or Android will refuse the update.
+ * In-app updater. Primary source is our CDN mirror
+ * (https://apk.nitrogen.bond/latest.json) because GitHub downloads
+ * are very slow for our users; GitHub Releases of
+ * trigco/nitrogen-tunnel are the fallback. No extra dependencies:
+ * HttpURLConnection + org.json. The downloaded APK is installed
+ * through FileProvider; it must be signed with the same key as the
+ * installed app or Android will refuse the update.
  */
 object Updater {
+    private const val CDN_LATEST_URL = "https://apk.nitrogen.bond/latest.json"
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/trigco/nitrogen-tunnel/releases/latest"
 
-    /** Fetches the latest release. Throws on network/HTTP errors. */
-    suspend fun checkLatest(): UpdateInfo = withContext(Dispatchers.IO) {
-        val connection = (URL(LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 15_000
+    /**
+     * Fetches the latest published build, CDN mirror first, GitHub
+     * fallback. Returns null when nothing has been published yet
+     * (both sources 404) — that is "no updates yet", not an error.
+     * Throws only on real network failures.
+     */
+    suspend fun checkLatest(): UpdateInfo? = withContext(Dispatchers.IO) {
+        cdnAnswered = false
+        githubAnswered = false
+        var lastError: Exception? = null
+        try {
+            checkCdn()?.let { return@withContext it }
+        } catch (e: Exception) {
+            lastError = e
+        }
+        try {
+            checkGitHub()?.let { return@withContext it }
+        } catch (e: Exception) {
+            lastError = e
+        }
+        // Both sources answered 404 (nothing published) or one 404'd
+        // and the other was unreachable: only surface an error when
+        // neither source could be reached at all.
+        if (lastError != null && !cdnAnswered && !githubAnswered) {
+            throw lastError
+        }
+        null
+    }
+
+    // Set by the source checks below when the server answered at all
+    // (including 404 = nothing published yet).
+    @Volatile private var cdnAnswered = false
+    @Volatile private var githubAnswered = false
+
+    /**
+     * CDN mirror format:
+     * {"version":"0.6.0","url":"https://apk.nitrogen.bond/.../file.apk",
+     *  "notes":"...","size":123}
+     * Returns null on 404.
+     */
+    private fun checkCdn(): UpdateInfo? {
+        val connection = openConnection(CDN_LATEST_URL)
+        try {
+            val code = connection.responseCode
+            cdnAnswered = true
+            if (code == 404) return null
+            if (code !in 200..299) {
+                throw IllegalStateException("CDN returned HTTP $code")
+            }
+            val json = JSONObject(
+                connection.inputStream.bufferedReader().use { it.readText() },
+            )
+            val version = json.optString("version")
+                .removePrefix("v").removePrefix("V")
+            val url = json.optString("url")
+            if (version.isBlank() || url.isBlank()) return null
+            return UpdateInfo(
+                tagName = "v$version",
+                version = version,
+                releaseName = json.optString("name")
+                    .ifBlank { "Nitrogen Tunnel $version" },
+                notes = json.optString("notes"),
+                htmlUrl = url,
+                asset = UpdateAsset(
+                    name = url.substringAfterLast('/').ifBlank {
+                        "nitrogen-tunnel-$version-arm64.apk"
+                    },
+                    downloadUrl = url,
+                    sizeBytes = json.optLong("size", 0L),
+                ),
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** GitHub fallback. Returns null on 404 (no release published). */
+    private fun checkGitHub(): UpdateInfo? {
+        val connection = openConnection(LATEST_RELEASE_URL).apply {
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "NitrogenTunnel-Android")
         }
         try {
             val code = connection.responseCode
+            githubAnswered = true
+            if (code == 404) return null
             if (code !in 200..299) {
                 throw IllegalStateException("GitHub returned HTTP $code")
             }
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
+            val json = JSONObject(
+                connection.inputStream.bufferedReader().use { it.readText() },
+            )
             val tag = json.optString("tag_name")
-            UpdateInfo(
+            return UpdateInfo(
                 tagName = tag,
                 version = tag.removePrefix("v").removePrefix("V"),
                 releaseName = json.optString("name").ifBlank { tag },
@@ -67,6 +147,14 @@ object Updater {
             connection.disconnect()
         }
     }
+
+    private fun openConnection(url: String): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "NitrogenTunnel-Android")
+        }
 
     /** Prefers an arm64 APK asset, then any APK asset. */
     private fun pickAsset(release: JSONObject): UpdateAsset? {

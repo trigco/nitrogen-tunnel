@@ -16,9 +16,10 @@ import org.json.JSONObject
  * local SOCKS endpoint at 127.0.0.1:1080; state changes come from the
  * Go core's session callbacks, never simulated.
  *
- * Record types are tried in order by the Go bridge (failover on
- * timeout). Resolvers: the primary is tried first; if the tunnel
- * errors before connecting, the next selected resolver is tried.
+ * The Go bridge probes every selected resolver x record-type
+ * combination in parallel (resolvers primary-first, record types
+ * favorites-first) and the first established session wins; if the
+ * winner drops it fails over to the next combination internally.
  */
 class GoTunnelEngine : TunnelEngine {
     private val _status = MutableStateFlow(TunnelStatus())
@@ -28,13 +29,7 @@ class GoTunnelEngine : TunnelEngine {
     private var profile: TunnelProfile? = null
 
     @Volatile
-    private var resolverIndex = 0
-
-    @Volatile
     private var userStopped = false
-
-    @Volatile
-    private var currentResolver: String = ""
 
     private val callback = object : Callback {
         override fun onState(state: String, message: String, recordType: String) {
@@ -46,14 +41,13 @@ class GoTunnelEngine : TunnelEngine {
                 )
                 Mobile.StateConnected -> _status.value = TunnelStatus(
                     // Only the Go session-established callback may set
-                    // CONNECTED; the message names the exact record
-                    // type, transport and resolver that worked.
+                    // CONNECTED; its message names the exact record
+                    // type + resolver combination that won the probe.
                     TunnelState.CONNECTED,
                     activeRecordType = recordType.uppercase().ifEmpty { null },
-                    message = "Connected via " +
-                        "${recordType.uppercase().ifEmpty { "DNS" }} · " +
-                        "${profile?.transport?.name ?: ""} · resolver " +
-                        "$currentResolver · SOCKS5 127.0.0.1:1080",
+                    message = message.ifBlank {
+                        "Connected via ${recordType.uppercase()}"
+                    } + " · SOCKS5 127.0.0.1:1080",
                 )
                 Mobile.StateDisconnected -> {
                     if (_status.value.state != TunnelState.ERROR) {
@@ -61,7 +55,7 @@ class GoTunnelEngine : TunnelEngine {
                     }
                 }
                 Mobile.StateError -> {
-                    if (!tryNextResolver(message)) {
+                    if (!userStopped) {
                         _status.value = TunnelStatus(TunnelState.ERROR, message = message)
                     }
                 }
@@ -79,8 +73,7 @@ class GoTunnelEngine : TunnelEngine {
         }
         this.profile = profile
         userStopped = false
-        resolverIndex = 0
-        startWithResolver(profile, resolverIndex)
+        startTunnel(profile)
     }
 
     override suspend fun stop() {
@@ -92,44 +85,33 @@ class GoTunnelEngine : TunnelEngine {
         _status.value = TunnelStatus()
     }
 
-    private fun tryNextResolver(errorMessage: String): Boolean {
-        val current = profile ?: return false
-        if (userStopped) return false
-        val resolvers = current.activeResolvers()
-        if (resolverIndex + 1 >= resolvers.size) return false
-        resolverIndex += 1
-        val next = resolvers[resolverIndex]
-        _status.value = TunnelStatus(
-            TunnelState.CONNECTING,
-            message = "Resolver failed ($errorMessage), trying ${next.name} ${next.address}…",
-        )
-        return try {
-            Mobile.stop()
-            startWithResolver(current, resolverIndex)
-            true
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    private fun startWithResolver(profile: TunnelProfile, index: Int) {
-        val resolvers = profile.activeResolvers()
-        val resolver = resolvers.getOrNull(index)?.address ?: profile.resolver
-        currentResolver = resolver
+    private fun startTunnel(profile: TunnelProfile) {
+        // All selected resolvers, primary first: the Go core probes
+        // resolver x record-type combinations in parallel.
+        val resolvers = profile.activeResolvers().map { it.address }
         val config = JSONObject().apply {
             put("domain", profile.domain)
             put("publicKey", profile.publicKey)
-            put("resolver", resolver)
+            put("resolver", resolvers.firstOrNull() ?: profile.resolver)
+            put("resolvers", JSONArray(resolvers))
             put("transport", profile.transport.name.lowercase())
-            put("recordTypes", JSONArray(RecordTypes.orderedForConnect(profile.recordTypes)))
+            put(
+                "recordTypes",
+                JSONArray(
+                    RecordTypes.orderedForConnect(
+                        profile.recordTypes,
+                        profile.favoriteRecordTypes,
+                    ),
+                ),
+            )
             put("socksAddr", "127.0.0.1:1080")
-            // 6s per type: with all 36 selected the worst case is
-            // ~3.5 minutes, not half an hour.
+            // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)
         }
         _status.value = TunnelStatus(
             TunnelState.CONNECTING,
-            message = "Connecting via $resolver (${profile.transport})…",
+            message = "Probing ${resolvers.size} resolver(s) x " +
+                "${profile.recordTypes.size} record type(s) (${profile.transport})…",
         )
         try {
             Mobile.start(config.toString(), callback)

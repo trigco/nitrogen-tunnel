@@ -34,6 +34,7 @@ class ProfileStore(context: Context) {
         val selectedResolvers = stringSetPreferencesKey("selected_resolvers")
         // Comma-joined (not a set) so the user's selection order is kept.
         val recordTypes = stringPreferencesKey("record_types")
+        val favoriteRecordTypes = stringPreferencesKey("favorite_record_types")
         val transport = stringPreferencesKey("transport")
         val mode = stringPreferencesKey("mode")
     }
@@ -52,12 +53,10 @@ class ProfileStore(context: Context) {
             selectedResolvers = prefs[Keys.selectedResolvers] ?: defaults.selectedResolvers,
             transport = enumOrDefault(prefs[Keys.transport], defaults.transport),
             mode = enumOrDefault(prefs[Keys.mode], defaults.mode),
-            recordTypes = prefs[Keys.recordTypes]
-                ?.split(",")
-                ?.map { it.trim().uppercase() }
-                ?.filter { it.isNotEmpty() }
-                ?.toCollection(LinkedHashSet())
+            recordTypes = decodeTypeSet(prefs[Keys.recordTypes])
                 ?: defaults.recordTypes,
+            favoriteRecordTypes = decodeTypeSet(prefs[Keys.favoriteRecordTypes])
+                ?: defaults.favoriteRecordTypes,
         )
     }
 
@@ -70,10 +69,17 @@ class ProfileStore(context: Context) {
             prefs[Keys.resolversJson] = encodeResolvers(profile.resolvers)
             prefs[Keys.selectedResolvers] = profile.selectedResolvers
             prefs[Keys.recordTypes] = profile.recordTypes.joinToString(",")
+            prefs[Keys.favoriteRecordTypes] = profile.favoriteRecordTypes.joinToString(",")
             prefs[Keys.transport] = profile.transport.name
             prefs[Keys.mode] = profile.mode.name
         }
     }
+
+    private fun decodeTypeSet(raw: String?): Set<String>? =
+        raw?.split(",")
+            ?.map { it.trim().uppercase() }
+            ?.filter { it.isNotEmpty() }
+            ?.toCollection(LinkedHashSet())
 
     private fun encodeResolvers(resolvers: List<ResolverEntry>): String {
         val array = JSONArray()

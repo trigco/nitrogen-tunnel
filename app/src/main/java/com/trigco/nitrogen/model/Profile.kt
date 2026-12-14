@@ -33,6 +33,12 @@ data class TunnelProfile(
     val mode: TunnelMode = TunnelMode.VPN,
     /** Multi-select: the engine rotates / fails over across these types. */
     val recordTypes: Set<String> = RecordTypes.recommended,
+    /**
+     * User-starred record types. Favorites are shown first, tried
+     * first when connecting, and are what the "Recommended" chip
+     * selects once the user has starred anything.
+     */
+    val favoriteRecordTypes: Set<String> = emptySet(),
 ) {
     /** Selected resolver entries, primary first. Falls back to [resolver]. */
     fun activeResolvers(): List<ResolverEntry> {

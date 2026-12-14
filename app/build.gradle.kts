@@ -12,8 +12,8 @@ android {
         applicationId = "com.trigco.nitrogen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.0"
+        versionCode = 7
+        versionName = "0.6.0"
         ndk {
             abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a")
         }
@@ -48,7 +48,8 @@ android {
             if (nitrogenKeystore != null) {
                 signingConfig = signingConfigs.getByName("nitrogen")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -61,6 +62,13 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    packaging {
+        jniLibs {
+            // Compress native libs inside the APK: much smaller download,
+            // extracted at install time.
+            useLegacyPackaging = true
+        }
     }
     buildFeatures {
         compose = true

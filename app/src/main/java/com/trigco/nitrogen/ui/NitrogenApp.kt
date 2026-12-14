@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -79,8 +80,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -126,6 +125,7 @@ import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.UpdateInfo
 import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.model.Carrier
+import com.trigco.nitrogen.model.DnsRecordType
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
@@ -167,7 +167,10 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
             putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
             putExtra(
                 NitrogenVpnService.EXTRA_RECORD_TYPES,
-                RecordTypes.orderedForConnect(profile.recordTypes).joinToString(",")
+                RecordTypes.orderedForConnect(
+                    profile.recordTypes,
+                    profile.favoriteRecordTypes,
+                ).joinToString(",")
             )
         }
         ContextCompat.startForegroundService(context, intent)
@@ -192,6 +195,33 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
         if (result.resultCode == Activity.RESULT_OK) startVpn()
     }
 
+    // First VPN connect: if the app is not exempt from battery
+    // optimization, ask once — aggressive OEM battery savers were
+    // killing the VPN after ~1 minute.
+    fun maybeRequestBatteryExemption() {
+        try {
+            val prefs = context.getSharedPreferences(
+                "nitrogen_ui", android.content.Context.MODE_PRIVATE,
+            )
+            if (prefs.getBoolean("battery_prompt_shown", false)) return
+            val power = context.getSystemService(
+                android.content.Context.POWER_SERVICE,
+            ) as android.os.PowerManager
+            if (power.isIgnoringBatteryOptimizations(context.packageName)) {
+                return
+            }
+            prefs.edit().putBoolean("battery_prompt_shown", true).apply()
+            context.startActivity(
+                Intent(
+                    android.provider.Settings
+                        .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:${context.packageName}"),
+                ),
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     fun toggleConnection() {
         if (profile.mode == TunnelMode.VPN) {
             if (vpnStatus.state == TunnelState.CONNECTED ||
@@ -202,6 +232,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                         .setAction(NitrogenVpnService.ACTION_STOP)
                 )
             } else {
+                maybeRequestBatteryExemption()
                 val prepareIntent = VpnService.prepare(context)
                 if (prepareIntent != null) {
                     vpnPermissionLauncher.launch(prepareIntent)
@@ -218,31 +249,10 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
     Scaffold(
         containerColor = colors.background,
         bottomBar = {
-            NavigationBar(
-                containerColor = colors.surfaceContainer,
-                tonalElevation = 0.dp,
-            ) {
-                NavigationBarItem(
-                    selected = tab == 0, onClick = { tab = 0 },
-                    icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
-                    label = { Text("Home") },
-                )
-                NavigationBarItem(
-                    selected = tab == 1, onClick = { tab = 1 },
-                    icon = { Icon(Icons.Filled.List, contentDescription = "Records") },
-                    label = { Text("Records") },
-                )
-                NavigationBarItem(
-                    selected = tab == 2, onClick = { tab = 2 },
-                    icon = { Icon(Icons.Filled.Dns, contentDescription = "Resolvers") },
-                    label = { Text("Resolvers") },
-                )
-                NavigationBarItem(
-                    selected = tab == 3, onClick = { tab = 3 },
-                    icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings") },
-                )
-            }
+            FloatingNavBar(
+                tab = tab,
+                onSelect = { tab = it },
+            )
         },
     ) { padding ->
         Box(
@@ -276,13 +286,86 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                 )
                 1 -> RecordsScreen(
                     selected = profile.recordTypes,
+                    favorites = profile.favoriteRecordTypes,
                     onToggle = viewModel::toggleRecordType,
+                    onToggleFavorite = viewModel::toggleFavoriteRecordType,
                     onRecommended = viewModel::selectRecommended,
                     onAll = viewModel::selectAll,
                     onClear = viewModel::clearRecordTypes,
                 )
                 2 -> ResolversScreen(profile = profile, viewModel = viewModel)
                 else -> SettingsScreen(profile = profile, viewModel = viewModel)
+            }
+        }
+    }
+}
+
+/**
+ * Floating bottom navigation like the reference design: a dark
+ * teal/near-black rounded bar floating at the screen edge in both
+ * themes, with a bright-green pill behind the selected icon+label
+ * and muted grey-green for unselected items.
+ */
+@Composable
+private fun FloatingNavBar(tab: Int, onSelect: (Int) -> Unit) {
+    val items = listOf(
+        Icons.Filled.Home to "Home",
+        Icons.Filled.List to "Records",
+        Icons.Filled.Dns to "Resolvers",
+        Icons.Filled.Settings to "Settings",
+    )
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = Color(0xFF06231D),
+        shadowElevation = 10.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 14.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items.forEachIndexed { index, (icon, label) ->
+                val selected = tab == index
+                val pillColor by animateColorAsState(
+                    if (selected) Color(0xFF2FE07A) else Color.Transparent,
+                    label = "navPill",
+                )
+                val contentColor by animateColorAsState(
+                    if (selected) Color(0xFF04231A) else Color(0xFF8FB3A7),
+                    label = "navContent",
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(pillColor)
+                        .clickable { onSelect(index) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            icon,
+                            contentDescription = label,
+                            tint = contentColor,
+                            modifier = Modifier.size(23.dp),
+                        )
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) {
+                                FontWeight.ExtraBold
+                            } else {
+                                FontWeight.Medium
+                            },
+                            color = contentColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -296,7 +379,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
 private fun ScreenHeader(title: String, subtitle: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Image(
-            painter = painterResource(R.drawable.ic_logo_mark),
+            painter = painterResource(R.drawable.logo_mark),
             contentDescription = null,
             modifier = Modifier
                 .size(46.dp)
@@ -436,7 +519,7 @@ private fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Image(
-                            painter = painterResource(R.drawable.ic_logo_mark),
+                            painter = painterResource(R.drawable.logo_mark),
                             contentDescription = null,
                             modifier = Modifier
                                 .size(46.dp)
@@ -858,7 +941,9 @@ private fun carrierShortLabel(carrier: Carrier): String = when (carrier) {
 @Composable
 private fun RecordsScreen(
     selected: Set<String>,
+    favorites: Set<String>,
     onToggle: (String) -> Unit,
+    onToggleFavorite: (String) -> Unit,
     onRecommended: () -> Unit,
     onAll: () -> Unit,
     onClear: () -> Unit,
@@ -875,7 +960,10 @@ private fun RecordsScreen(
             }
         }
     }
+    val favoriteTypes = filtered.filter { it.name in favorites }
     val colors = MaterialTheme.colorScheme
+    // The chip selects favorites once the user has starred anything.
+    val recommendedSet = favorites.ifEmpty { RecordTypes.recommended }
 
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -884,11 +972,13 @@ private fun RecordsScreen(
         ) {
             ScreenHeader(
                 title = "Record types",
-                subtitle = "36 types, one domain, automatic failover",
+                subtitle = "36 types, one domain, parallel probing",
             )
             Text(
-                "Selected types are tried in order — recommended types " +
-                    "first, 6 seconds each — until a session is established.",
+                "Tap a tile to select it, tap its star to make it a " +
+                    "favorite. Selected types are probed in parallel " +
+                    "across your resolvers — favorites first — and " +
+                    "the first working combination wins.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
@@ -935,12 +1025,33 @@ private fun RecordsScreen(
                         )
                     },
                 )
+                if (favorites.isNotEmpty()) {
+                    AssistChip(
+                        onClick = {},
+                        label = { Text("${favorites.size} favorite") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Star,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
-                    selected = selected == RecordTypes.recommended,
+                    selected = selected == recommendedSet,
                     onClick = onRecommended,
-                    label = { Text("Recommended") },
+                    label = {
+                        Text(
+                            if (favorites.isEmpty()) {
+                                "Recommended"
+                            } else {
+                                "My favorites"
+                            },
+                        )
+                    },
                     leadingIcon = {
                         Icon(
                             Icons.Filled.Star,
@@ -974,14 +1085,38 @@ private fun RecordsScreen(
             if (filtered.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(
-                        "No record type matches “$query”.",
+                        "No record type matches \u201C$query\u201D.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
                 }
             }
+            // User favorites first, in their own section; they are
+            // excluded from the carrier sections below (no duplicates).
+            if (favoriteTypes.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        "★ My favorites",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primary,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                    )
+                }
+                items(favoriteTypes, key = { "fav-" + it.name }) { type ->
+                    RecordTile(
+                        type = type,
+                        isSelected = type.name in selected,
+                        isFavorite = true,
+                        onToggle = { onToggle(type.name) },
+                        onToggleFavorite = { onToggleFavorite(type.name) },
+                    )
+                }
+            }
             for (carrier in Carrier.entries) {
-                val types = filtered.filter { it.carrier == carrier }
+                val types = filtered.filter {
+                    it.carrier == carrier && it.name !in favorites
+                }
                 if (types.isEmpty()) continue
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(
@@ -993,73 +1128,114 @@ private fun RecordsScreen(
                     )
                 }
                 items(types, key = { it.name }) { type ->
-                    val isSelected = type.name in selected
+                    RecordTile(
+                        type = type,
+                        isSelected = type.name in selected,
+                        isFavorite = false,
+                        onToggle = { onToggle(type.name) },
+                        onToggleFavorite = { onToggleFavorite(type.name) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One record-type tile. Tap = select/deselect for connecting;
+ * star button = favorite/unfavorite (independent of selection).
+ */
+@Composable
+private fun RecordTile(
+    type: DnsRecordType,
+    isSelected: Boolean,
+    isFavorite: Boolean,
+    onToggle: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(20.dp),
+        color = if (isSelected) {
+            colors.primaryContainer
+        } else {
+            colors.surfaceContainerLow
+        },
+        contentColor = if (isSelected) {
+            colors.onPrimaryContainer
+        } else {
+            colors.onSurfaceVariant
+        },
+        border = when {
+            isSelected -> BorderStroke(1.5.dp, colors.primary)
+            isFavorite -> BorderStroke(1.5.dp, Color(0xFFF5A623))
+            else -> BorderStroke(
+                1.dp,
+                colors.outlineVariant.copy(alpha = 0.6f),
+            )
+        },
+        modifier = Modifier.height(88.dp),
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    type.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        if (isFavorite) {
+                            Icons.Filled.Star
+                        } else {
+                            Icons.Filled.StarBorder
+                        },
+                        contentDescription = if (isFavorite) {
+                            "Remove ${type.name} from favorites"
+                        } else {
+                            "Add ${type.name} to favorites"
+                        },
+                        tint = if (isFavorite) {
+                            Color(0xFFF5A623)
+                        } else {
+                            colors.onSurfaceVariant.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    carrierShortLabel(type.carrier) +
+                        if (type.recommended) " · recommended" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isSelected) {
                     Surface(
-                        onClick = { onToggle(type.name) },
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (isSelected) {
-                            colors.primaryContainer
-                        } else {
-                            colors.surfaceContainerLow
-                        },
-                        contentColor = if (isSelected) {
-                            colors.onPrimaryContainer
-                        } else {
-                            colors.onSurfaceVariant
-                        },
-                        border = if (isSelected) {
-                            BorderStroke(1.5.dp, colors.primary)
-                        } else {
-                            BorderStroke(
-                                1.dp,
-                                colors.outlineVariant.copy(alpha = 0.6f),
-                            )
-                        },
-                        modifier = Modifier.height(84.dp),
+                        shape = CircleShape,
+                        color = colors.primary,
+                        contentColor = colors.onPrimary,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .size(19.dp),
                     ) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    type.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (isSelected) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = colors.primary,
-                                        contentColor = colors.onPrimary,
-                                        modifier = Modifier.size(19.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Check,
-                                            contentDescription = "Selected",
-                                            modifier = Modifier
-                                                .padding(2.dp)
-                                                .size(15.dp),
-                                        )
-                                    }
-                                } else if (type.recommended) {
-                                    Icon(
-                                        Icons.Filled.Star,
-                                        contentDescription = "Recommended",
-                                        tint = colors.tertiary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                carrierShortLabel(type.carrier) +
-                                    if (type.recommended) " · recommended" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = "Selected",
+                            modifier = Modifier
+                                .padding(2.dp)
+                                .size(15.dp),
+                        )
                     }
                 }
             }
@@ -1515,7 +1691,7 @@ private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Image(
-                        painter = painterResource(R.drawable.ic_logo_mark),
+                        painter = painterResource(R.drawable.logo_mark),
                         contentDescription = null,
                         modifier = Modifier
                             .size(52.dp)
@@ -1618,7 +1794,8 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 private sealed interface UpdateUiState {
     data object Checking : UpdateUiState
     data class Available(val info: UpdateInfo) : UpdateUiState
-    data class UpToDate(val info: UpdateInfo) : UpdateUiState
+    /** [info] null = nothing published yet (CDN + GitHub both 404). */
+    data class UpToDate(val info: UpdateInfo?) : UpdateUiState
     data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateUiState
     data class Error(val message: String) : UpdateUiState
 }
@@ -1635,10 +1812,12 @@ private fun UpdateSheet(onDismiss: () -> Unit) {
         state = UpdateUiState.Checking
         state = try {
             val info = Updater.checkLatest()
-            if (Updater.isNewer(info.version, BuildConfig.VERSION_NAME)) {
-                UpdateUiState.Available(info)
-            } else {
-                UpdateUiState.UpToDate(info)
+            when {
+                // Nothing published yet: not an error.
+                info == null -> UpdateUiState.UpToDate(null)
+                Updater.isNewer(info.version, BuildConfig.VERSION_NAME) ->
+                    UpdateUiState.Available(info)
+                else -> UpdateUiState.UpToDate(info)
             }
         } catch (e: Exception) {
             UpdateUiState.Error(e.message ?: "Could not check for updates")
@@ -1659,7 +1838,7 @@ private fun UpdateSheet(onDismiss: () -> Unit) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
-                    painter = painterResource(R.drawable.ic_logo_mark),
+                    painter = painterResource(R.drawable.logo_mark),
                     contentDescription = null,
                     modifier = Modifier
                         .size(46.dp)
@@ -1685,13 +1864,18 @@ private fun UpdateSheet(onDismiss: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(12.dp))
-                        Text("Checking GitHub releases…")
+                        Text("Checking for updates…")
                     }
                 }
                 is UpdateUiState.UpToDate -> {
                     Text(
-                        "You're up to date. Latest release is " +
-                            "${current.info.tagName}.",
+                        if (current.info == null) {
+                            "No updates published yet — you're on the " +
+                                "latest build (${BuildConfig.VERSION_NAME})."
+                        } else {
+                            "You're up to date. Latest release is " +
+                                "${current.info.tagName}."
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Button(

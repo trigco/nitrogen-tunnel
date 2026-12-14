@@ -16,3 +16,6 @@ gradle/wrapper/gradle-wrapper.jar
 *.keystore
 *.jks
 keystore.properties
+
+# Generated logo source artwork (processed assets are committed)
+logo-src/

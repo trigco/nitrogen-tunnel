@@ -89,8 +89,27 @@ class MainViewModel(
         if (next.isEmpty()) profile else profile.copy(recordTypes = next)
     }
 
+    /** Stars/unstars a record type as a user favorite (persisted). */
+    fun toggleFavoriteRecordType(name: String) = update { profile ->
+        val next =
+            if (name in profile.favoriteRecordTypes) {
+                profile.favoriteRecordTypes - name
+            } else {
+                profile.favoriteRecordTypes + name
+            }
+        profile.copy(favoriteRecordTypes = next)
+    }
+
+    /**
+     * "Recommended" chip: selects the user's favorites once they have
+     * starred anything, otherwise the built-in recommended set.
+     */
     fun selectRecommended() = update {
-        it.copy(recordTypes = RecordTypes.recommended)
+        it.copy(
+            recordTypes = it.favoriteRecordTypes.ifEmpty {
+                RecordTypes.recommended
+            },
+        )
     }
 
     fun selectAll() = update {

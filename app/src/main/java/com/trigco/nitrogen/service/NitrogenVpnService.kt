@@ -7,9 +7,15 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.Context
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.util.Log
 import com.trigco.nitrogen.MainActivity
 import com.trigco.nitrogen.R
 import com.trigco.nitrogen.core.TunnelState
@@ -28,9 +34,17 @@ import org.json.JSONObject
  * Our own app is excluded from the VPN so the DNS tunnel traffic
  * itself does not loop.
  *
- * Hardened against auto-disconnect: START_STICKY, foreground service
- * with a live notification, survives task removal, and restarts with
- * the last saved config if the system kills and recreates it.
+ * Hardened against auto-disconnect (users saw the VPN turn itself
+ * off after ~1 minute): START_STICKY, foreground service with a live
+ * ongoing notification, partial WakeLock + WifiLock while running,
+ * survives task removal, restarts with the last saved config if the
+ * system kills and recreates it, and a watchdog that restarts the
+ * Go core with backoff if it errors/dies while the user has not
+ * stopped the VPN. State transitions are logged under [TAG].
+ *
+ * The Go core probes every selected resolver x record-type
+ * combination in parallel; the first session wins and the core
+ * fails over internally, so the app no longer switches resolvers.
  */
 class NitrogenVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
@@ -38,24 +52,29 @@ class NitrogenVpnService : VpnService() {
     @Volatile
     private var running = false
 
-    // Resolver failover state (mirrors GoTunnelEngine): the selected
-    // resolvers are tried in order, primary first; if the Go core
-    // errors before a session is established, the next resolver is
-    // started. Once connected, no resolver switching happens.
     @Volatile
     private var config: VpnConfig? = null
-
-    @Volatile
-    private var resolverIndex = 0
 
     @Volatile
     private var sessionEstablished = false
 
     @Volatile
-    private var switchingResolver = false
-
-    @Volatile
     private var userStopped = false
+
+    // Watchdog: consecutive Go-core failures since last connect.
+    @Volatile
+    private var restartAttempts = 0
+
+    /** True while the watchdog itself stops/starts the core, so the
+     * resulting teardown callbacks do not schedule another restart. */
+    @Volatile
+    private var restartingCore = false
+
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private var pendingRestart: Runnable? = null
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private data class VpnConfig(
         val domain: String,
@@ -64,14 +83,16 @@ class NitrogenVpnService : VpnService() {
         val transport: String,
         val recordTypes: List<String>,
     ) {
-        fun toJson(resolver: String): String = JSONObject().apply {
+        fun toJson(): String = JSONObject().apply {
             put("domain", domain)
             put("publicKey", publicKey)
-            put("resolver", resolver)
+            // Primary for older cores; full list for parallel probing.
+            put("resolver", resolvers.firstOrNull() ?: "8.8.8.8")
+            put("resolvers", JSONArray(resolvers))
             put("transport", transport)
             put("recordTypes", JSONArray(recordTypes))
             put("socksAddr", "127.0.0.1:1080")
-            // 6s per record type so failover stays fast.
+            // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)
         }.toString()
 
@@ -95,9 +116,13 @@ class NitrogenVpnService : VpnService() {
 
     private val callback = object : Callback {
         override fun onState(state: String, message: String, recordType: String) {
-            // Ignore callbacks from the attempt we are tearing down
-            // while switching resolvers.
-            if (switchingResolver) return
+            Log.i(TAG, "state=$state type=$recordType msg=$message")
+            if (restartingCore &&
+                state != Mobile.StateConnected &&
+                state != Mobile.StateConnecting
+            ) {
+                return
+            }
             val type = recordType.uppercase().ifEmpty { null }
             if (type != null) activeRecordType = type
             when (state) {
@@ -109,23 +134,38 @@ class NitrogenVpnService : VpnService() {
                 Mobile.StateConnected -> {
                     // Only the Go core's session-established callback
                     // may produce CONNECTED — never simulated here.
+                    // Its message names the winning record+resolver.
                     sessionEstablished = true
+                    restartAttempts = 0
                     _status.value = TunnelStatus(
                         TunnelState.CONNECTED,
                         activeRecordType = type,
-                        message = "Connected via ${type ?: "DNS"} · " +
-                            "$transportLabel · resolver $resolverLabel",
+                        message = message.ifBlank {
+                            "Connected via ${type ?: "DNS"} · " +
+                                "$transportLabel · resolver $resolverLabel"
+                        },
                     )
                 }
                 Mobile.StateError -> {
-                    if (!sessionEstablished && tryNextResolver(message)) {
-                        updateNotification()
-                        return
+                    sessionEstablished = false
+                    if (!userStopped && running) {
+                        // Watchdog: keep the TUN up and restart the
+                        // core instead of leaving a dead VPN.
+                        scheduleCoreRestart(message)
+                    } else {
+                        _status.value = TunnelStatus(
+                            TunnelState.ERROR,
+                            message = message,
+                        )
                     }
-                    _status.value = TunnelStatus(TunnelState.ERROR, message = message)
                 }
                 else -> {
-                    if (_status.value.state != TunnelState.ERROR) {
+                    // Disconnected callback not caused by the user:
+                    // treat like a core death and restart.
+                    if (!userStopped && running) {
+                        sessionEstablished = false
+                        scheduleCoreRestart(message)
+                    } else if (_status.value.state != TunnelState.ERROR) {
                         _status.value = TunnelStatus(message = message)
                     }
                 }
@@ -135,32 +175,112 @@ class NitrogenVpnService : VpnService() {
     }
 
     /**
-     * Starts the Go core with the next selected resolver after a
-     * pre-connect error. The TUN interface stays up; tun2socks keeps
-     * pointing at the same local SOCKS endpoint. Returns false when
-     * no resolvers remain.
+     * Watchdog restart with backoff (3s, 6s, 12s, ... capped 60s).
+     * The TUN interface and tun2socks stay up; only the Go tunnel
+     * core is restarted, so apps see a brief stall, not a VPN drop.
+     * Gives up after [MAX_RESTART_ATTEMPTS] and surfaces the error.
      */
-    private fun tryNextResolver(errorMessage: String): Boolean {
-        val cfg = config ?: return false
-        if (userStopped) return false
-        if (resolverIndex + 1 >= cfg.resolvers.size) return false
-        resolverIndex += 1
-        val next = cfg.resolvers[resolverIndex]
-        resolverLabel = next
+    private fun scheduleCoreRestart(reason: String) {
+        val cfg = config ?: return
+        if (pendingRestart != null) return
+        restartAttempts += 1
+        if (restartAttempts > MAX_RESTART_ATTEMPTS) {
+            Log.e(TAG, "watchdog giving up after $MAX_RESTART_ATTEMPTS restarts: $reason")
+            _status.value = TunnelStatus(
+                TunnelState.ERROR,
+                message = "Tunnel keeps failing: $reason",
+            )
+            updateNotification()
+            return
+        }
+        val delayMs = minOf(3_000L shl (restartAttempts - 1), 60_000L)
+        Log.w(
+            TAG,
+            "watchdog restart #$restartAttempts in ${delayMs}ms: $reason",
+        )
         _status.value = TunnelStatus(
             TunnelState.CONNECTING,
-            message = "Resolver failed ($errorMessage), trying $next…",
+            activeRecordType = activeRecordType,
+            message = "Connection lost, reconnecting " +
+                "(attempt $restartAttempts)…",
         )
-        switchingResolver = true
-        return try {
-            try { Mobile.stop() } catch (_: Exception) {}
-            Mobile.start(cfg.toJson(next), callback)
-            true
-        } catch (_: Exception) {
-            false
-        } finally {
-            switchingResolver = false
+        updateNotification()
+        val restart = Runnable {
+            pendingRestart = null
+            if (userStopped || !running) return@Runnable
+            restartingCore = true
+            try {
+                try { Mobile.stop() } catch (_: Exception) {}
+                Mobile.start(cfg.toJson(), callback)
+                Log.i(TAG, "watchdog restarted Go core")
+            } catch (e: Exception) {
+                Log.e(TAG, "watchdog restart failed", e)
+                restartingCore = false
+                scheduleCoreRestart(e.message ?: "restart failed")
+                return@Runnable
+            }
+            restartingCore = false
         }
+        pendingRestart = restart
+        watchdogHandler.postDelayed(restart, delayMs)
+    }
+
+    private fun cancelWatchdog() {
+        pendingRestart?.let { watchdogHandler.removeCallbacks(it) }
+        pendingRestart = null
+    }
+
+    /**
+     * Partial WakeLock + WifiLock so Doze / Wi-Fi power saving cannot
+     * starve the tunnel ~1 minute after connect. Held only while
+     * the VPN is running; released in [stopTunnel].
+     */
+    private fun acquireLocks() {
+        try {
+            if (wakeLock?.isHeld != true) {
+                val power = getSystemService(Context.POWER_SERVICE)
+                    as PowerManager
+                wakeLock = power.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "NitrogenTunnel::VpnWakeLock",
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "wake lock failed", e)
+        }
+        try {
+            if (wifiLock?.isHeld != true) {
+                val wifi = applicationContext
+                    .getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifi.createWifiLock(mode, "NitrogenTunnel::VpnWifiLock")
+                    .apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "wifi lock failed", e)
+        }
+    }
+
+    private fun releaseLocks() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {}
+        wakeLock = null
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Exception) {}
+        wifiLock = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -179,24 +299,34 @@ class NitrogenVpnService : VpnService() {
         config = cfg
         saveConfig(cfg.toSavedJson())
         userStopped = false
-        resolverIndex = 0
         sessionEstablished = false
+        restartAttempts = 0
+        cancelWatchdog()
+        Log.i(
+            TAG,
+            "start: resolvers=${cfg.resolvers} types=${cfg.recordTypes} " +
+                "transport=${cfg.transport}",
+        )
 
         if (running && Mobile.isRunning()) {
             startForegroundWithNotification()
+            acquireLocks()
             return START_STICKY
         }
 
         startForegroundWithNotification()
+        acquireLocks()
         try {
             resolverLabel = cfg.resolvers.firstOrNull() ?: "8.8.8.8"
             transportLabel = cfg.transport.uppercase()
             _status.value = TunnelStatus(
                 TunnelState.CONNECTING,
-                message = "Connecting via $resolverLabel ($transportLabel)…",
+                message = "Probing ${cfg.resolvers.size} resolver(s) x " +
+                    "${cfg.recordTypes.size} record type(s) ($transportLabel)…",
             )
             updateNotification()
-            Mobile.start(cfg.toJson(resolverLabel), callback)
+            running = true
+            Mobile.start(cfg.toJson(), callback)
 
             val builder = Builder()
                 .setSession("Nitrogen Tunnel")
@@ -213,7 +343,6 @@ class NitrogenVpnService : VpnService() {
                 ?: throw IllegalStateException("VPN permission not granted")
             Mobile.startTun(tun!!.detachFd().toLong())
             tun = null
-            running = true
         } catch (e: Exception) {
             running = false
             _status.value = TunnelStatus(
@@ -245,9 +374,12 @@ class NitrogenVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        Log.i(TAG, "stopTunnel userStopped=$userStopped running=$running")
         userStopped = true
         running = false
         sessionEstablished = false
+        cancelWatchdog()
+        releaseLocks()
         try { Mobile.stopTun() } catch (_: Exception) {}
         try { Mobile.stop() } catch (_: Exception) {}
         tun?.close()
@@ -401,6 +533,8 @@ class NitrogenVpnService : VpnService() {
     }
 
     companion object {
+        private const val TAG = "NitrogenVPN"
+        private const val MAX_RESTART_ATTEMPTS = 10
         const val ACTION_STOP = "com.trigco.nitrogen.STOP"
         const val EXTRA_DOMAIN = "domain"
         const val EXTRA_PUBLIC_KEY = "publicKey"

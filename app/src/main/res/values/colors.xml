@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#006B5E</color>
-    <!-- Deep brand teal behind the splash mark. -->
-    <color name="splash_background">#03231E</color>
+    <!-- Deep teal matching the generated logo artwork edge. -->
+    <color name="ic_launcher_background">#002125</color>
+    <color name="splash_background">#002125</color>
 </resources>
