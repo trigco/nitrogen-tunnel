@@ -1,5 +1,10 @@
 package com.trigco.nitrogen.ui
 
+import android.app.Activity
+import android.content.Intent
+import android.net.VpnService
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +78,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.model.Carrier
@@ -80,13 +86,59 @@ import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
+import com.trigco.nitrogen.service.NitrogenVpnService
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
     var tab by remember { mutableIntStateOf(0) }
     val profile by viewModel.profile.collectAsState()
-    val status by viewModel.status.collectAsState()
+    val socksStatus by viewModel.status.collectAsState()
+    val vpnStatus by NitrogenVpnService.status.collectAsState()
+    val status = if (profile.mode == TunnelMode.VPN) vpnStatus else socksStatus
+    val context = LocalContext.current
+
+    fun startVpn() {
+        val intent = Intent(context, NitrogenVpnService::class.java).apply {
+            putExtra(NitrogenVpnService.EXTRA_DOMAIN, profile.domain)
+            putExtra(NitrogenVpnService.EXTRA_PUBLIC_KEY, profile.publicKey)
+            putExtra(NitrogenVpnService.EXTRA_RESOLVER, profile.resolver)
+            putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
+            putExtra(
+                NitrogenVpnService.EXTRA_RECORD_TYPES,
+                profile.recordTypes.joinToString(",")
+            )
+        }
+        context.startService(intent)
+    }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) startVpn()
+    }
+
+    fun toggleConnection() {
+        if (profile.mode == TunnelMode.VPN) {
+            if (vpnStatus.state == TunnelState.CONNECTED ||
+                vpnStatus.state == TunnelState.CONNECTING
+            ) {
+                context.startService(
+                    Intent(context, NitrogenVpnService::class.java)
+                        .setAction(NitrogenVpnService.ACTION_STOP)
+                )
+            } else {
+                val prepareIntent = VpnService.prepare(context)
+                if (prepareIntent != null) {
+                    vpnPermissionLauncher.launch(prepareIntent)
+                } else {
+                    startVpn()
+                }
+            }
+        } else {
+            viewModel.toggleConnection()
+        }
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Nitrogen Tunnel") }) },
@@ -122,7 +174,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                     state = status.state,
                     activeType = status.activeRecordType,
                     message = status.message,
-                    onToggle = viewModel::toggleConnection,
+                    onToggle = ::toggleConnection,
                     onOpenRecords = { tab = 1 },
                     onOpenResolvers = { tab = 2 },
                 )
