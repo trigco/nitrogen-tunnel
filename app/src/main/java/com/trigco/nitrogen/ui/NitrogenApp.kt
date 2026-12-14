@@ -80,6 +80,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -125,6 +127,8 @@ import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.UpdateInfo
 import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.model.Carrier
+import com.trigco.nitrogen.model.MTU_AUTO
+import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.DnsRecordType
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
@@ -165,6 +169,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                 profile.activeResolvers().joinToString(",") { it.address },
             )
             putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
+            putExtra(NitrogenVpnService.EXTRA_MTU, profile.mtu)
             putExtra(
                 NitrogenVpnService.EXTRA_RECORD_TYPES,
                 RecordTypes.orderedForConnect(
@@ -249,7 +254,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
     Scaffold(
         containerColor = colors.background,
         bottomBar = {
-            FloatingNavBar(
+            SheetNavBar(
                 tab = tab,
                 onSelect = { tab = it },
             )
@@ -301,13 +306,12 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
 }
 
 /**
- * Floating bottom navigation like the reference design: a dark
- * teal/near-black rounded bar floating at the screen edge in both
- * themes, with a bright-green pill behind the selected icon+label
- * and muted grey-green for unselected items.
+ * Bottom navigation as a sheet attached to the screen bottom edge:
+ * full width, no margins, top corners lightly rounded (20dp),
+ * surfaceContainer color with the M3 pill indicator.
  */
 @Composable
-private fun FloatingNavBar(tab: Int, onSelect: (Int) -> Unit) {
+private fun SheetNavBar(tab: Int, onSelect: (Int) -> Unit) {
     val items = listOf(
         Icons.Filled.Home to "Home",
         Icons.Filled.List to "Records",
@@ -315,57 +319,22 @@ private fun FloatingNavBar(tab: Int, onSelect: (Int) -> Unit) {
         Icons.Filled.Settings to "Settings",
     )
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = Color(0xFF06231D),
-        shadowElevation = 10.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 14.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        NavigationBar(
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
         ) {
             items.forEachIndexed { index, (icon, label) ->
-                val selected = tab == index
-                val pillColor by animateColorAsState(
-                    if (selected) Color(0xFF2FE07A) else Color.Transparent,
-                    label = "navPill",
+                NavigationBarItem(
+                    selected = tab == index,
+                    onClick = { onSelect(index) },
+                    icon = { Icon(icon, contentDescription = label) },
+                    label = { Text(label, maxLines = 1) },
                 )
-                val contentColor by animateColorAsState(
-                    if (selected) Color(0xFF04231A) else Color(0xFF8FB3A7),
-                    label = "navContent",
-                )
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(pillColor)
-                        .clickable { onSelect(index) }
-                        .padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            icon,
-                            contentDescription = label,
-                            tint = contentColor,
-                            modifier = Modifier.size(23.dp),
-                        )
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) {
-                                FontWeight.ExtraBold
-                            } else {
-                                FontWeight.Medium
-                            },
-                            color = contentColor,
-                            maxLines = 1,
-                        )
-                    }
-                }
             }
         }
     }
@@ -571,6 +540,10 @@ private fun HomeScreen(
                             Color.White.copy(alpha = 0.85f)
                         },
                         textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
                     )
                     Spacer(Modifier.height(22.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1630,6 +1603,45 @@ private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                             "DNS over HTTPS — encrypted, blends with web traffic."
                         Transport.DOT ->
                             "DNS over TLS — encrypted on port 853."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+
+        item { SectionHeader(Icons.Filled.Router, "MTU") }
+        item {
+            SettingsCard {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    MTU_OPTIONS.forEachIndexed { index, mtu ->
+                        SegmentedButton(
+                            selected = profile.mtu == mtu,
+                            onClick = { viewModel.setMtu(mtu) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                MTU_OPTIONS.size,
+                            ),
+                        ) {
+                            Text(
+                                if (mtu == MTU_AUTO) "Auto" else mtu.toString(),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    if (profile.mtu == MTU_AUTO) {
+                        "Auto: the engine adapts the MTU per session and " +
+                            "resolver, trying 1400, 1232, 1000, then 512 " +
+                            "until one works. Recommended — some resolvers " +
+                            "only pass small (512) answers, others handle " +
+                            "1000 or 1400."
+                    } else {
+                        "Fixed cap ${profile.mtu} for every session. " +
+                            "Lower values (512/1000) help on restrictive " +
+                            "resolvers; higher values are faster when the " +
+                            "resolver allows them. Applies on next connect."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -37,6 +38,7 @@ class ProfileStore(context: Context) {
         val favoriteRecordTypes = stringPreferencesKey("favorite_record_types")
         val transport = stringPreferencesKey("transport")
         val mode = stringPreferencesKey("mode")
+        val mtu = intPreferencesKey("mtu")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
@@ -57,6 +59,7 @@ class ProfileStore(context: Context) {
                 ?: defaults.recordTypes,
             favoriteRecordTypes = decodeTypeSet(prefs[Keys.favoriteRecordTypes])
                 ?: defaults.favoriteRecordTypes,
+            mtu = prefs[Keys.mtu] ?: defaults.mtu,
         )
     }
 
@@ -72,6 +75,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.favoriteRecordTypes] = profile.favoriteRecordTypes.joinToString(",")
             prefs[Keys.transport] = profile.transport.name
             prefs[Keys.mode] = profile.mode.name
+            prefs[Keys.mtu] = profile.mtu
         }
     }
 

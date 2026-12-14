@@ -39,7 +39,18 @@ data class TunnelProfile(
      * selects once the user has starred anything.
      */
     val favoriteRecordTypes: Set<String> = emptySet(),
+    /**
+     * Tunnel MTU cap sent to the engine as "mtu" in the config JSON.
+     * 0 = Auto: the engine adapts per session/resolver, trying
+     * 1400 -> 1232 -> 1000 -> 512 until one works (some resolvers
+     * only pass small answers, e.g. 512, others handle 1000/1400).
+     * A fixed value (512/1000/1232/1400) caps every session at it.
+     */
+    val mtu: Int = MTU_AUTO,
 ) {
+    /** MTU for the Android TUN interface: Auto uses the max, 1400. */
+    fun effectiveTunMtu(): Int = if (mtu == MTU_AUTO) MTU_MAX else mtu
+
     /** Selected resolver entries, primary first. Falls back to [resolver]. */
     fun activeResolvers(): List<ResolverEntry> {
         val selected = resolvers.filter { it.address in selectedResolvers }
@@ -49,6 +60,11 @@ data class TunnelProfile(
         return selected.sortedByDescending { it.address == resolver }
     }
 }
+
+/** MTU setting values: [MTU_AUTO] plus the fixed caps the UI offers. */
+const val MTU_AUTO = 0
+const val MTU_MAX = 1400
+val MTU_OPTIONS = listOf(MTU_AUTO, 512, 1000, 1232, 1400)
 
 object Resolvers {
     val presets = listOf(

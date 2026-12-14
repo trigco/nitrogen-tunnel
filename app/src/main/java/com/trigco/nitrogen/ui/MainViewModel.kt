@@ -9,6 +9,7 @@ import com.trigco.nitrogen.core.TunnelEngine
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.ResolverEntry
+import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
@@ -246,6 +247,11 @@ class MainViewModel(
     fun setTransport(transport: Transport) = update { it.copy(transport = transport) }
 
     fun setMode(mode: TunnelMode) = update { it.copy(mode = mode) }
+
+    /** MTU cap: 0 = Auto (engine adapts per resolver), else fixed. */
+    fun setMtu(mtu: Int) = update {
+        it.copy(mtu = if (mtu in MTU_OPTIONS) mtu else 0)
+    }
 
     fun setDomain(domain: String) = update { it.copy(domain = domain.trim()) }
 

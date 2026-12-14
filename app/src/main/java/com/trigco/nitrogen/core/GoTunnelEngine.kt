@@ -104,6 +104,9 @@ class GoTunnelEngine : TunnelEngine {
                     ),
                 ),
             )
+            // 0 = adaptive MTU in the engine (1400->1232->1000->512
+            // per session); a fixed value caps every session.
+            put("mtu", profile.mtu)
             put("socksAddr", "127.0.0.1:1080")
             // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)

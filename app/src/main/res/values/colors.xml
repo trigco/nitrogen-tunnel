@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Deep teal matching the generated logo artwork edge. -->
-    <color name="ic_launcher_background">#002125</color>
-    <color name="splash_background">#002125</color>
+    <color name="ic_launcher_background">#01313C</color>
+    <color name="splash_background">#01313C</color>
 </resources>
