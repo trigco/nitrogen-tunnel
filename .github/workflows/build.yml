@@ -1,0 +1,65 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            gomobile_target: android/arm64
+            artifact: nitrogen-tunnel-arm64-apk
+          - abi: armeabi-v7a
+            gomobile_target: android/arm
+            artifact: nitrogen-tunnel-arm32-apk
+    steps:
+      - name: Checkout app
+        uses: actions/checkout@v4
+
+      - name: Checkout VayDNS fork (Go core)
+        uses: actions/checkout@v4
+        with:
+          repository: trigco/vaydns
+          path: vaydns
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Build Go core AAR (gomobile, ${{ matrix.abi }})
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$HOME/go/bin:$PATH"
+          mkdir -p app/libs
+          cd vaydns
+          gomobile bind -target=${{ matrix.gomobile_target }} -androidapi 26 \
+            -o ../app/libs/vaydns.aar ./mobile
+          ls -lh ../app/libs/
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK (${{ matrix.abi }})
+        run: |
+          gradle wrapper --gradle-version 8.9
+          ./gradlew assembleDebug --no-daemon -Pabi=${{ matrix.abi }}
+          ls -lh app/build/outputs/apk/debug/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: app/build/outputs/apk/debug/app-debug.apk
