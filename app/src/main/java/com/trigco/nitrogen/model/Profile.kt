@@ -1,0 +1,60 @@
+package com.trigco.nitrogen.model
+
+enum class Transport { UDP, DOH, DOT }
+enum class TunnelMode { SOCKS, VPN }
+
+/** One DNS resolver the user can pick for tunnel traffic. */
+data class ResolverEntry(
+    val name: String,
+    val address: String,
+    /** True for user-added resolvers (deletable); false for built-in presets. */
+    val custom: Boolean = false,
+)
+
+data class TunnelProfile(
+    val name: String = "Nitrogen (SOCKS)",
+    val domain: String = "v.nitrogen.bond",
+    val publicKey: String =
+        "66202ea88608386a234708d20d3d265ac54598b4e1131d87131028036b54fe39",
+    /**
+     * Primary resolver address. Kept as a plain string for compatibility
+     * with the engine config; always one of [selectedResolvers] when that
+     * set is non-empty (the ViewModel keeps them in sync).
+     */
+    val resolver: String = "8.8.8.8",
+    /** All known resolvers: built-in presets plus user-added customs. */
+    val resolvers: List<ResolverEntry> = Resolvers.presetEntries,
+    /**
+     * Addresses of the resolvers selected for rotation / failover.
+     * The engine should try [resolver] first, then the rest of these.
+     */
+    val selectedResolvers: Set<String> = setOf("8.8.8.8", "1.1.1.1"),
+    val transport: Transport = Transport.UDP,
+    val mode: TunnelMode = TunnelMode.SOCKS,
+    /** Multi-select: the engine rotates / fails over across these types. */
+    val recordTypes: Set<String> = RecordTypes.recommended,
+) {
+    /** Selected resolver entries, primary first. Falls back to [resolver]. */
+    fun activeResolvers(): List<ResolverEntry> {
+        val selected = resolvers.filter { it.address in selectedResolvers }
+        if (selected.isEmpty()) {
+            return listOf(ResolverEntry(name = "Primary", address = resolver))
+        }
+        return selected.sortedByDescending { it.address == resolver }
+    }
+}
+
+object Resolvers {
+    val presets = listOf(
+        "8.8.8.8" to "Google",
+        "8.8.4.4" to "Google secondary",
+        "1.1.1.1" to "Cloudflare",
+        "1.0.0.1" to "Cloudflare secondary",
+        "9.9.9.9" to "Quad9",
+        "208.67.222.222" to "OpenDNS",
+        "94.140.14.14" to "AdGuard",
+    )
+
+    val presetEntries: List<ResolverEntry> =
+        presets.map { (address, name) -> ResolverEntry(name = name, address = address) }
+}

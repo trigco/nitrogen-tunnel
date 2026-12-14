@@ -1,0 +1,13 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# Built by gomobile in CI / locally, not committed
+app/libs/*.aar
+gradle/wrapper/gradle-wrapper.jar
