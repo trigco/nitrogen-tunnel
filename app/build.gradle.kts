@@ -15,7 +15,7 @@ android {
         versionCode = 2
         versionName = "0.2.0"
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a")
         }
     }
 
