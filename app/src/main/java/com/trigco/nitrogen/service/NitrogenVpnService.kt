@@ -84,7 +84,7 @@ class NitrogenVpnService : VpnService() {
             }
             tun = builder.establish()
                 ?: throw IllegalStateException("VPN permission not granted")
-            Mobile.startTun(tun!!.detachFd())
+            Mobile.startTun(tun!!.detachFd().toLong())
             tun = null
         } catch (e: Exception) {
             _status.value = TunnelStatus(
