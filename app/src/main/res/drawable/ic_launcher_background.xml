@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive-icon background: deep-teal diagonal gradient with faint
+     "tunnel" rings behind the mark and a soft top-left gloss, so the
+     icon has depth instead of reading as a flat colour swatch.
+     Full-bleed 108dp; launchers mask it to their shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0" android:startY="0"
+                android:endX="108" android:endY="108">
+                <item android:offset="0" android:color="#FF0B6353"/>
+                <item android:offset="0.45" android:color="#FF05463B"/>
+                <item android:offset="1" android:color="#FF032720"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Tunnel rings, centred on the mark. -->
+    <path
+        android:pathData="M12,54a42,42 0 1,1 84,0a42,42 0 1,1 -84,0"
+        android:strokeColor="#148FF0CE" android:strokeWidth="1.2"
+        android:fillColor="#00000000"/>
+    <path
+        android:pathData="M24,54a30,30 0 1,1 60,0a30,30 0 1,1 -60,0"
+        android:strokeColor="#1A8FF0CE" android:strokeWidth="1.2"
+        android:fillColor="#00000000"/>
+    <!-- Top-left gloss. -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="26" android:centerY="14"
+                android:gradientRadius="78">
+                <item android:offset="0" android:color="#2EFFFFFF"/>
+                <item android:offset="1" android:color="#00FFFFFF"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

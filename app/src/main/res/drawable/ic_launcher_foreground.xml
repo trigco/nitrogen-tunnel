@@ -1,10 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive-icon foreground: flat N inside the 66dp safe zone,
-     transparent so the deep-teal background layer shows through. -->
+<!-- Adaptive-icon foreground: premium "flow N" — two capsule pillars in a
+     mint-to-emerald gradient with a luminous diagonal stream (soft glow halo) flowing over them. Transparent; the gradient background
+     layer shows through. Mark spans 28..80 on the 108 grid, well inside
+     the 66dp safe zone (21..87) for every launcher mask. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FF00914E" android:pathData="M31,31h11v46h-11z"/>
-    <path android:fillColor="#FF00914E" android:pathData="M66,31h11v46h-11z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M42,31L66,59.9L66,77L42,48.1z"/>
+    <!-- Pillars -->
+    <path android:pathData="M30,37a7,7 0 0,1 14,0L44,71a7,7 0 0,1 -14,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="37" android:startY="30"
+                android:endX="37" android:endY="78">
+                <item android:offset="0" android:color="#FF3ED6A5"/>
+                <item android:offset="1" android:color="#FF00A67E"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M64,37a7,7 0 0,1 14,0L78,71a7,7 0 0,1 -14,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="71" android:startY="30"
+                android:endX="71" android:endY="78">
+                <item android:offset="0" android:color="#FF3ED6A5"/>
+                <item android:offset="1" android:color="#FF00A67E"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Diagonal stream: halo + body -->
+    <path
+        android:pathData="M37,33L71,75"
+        android:strokeColor="#2E3ED6A5" android:strokeWidth="20"
+        android:strokeLineCap="round" android:fillColor="#00000000"/>
+    <path android:pathData="M37,33L71,75"
+        android:strokeWidth="13" android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="37" android:startY="33"
+                android:endX="71" android:endY="75">
+                <item android:offset="0" android:color="#FF8FF0CE"/>
+                <item android:offset="1" android:color="#FFFFFFFF"/>
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

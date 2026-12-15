@@ -24,8 +24,17 @@ import androidx.compose.ui.unit.sp
 import com.trigco.nitrogen.R
 
 /**
- * Brand palette. The hero / logo gradient always uses these so the app
- * keeps its identity even when dynamic color recolors the surfaces.
+ * Brand palette, seeded from the flow-N logo. The M3 schemes below are
+ * tonal derivations of these hues (primary = Teal/Emerald family,
+ * secondary = desaturated sage-teal, tertiary = deep cyan-teal), and
+ * the hero / logo gradient uses the raw values.
+ *
+ * Dynamic (wallpaper) color is OFF by default: on Android 12+ it
+ * recolored every surface/chip/nav indicator from the user's wallpaper
+ * while the hero and logo stayed teal, which is exactly the mismatched
+ * "not Material 3 / colors look off" result the owner reported. The
+ * brand scheme is the design system; [NitrogenTheme] still accepts
+ * dynamicColor = true if a settings toggle is ever added.
  */
 object NitrogenBrand {
     val DeepTeal = Color(0xFF04332C)
@@ -44,10 +53,10 @@ private val NitrogenDark = darkColorScheme(
     onSecondary = Color(0xFF12362C),
     secondaryContainer = Color(0xFF274A3F),
     onSecondaryContainer = Color(0xFFC4E8DA),
-    tertiary = Color(0xFF9CC8FF),
-    onTertiary = Color(0xFF0A2F52),
-    tertiaryContainer = Color(0xFF1E4468),
-    onTertiaryContainer = Color(0xFFD2E4FF),
+    tertiary = Color(0xFFA3CBDB),
+    onTertiary = Color(0xFF07333F),
+    tertiaryContainer = Color(0xFF234E5C),
+    onTertiaryContainer = Color(0xFFC2E8F2),
     background = Color(0xFF0C1210),
     onBackground = Color(0xFFDFE8E3),
     surface = Color(0xFF0C1210),
@@ -61,6 +70,17 @@ private val NitrogenDark = darkColorScheme(
     surfaceContainerHighest = Color(0xFF2D3832),
     outline = Color(0xFF8A9890),
     outlineVariant = Color(0xFF3D4A43),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+    surfaceDim = Color(0xFF0C1210),
+    surfaceBright = Color(0xFF333D37),
+    surfaceTint = Color(0xFF5FD8BC),
+    inverseSurface = Color(0xFFDFE8E3),
+    inverseOnSurface = Color(0xFF2B3531),
+    inversePrimary = Color(0xFF006B5E),
+    scrim = Color(0xFF000000),
 )
 
 private val NitrogenLight = lightColorScheme(
@@ -72,10 +92,10 @@ private val NitrogenLight = lightColorScheme(
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFC4E8DA),
     onSecondaryContainer = Color(0xFF0A241C),
-    tertiary = Color(0xFF2E5A88),
+    tertiary = Color(0xFF386A7D),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFD2E4FF),
-    onTertiaryContainer = Color(0xFF001C37),
+    tertiaryContainer = Color(0xFFC2E8F2),
+    onTertiaryContainer = Color(0xFF001F28),
     background = Color(0xFFF4F8F5),
     onBackground = Color(0xFF161D1A),
     surface = Color(0xFFF4F8F5),
@@ -89,6 +109,17 @@ private val NitrogenLight = lightColorScheme(
     surfaceContainerHighest = Color(0xFFD8E4DC),
     outline = Color(0xFF6F7E76),
     outlineVariant = Color(0xFFBECFC5),
+    error = Color(0xFFBA1A1A),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    surfaceDim = Color(0xFFD3DDD6),
+    surfaceBright = Color(0xFFF4F8F5),
+    surfaceTint = Color(0xFF006B5E),
+    inverseSurface = Color(0xFF2B3531),
+    inverseOnSurface = Color(0xFFEDF2EE),
+    inversePrimary = Color(0xFF5FD8BC),
+    scrim = Color(0xFF000000),
 )
 
 /** Bundled Plus Jakarta Sans (OFL) — the app's typeface everywhere. */
@@ -131,7 +162,16 @@ private val NitrogenTypography = Typography(
     labelSmall = textStyle(11.0, 16.0, FontWeight.SemiBold, 0.5),
 )
 
-/** Generous, modern corner radii — no sharp Android-5 rectangles. */
+/** Full-radius pill for buttons, chips and status pills (M3 default
+ *  button/chip shape). One token so every pill matches. */
+val NitrogenPillShape = RoundedCornerShape(percent = 50)
+
+/**
+ * M3 shape scale, one radius per role, used consistently everywhere:
+ * extraSmall 8 (badges) · small 12 (icon containers, inner rows) ·
+ * medium 16 (text fields, pipe rows) · large 24 (cards, tiles) ·
+ * extraLarge 32 (hero, bottom sheets) · pill (buttons, chips).
+ */
 private val NitrogenShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
@@ -143,7 +183,7 @@ private val NitrogenShapes = Shapes(
 @Composable
 fun NitrogenTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current

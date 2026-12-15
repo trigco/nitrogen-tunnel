@@ -1,10 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Flat N logo (green pillars + white diagonal), transparent background.
-     Single source of truth for the brand mark; drawn on a deep-teal tile in Compose. -->
+<!-- Flow-N mark on transparent background, for drawing on a deep-teal tile
+     in Compose. Solid/layered fills only (no aapt gradients) so Compose's
+     vector parser renders it identically everywhere; the premium in-app
+     tile is NitrogenLogoPremium() in ui/NitrogenLogo.kt, which draws the
+     gradient version with Canvas. Geometry matches the launcher icon,
+     scaled up to fill more of the frame. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp" android:height="48dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FF00914E" android:pathData="M18,18h17.3v72h-17.3z"/>
-    <path android:fillColor="#FF00914E" android:pathData="M72.7,18h17.3v72h-17.3z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M35.3,18L72.7,63.2L72.7,90L35.3,44.8z"/>
+    <path android:fillColor="#FF00B386"
+        android:pathData="M25,33a8,8 0 0,1 16,0L41,75a8,8 0 0,1 -16,0z"/>
+    <path android:fillColor="#FF00B386"
+        android:pathData="M67,33a8,8 0 0,1 16,0L83,75a8,8 0 0,1 -16,0z"/>
+    <path
+        android:pathData="M33,29L75,79"
+        android:strokeColor="#2E3ED6A5" android:strokeWidth="24"
+        android:strokeLineCap="round" android:fillColor="#00000000"/>
+    <path
+        android:pathData="M33,29L75,79"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="15"
+        android:strokeLineCap="round" android:fillColor="#00000000"/>
 </vector>

@@ -1,9 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Themed-icon monochrome layer: flat N silhouette. -->
+<!-- Themed-icon monochrome layer: flow-N silhouette (same geometry as the
+     foreground; the system tints it). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FF000000" android:pathData="M31,31h11v46h-11z"/>
-    <path android:fillColor="#FF000000" android:pathData="M66,31h11v46h-11z"/>
-    <path android:fillColor="#FF000000" android:pathData="M42,31L66,59.9L66,77L42,48.1z"/>
+    <path android:fillColor="#FF000000"
+        android:pathData="M30,37a7,7 0 0,1 14,0L44,71a7,7 0 0,1 -14,0z"/>
+    <path android:fillColor="#FF000000"
+        android:pathData="M64,37a7,7 0 0,1 14,0L78,71a7,7 0 0,1 -14,0z"/>
+    <path
+        android:pathData="M37,33L71,75"
+        android:strokeColor="#FF000000" android:strokeWidth="13"
+        android:strokeLineCap="round" android:fillColor="#00000000"/>
 </vector>

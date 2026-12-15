@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Brand: deep teal tile + green pillars (flat N logo). -->
-    <color name="ic_launcher_background">#01313C</color>
-    <color name="splash_background">#01313C</color>
-    <color name="brand_teal">#01313C</color>
-    <color name="brand_green">#00914E</color>
+    <!-- Brand palette (mirrors NitrogenBrand in ui/theme/Theme.kt).
+         ic_launcher_background is only a fallback colour now — the adaptive
+         icon background is the gradient vector @drawable/ic_launcher_background. -->
+    <color name="ic_launcher_background">#04332C</color>
+    <!-- Splash background = dark end of the icon gradient, so the Android 12+
+         icon circle blends into the full-screen background. -->
+    <color name="splash_background">#032720</color>
+    <color name="brand_teal">#04332C</color>
+    <color name="brand_green">#00A67E</color>
+    <color name="brand_mint">#3ED6A5</color>
+    <color name="brand_glow">#8FF0CE</color>
 </resources>

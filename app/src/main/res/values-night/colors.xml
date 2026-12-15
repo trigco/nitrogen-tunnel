@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Darker splash at night so launch doesn't flash against a dark UI. -->
+    <color name="splash_background">#021A15</color>
+</resources>

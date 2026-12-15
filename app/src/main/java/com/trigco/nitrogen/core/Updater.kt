@@ -2,161 +2,258 @@ package com.trigco.nitrogen.core
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
-/** One downloadable APK asset from a GitHub release. */
+/** One downloadable APK asset from an update channel. */
 data class UpdateAsset(
     val name: String,
     val downloadUrl: String,
     val sizeBytes: Long,
+    /** Lowercase hex SHA-256 of the APK, or "" when not published. */
+    val sha256: String = "",
+    /** ABI this asset is built for (e.g. "arm64-v8a"), or "" if unknown. */
+    val abi: String = "",
 )
 
-/** Latest release info for the in-app updater (CDN mirror or GitHub). */
+/** Latest release info for the in-app updater (either channel). */
 data class UpdateInfo(
     val tagName: String,
     val version: String,
-    /** Optional versionCode from the CDN manifest; 0 = not provided. */
+    /** Optional versionCode from the channel manifest; 0 = not provided. */
     val versionCode: Int = 0,
     val releaseName: String,
     val notes: String,
     val htmlUrl: String,
     val asset: UpdateAsset?,
+    /** [Updater.CHANNEL_PRODUCTION] or [Updater.CHANNEL_CI]. */
+    val channel: String = Updater.CHANNEL_PRODUCTION,
 )
 
 /**
- * In-app updater. Primary source is our CDN mirror
- * (https://apk.nitrogen.bond/latest.json) because GitHub downloads
- * are very slow for our users; GitHub Releases of
- * trigco/nitrogen-tunnel are the fallback. No extra dependencies:
- * HttpURLConnection + org.json. The downloaded APK is installed
- * through FileProvider; it must be signed with the same key as the
- * installed app or Android will refuse the update.
+ * In-app updater with two independent channels:
+ *
+ *  - **production**: the CDN mirror (https://apk.nitrogen.bond/latest.json),
+ *    owner-signed builds. GitHub downloads are very slow for our users,
+ *    so production APKs are served from the CDN.
+ *  - **ci**: the rolling `ci-latest` GitHub Release of
+ *    trigco/nitrogen-tunnel, which publishes an `update.json` manifest
+ *    with one debug-signed APK per ABI (arm64-v8a / armeabi-v7a), each
+ *    with its own per-ABI versionCode and SHA-256.
+ *
+ * [checkLatest] queries BOTH channels and offers whichever is newer
+ * (ties prefer production). The channels are signed with different
+ * keys, so a build from one channel cannot install over the other;
+ * [signingCertMatches] detects that before launching the installer so
+ * the UI can say so honestly instead of letting Android fail silently.
+ *
+ * No extra dependencies: HttpURLConnection + a small hand-rolled JSON
+ * parser (org.json is not available to JVM unit tests, and the parse
+ * functions below are kept pure so they can be tested there).
  */
 object Updater {
+    const val CHANNEL_PRODUCTION = "production"
+    const val CHANNEL_CI = "ci"
+
     private const val CDN_LATEST_URL = "https://apk.nitrogen.bond/latest.json"
-    private const val LATEST_RELEASE_URL =
-        "https://api.github.com/repos/trigco/nitrogen-tunnel/releases/latest"
+    private const val CI_UPDATE_URL =
+        "https://github.com/trigco/nitrogen-tunnel/releases/download/" +
+            "ci-latest/update.json"
+    private const val CI_RELEASE_URL =
+        "https://github.com/trigco/nitrogen-tunnel/releases/tag/ci-latest"
 
     /**
-     * Fetches the latest published build, CDN mirror first, GitHub
-     * fallback. Returns null when nothing has been published yet
-     * (both sources 404) — that is "no updates yet", not an error.
-     * Throws only on real network failures.
+     * Fetches the newest published build across both channels.
+     * Either channel may fail or 404 (nothing published there yet);
+     * that is tolerated as long as the other answers. Returns null
+     * when neither channel has anything published. Throws only when
+     * neither channel could be reached at all.
      */
     suspend fun checkLatest(): UpdateInfo? = withContext(Dispatchers.IO) {
-        cdnAnswered = false
-        githubAnswered = false
-        var lastError: Exception? = null
-        try {
-            checkCdn()?.let { return@withContext it }
-        } catch (e: Exception) {
-            lastError = e
+        val supportedAbis = Build.SUPPORTED_ABIS?.toList().orEmpty()
+        coroutineScope {
+            val production = async { fetchChannel(CDN_LATEST_URL) { parseCdnJson(it) } }
+            val ci = async {
+                fetchChannel(CI_UPDATE_URL) { parseCiUpdateJson(it, supportedAbis) }
+            }
+            val results = listOf(production.await(), ci.await())
+            val infos = results.mapNotNull { it.info }
+            when {
+                infos.isEmpty() -> {
+                    val error = results.firstNotNullOfOrNull { it.error }
+                    if (error != null && results.none { it.answered }) throw error
+                    null
+                }
+                infos.size == 1 -> infos.single()
+                else -> newerOf(infos[0], infos[1])
+            }
         }
-        try {
-            checkGitHub()?.let { return@withContext it }
-        } catch (e: Exception) {
-            lastError = e
-        }
-        // Both sources answered 404 (nothing published) or one 404'd
-        // and the other was unreachable: only surface an error when
-        // neither source could be reached at all.
-        if (lastError != null && !cdnAnswered && !githubAnswered) {
-            throw lastError
-        }
-        null
     }
-
-    // Set by the source checks below when the server answered at all
-    // (including 404 = nothing published yet).
-    @Volatile private var cdnAnswered = false
-    @Volatile private var githubAnswered = false
 
     /**
-     * CDN mirror format:
-     * {"version":"0.6.0","url":"https://apk.nitrogen.bond/.../file.apk",
-     *  "notes":"...","size":123}
-     * Returns null on 404.
+     * The newer of two channel results: versionCode decides when both
+     * manifests provide one, otherwise the version name decides. A tie
+     * prefers the production channel (owner-signed, CDN-served).
      */
-    private fun checkCdn(): UpdateInfo? {
-        val connection = openConnection(CDN_LATEST_URL)
-        try {
+    internal fun newerOf(a: UpdateInfo, b: UpdateInfo): UpdateInfo {
+        val cmp = if (a.versionCode > 0 && b.versionCode > 0) {
+            a.versionCode.compareTo(b.versionCode)
+        } else {
+            compareVersions(a.version, b.version)
+        }
+        return when {
+            cmp > 0 -> a
+            cmp < 0 -> b
+            a.channel == CHANNEL_PRODUCTION -> a
+            else -> b
+        }
+    }
+
+    private class ChannelResult(
+        val info: UpdateInfo?,
+        /** True when the server answered at all (including 404). */
+        val answered: Boolean,
+        val error: Exception?,
+    )
+
+    private fun fetchChannel(
+        url: String,
+        parse: (String) -> UpdateInfo?,
+    ): ChannelResult {
+        val connection = openConnection(url)
+        return try {
             val code = connection.responseCode
-            cdnAnswered = true
-            if (code == 404) return null
-            if (code !in 200..299) {
-                throw IllegalStateException("CDN returned HTTP $code")
+            when {
+                code == 404 -> ChannelResult(null, answered = true, error = null)
+                code !in 200..299 -> ChannelResult(
+                    null,
+                    answered = true,
+                    error = IllegalStateException("Update server returned HTTP $code"),
+                )
+                else -> {
+                    val body = connection.inputStream.bufferedReader()
+                        .use { it.readText() }
+                    ChannelResult(parse(body), answered = true, error = null)
+                }
             }
-            val json = JSONObject(
-                connection.inputStream.bufferedReader().use { it.readText() },
-            )
-            val version = json.optString("version")
-                .ifBlank { json.optString("tag_name") }
-                .ifBlank { json.optString("tag") }
-                .trim().removePrefix("v").removePrefix("V")
-            val url = json.optString("url")
-                .ifBlank { json.optString("download_url") }
-                .ifBlank { json.optString("apk_url") }
-                .trim()
-            if (version.isBlank() || url.isBlank()) return null
-            return UpdateInfo(
-                tagName = "v$version",
-                version = version,
-                versionCode = json.optInt("versionCode", 0)
-                    .takeIf { it > 0 }
-                    ?: json.optInt("version_code", 0),
-                releaseName = json.optString("name")
-                    .ifBlank { "Nitrogen Tunnel $version" },
-                notes = json.optString("notes")
-                    .ifBlank { json.optString("release_notes") },
-                htmlUrl = url,
-                asset = UpdateAsset(
-                    name = url.substringAfterLast('/').ifBlank {
-                        "nitrogen-tunnel-$version-arm64.apk"
-                    },
-                    downloadUrl = url,
-                    sizeBytes = json.optLong("size", json.optLong("sizeBytes", 0L)),
-                ),
-            )
+        } catch (e: Exception) {
+            ChannelResult(null, answered = false, error = e)
         } finally {
             connection.disconnect()
         }
     }
 
-    /** GitHub fallback. Returns null on 404 (no release published). */
-    private fun checkGitHub(): UpdateInfo? {
-        val connection = openConnection(LATEST_RELEASE_URL).apply {
-            setRequestProperty("Accept", "application/vnd.github+json")
+    /**
+     * Production CDN manifest:
+     * {"version":"0.8.3","url":"https://apk.nitrogen.bond/.../file.apk",
+     *  "notes":"...","size":123,"versionCode":12,"sha256":"..."}
+     * (sha256/versionCode optional.) Null when version or url is missing.
+     */
+    fun parseCdnJson(json: String): UpdateInfo? {
+        val root = MiniJson.parseObject(json) ?: return null
+        val version = root.str("version")
+            .ifBlank { root.str("tag_name") }
+            .ifBlank { root.str("tag") }
+            .trim().removePrefix("v").removePrefix("V")
+        val url = root.str("url")
+            .ifBlank { root.str("download_url") }
+            .ifBlank { root.str("apk_url") }
+            .trim()
+        if (version.isBlank() || url.isBlank()) return null
+        return UpdateInfo(
+            tagName = "v$version",
+            version = version,
+            versionCode = root.int("versionCode").takeIf { it > 0 }
+                ?: root.int("version_code"),
+            releaseName = root.str("name").ifBlank { "Nitrogen Tunnel $version" },
+            notes = root.str("notes").ifBlank { root.str("release_notes") },
+            htmlUrl = url,
+            asset = UpdateAsset(
+                name = url.substringAfterLast('/').ifBlank {
+                    "nitrogen-tunnel-$version-arm64.apk"
+                },
+                downloadUrl = url,
+                sizeBytes = root.long("size").takeIf { it > 0 }
+                    ?: root.long("sizeBytes"),
+                sha256 = root.str("sha256").trim().lowercase(),
+                abi = root.str("abi").trim(),
+            ),
+            channel = CHANNEL_PRODUCTION,
+        )
+    }
+
+    /**
+     * CI channel manifest (GitHub Release `ci-latest`):
+     * {"version":"0.8.8","notes":"...","assets":{
+     *   "arm64-v8a":{"name":"...-arm64-debug-signed.apk","url":"https://...",
+     *     "size":123,"sha256":"...","versionCode":192},
+     *   "armeabi-v7a":{...,"versionCode":191}}}
+     *
+     * The asset is selected by [supportedAbis] order (the device's
+     * preference order, i.e. Build.SUPPORTED_ABIS). When no asset
+     * matches the device, the result has a null asset and the notes
+     * explain why; versionCode still reports the newest published
+     * code so "is it newer" comparisons stay meaningful.
+     */
+    fun parseCiUpdateJson(json: String, supportedAbis: List<String>): UpdateInfo? {
+        val root = MiniJson.parseObject(json) ?: return null
+        val version = root.str("version")
+            .trim().removePrefix("v").removePrefix("V")
+        if (version.isBlank()) return null
+        val assets = root.obj("assets").orEmpty()
+        val abi = supportedAbis.firstOrNull { candidate ->
+            assets.obj(candidate)?.str("url")?.isNotBlank() == true
         }
-        try {
-            val code = connection.responseCode
-            githubAnswered = true
-            if (code == 404) return null
-            if (code !in 200..299) {
-                throw IllegalStateException("GitHub returned HTTP $code")
+        val asset = abi?.let { matched ->
+            val entry = assets.obj(matched)!!
+            UpdateAsset(
+                name = entry.str("name").ifBlank {
+                    "nitrogen-tunnel-$version-$matched.apk"
+                },
+                downloadUrl = entry.str("url").trim(),
+                sizeBytes = entry.long("size"),
+                sha256 = entry.str("sha256").trim().lowercase(),
+                abi = matched,
+            )
+        }
+        val versionCode = if (abi != null) {
+            assets.obj(abi)!!.int("versionCode")
+        } else {
+            assets.values.filterIsInstance<Map<String, Any?>>()
+                .maxOfOrNull { it.int("versionCode") } ?: 0
+        }
+        val notes = buildString {
+            append(root.str("notes").trim())
+            if (asset == null) {
+                if (isNotEmpty()) append("\n\n")
+                append(
+                    "No CI build for this device's CPU " +
+                        "(${supportedAbis.joinToString(", ").ifBlank { "unknown" }}).",
+                )
             }
-            val json = JSONObject(
-                connection.inputStream.bufferedReader().use { it.readText() },
-            )
-            val tag = json.optString("tag_name")
-            return UpdateInfo(
-                tagName = tag,
-                version = tag.removePrefix("v").removePrefix("V"),
-                releaseName = json.optString("name").ifBlank { tag },
-                notes = json.optString("body"),
-                htmlUrl = json.optString("html_url"),
-                asset = pickAsset(json),
-            )
-        } finally {
-            connection.disconnect()
         }
+        return UpdateInfo(
+            tagName = "v$version",
+            version = version,
+            versionCode = versionCode,
+            releaseName = root.str("name").ifBlank { "Nitrogen Tunnel $version" },
+            notes = notes,
+            htmlUrl = CI_RELEASE_URL,
+            asset = asset,
+            channel = CHANNEL_CI,
+        )
     }
 
     private fun openConnection(url: String): HttpURLConnection =
@@ -165,35 +262,16 @@ object Updater {
             readTimeout = 15_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "NitrogenTunnel-Android")
-            // Never let a cached latest.json hide a new release.
+            // Never let a cached manifest hide a new release.
             setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("Pragma", "no-cache")
             useCaches = false
         }
 
-    /** Prefers an arm64 APK asset, then any APK asset. */
-    private fun pickAsset(release: JSONObject): UpdateAsset? {
-        val assets = release.optJSONArray("assets") ?: return null
-        var fallback: UpdateAsset? = null
-        for (i in 0 until assets.length()) {
-            val obj = assets.getJSONObject(i)
-            val name = obj.optString("name")
-            if (!name.endsWith(".apk", ignoreCase = true)) continue
-            val asset = UpdateAsset(
-                name = name,
-                downloadUrl = obj.optString("browser_download_url"),
-                sizeBytes = obj.optLong("size", 0L),
-            )
-            if (name.contains("arm64", ignoreCase = true)) return asset
-            if (fallback == null) fallback = asset
-        }
-        return fallback
-    }
-
     /**
-     * True when [info] is newer than the installed build. A CDN
+     * True when [info] is newer than the installed build. A manifest
      * versionCode, when present, wins over the version name so a
-     * same-name rebuild can still be offered as an update.
+     * same-name rebuild (or a per-ABI code bump) can still be offered.
      */
     fun isNewer(info: UpdateInfo, currentVersion: String, currentCode: Int): Boolean {
         if (info.versionCode > 0 && currentCode > 0) {
@@ -203,15 +281,18 @@ object Updater {
     }
 
     /** True when [remoteVersion] is a newer semver than [currentVersion]. */
-    fun isNewer(remoteVersion: String, currentVersion: String): Boolean {
-        val remote = parseVersion(remoteVersion)
-        val current = parseVersion(currentVersion)
-        for (i in 0 until maxOf(remote.size, current.size)) {
-            val r = remote.getOrElse(i) { 0 }
-            val c = current.getOrElse(i) { 0 }
-            if (r != c) return r > c
+    fun isNewer(remoteVersion: String, currentVersion: String): Boolean =
+        compareVersions(remoteVersion, currentVersion) > 0
+
+    private fun compareVersions(a: String, b: String): Int {
+        val left = parseVersion(a)
+        val right = parseVersion(b)
+        for (i in 0 until maxOf(left.size, right.size)) {
+            val l = left.getOrElse(i) { 0 }
+            val r = right.getOrElse(i) { 0 }
+            if (l != r) return l.compareTo(r)
         }
-        return false
+        return 0
     }
 
     private fun parseVersion(version: String): List<Int> =
@@ -222,7 +303,9 @@ object Updater {
 
     /**
      * Downloads [asset] into cacheDir/updates, reporting 0f..1f progress
-     * (or -1f when the size is unknown). Returns the downloaded file.
+     * (or -1f when the size is unknown). When the manifest published a
+     * SHA-256, the download is verified while streaming; a mismatch
+     * deletes the file and throws. Returns the downloaded file.
      */
     suspend fun download(
         context: Context,
@@ -243,6 +326,7 @@ object Updater {
                 throw IllegalStateException("Download failed: HTTP $code")
             }
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: asset.sizeBytes
+            val digest = MessageDigest.getInstance("SHA-256")
             connection.inputStream.use { input ->
                 target.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -251,15 +335,102 @@ object Updater {
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
                         downloaded += read
                         onProgress(if (total > 0) downloaded.toFloat() / total else -1f)
                     }
                 }
             }
+            if (asset.sha256.isNotBlank() &&
+                !sha256Matches(digest.digest().toHex(), asset.sha256)
+            ) {
+                throw IllegalStateException(
+                    "Downloaded file failed SHA-256 verification — " +
+                        "the download may be corrupted. Please retry.",
+                )
+            }
+        } catch (e: Exception) {
+            target.delete()
+            throw e
         } finally {
             connection.disconnect()
         }
         target
+    }
+
+    /** Lowercase hex SHA-256 of [bytes]. */
+    fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
+
+    /** Case-insensitive comparison of a computed hash with the published one. */
+    fun sha256Matches(actualHex: String, expectedHex: String): Boolean =
+        expectedHex.isNotBlank() &&
+            actualHex.trim().equals(expectedHex.trim(), ignoreCase = true)
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { "%02x".format(it) }
+
+    /**
+     * Whether [apk] is signed with the same key as the installed app,
+     * i.e. whether Android will accept it as an in-place update.
+     * Returns null when that cannot be determined (unreadable APK,
+     * no signing info) — callers should then let the installer decide.
+     * A different package name also returns false: it is not an update
+     * of this app at all.
+     */
+    fun signingCertMatches(context: Context, apk: File): Boolean? {
+        return try {
+            val pm = context.packageManager
+            val archive = archiveInfo(pm, apk) ?: return null
+            if (archive.packageName != context.packageName) return false
+            val installed = installedInfo(pm, context.packageName) ?: return null
+            val archiveCerts = certHashes(archive)
+            val installedCerts = certHashes(installed)
+            if (archiveCerts.isEmpty() || installedCerts.isEmpty()) return null
+            // Any overlap counts: with key rotation the archive's signer
+            // appears in the installed app's signing history (or the
+            // reverse), and Android accepts that lineage as an update.
+            archiveCerts.intersect(installedCerts).isNotEmpty()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun archiveInfo(pm: PackageManager, apk: File): PackageInfo? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pm.getPackageArchiveInfo(
+                apk.absolutePath,
+                PackageManager.GET_SIGNING_CERTIFICATES,
+            )
+        } else {
+            // minSdk 26/27: GET_SIGNING_CERTIFICATES arrived in API 28.
+            pm.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNATURES)
+        }
+
+    @Suppress("DEPRECATION")
+    private fun installedInfo(pm: PackageManager, packageName: String): PackageInfo? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        }
+
+    @Suppress("DEPRECATION")
+    private fun certHashes(info: PackageInfo): Set<String> {
+        val certs: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            val signers = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                // Single signer: history includes rotated-out keys.
+                signingInfo.signingCertificateHistory
+            }
+            signers?.map { it.toByteArray() }.orEmpty()
+        } else {
+            info.signatures?.map { it.toByteArray() }.orEmpty()
+        }
+        return certs.map { sha256Hex(it) }.toSet()
     }
 
     /** True when the user has allowed this app to install APKs. */
@@ -288,5 +459,152 @@ object Updater {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal JSON reader for update manifests. org.json is stubbed out in
+// JVM unit tests, so the (pure, tested) manifest parsers above use this
+// instead. Supports objects, arrays, strings, numbers, booleans, null.
+// ---------------------------------------------------------------------------
+
+private typealias JsonObject = Map<String, Any?>
+
+private fun JsonObject.str(key: String): String = this[key] as? String ?: ""
+
+private fun JsonObject.long(key: String): Long =
+    (this[key] as? Number)?.toLong() ?: 0L
+
+private fun JsonObject.int(key: String): Int =
+    (this[key] as? Number)?.toInt() ?: 0
+
+@Suppress("UNCHECKED_CAST")
+private fun JsonObject.obj(key: String): JsonObject? =
+    this[key] as? Map<String, Any?>
+
+private object MiniJson {
+    /** Parses [text] as a JSON object; null on any malformed input. */
+    fun parseObject(text: String): JsonObject? = try {
+        val parser = Parser(text)
+        val value = parser.parseValue()
+        parser.skipWhitespace()
+        if (!parser.atEnd()) null else value as? JsonObject
+    } catch (_: Exception) {
+        null
+    }
+
+    private class Parser(private val text: String) {
+        private var pos = 0
+
+        fun atEnd(): Boolean = pos >= text.length
+
+        fun skipWhitespace() {
+            while (pos < text.length && text[pos].isWhitespace()) pos++
+        }
+
+        fun parseValue(): Any? {
+            skipWhitespace()
+            if (atEnd()) fail()
+            return when (text[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't' -> literal("true", true)
+                'f' -> literal("false", false)
+                'n' -> literal("null", null)
+                else -> parseNumber()
+            }
+        }
+
+        private fun parseObject(): JsonObject {
+            expect('{')
+            val result = LinkedHashMap<String, Any?>()
+            skipWhitespace()
+            if (consume('}')) return result
+            while (true) {
+                skipWhitespace()
+                val key = parseString()
+                skipWhitespace()
+                expect(':')
+                result[key] = parseValue()
+                skipWhitespace()
+                if (consume('}')) return result
+                expect(',')
+            }
+        }
+
+        private fun parseArray(): List<Any?> {
+            expect('[')
+            val result = mutableListOf<Any?>()
+            skipWhitespace()
+            if (consume(']')) return result
+            while (true) {
+                result.add(parseValue())
+                skipWhitespace()
+                if (consume(']')) return result
+                expect(',')
+            }
+        }
+
+        private fun parseString(): String {
+            expect('"')
+            val sb = StringBuilder()
+            while (true) {
+                if (atEnd()) fail()
+                when (val c = text[pos++]) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (atEnd()) fail()
+                        when (val esc = text[pos++]) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            '/' -> sb.append('/')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (pos + 4 > text.length) fail()
+                                val hex = text.substring(pos, pos + 4)
+                                pos += 4
+                                sb.append(hex.toInt(16).toChar())
+                            }
+                            else -> fail("bad escape \\$esc")
+                        }
+                    }
+                    else -> sb.append(c)
+                }
+            }
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            while (pos < text.length && text[pos] in "-+0123456789.eE") pos++
+            if (start == pos) fail()
+            val raw = text.substring(start, pos)
+            return raw.toLongOrNull() ?: raw.toDoubleOrNull() ?: fail()
+        }
+
+        private fun literal(word: String, value: Any?): Any? {
+            if (!text.startsWith(word, pos)) fail()
+            pos += word.length
+            return value
+        }
+
+        private fun consume(c: Char): Boolean {
+            if (pos < text.length && text[pos] == c) {
+                pos++
+                return true
+            }
+            return false
+        }
+
+        private fun expect(c: Char) {
+            if (!consume(c)) fail("expected '$c'")
+        }
+
+        private fun fail(message: String = "malformed JSON"): Nothing =
+            throw IllegalArgumentException("$message at $pos")
     }
 }
