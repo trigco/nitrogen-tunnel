@@ -331,3 +331,80 @@ Current version:   v0.8.3 (versionCode 14), ~6.1 MB arm64
 VPS benchmarks:    VayDNS TXT ~690 KB/s · Slipstream TXT ~293 KB/s (tuning in progress)
 Owner device:      1 pipe ≈ 3 Mbps · 4×4 pipes ≈ 3 Mbps total (aggregation = open problem)
 ```
+
+---
+
+## 13. Binary assets and workflow setup (what is NOT in Git, and how to recreate it)
+
+GitHub snapshot pushes are text-only, so the following binaries are **not in either repo**. A fresh clone will not build a release APK until these are supplied or regenerated. Owner can hand over the files directly, or the developer can regenerate them as described.
+
+### 13.1 Binary inventory
+
+| File | Size | Location in tree | How to get it |
+|---|---|---|---|
+| `vaydns.aar` | 4.8 MB | `app/libs/vaydns.aar` | Regenerate from fork (13.2) — do not hand-edit |
+| `plus_jakarta_sans_regular.ttf` | 62 KB | `app/src/main/res/font/` | Plus Jakarta Sans (OFL, license in `PLUS_JAKARTA_SANS_LICENSE.txt` in repo); download the family and copy the 5 weights with exactly these filenames |
+| `plus_jakarta_sans_medium.ttf` | 62 KB | same | same |
+| `plus_jakarta_sans_semibold.ttf` | 62 KB | same | same |
+| `plus_jakarta_sans_bold.ttf` | 62 KB | same | same |
+| `plus_jakarta_sans_extrabold.ttf` | 62 KB | same | same |
+| `ic_launcher_foreground.webp` | 3.8 KB | `app/src/main/res/drawable-nodpi/` | Owner-supplied artwork (flat N logo); or recreate: green pillars + white diagonal on deep teal `#01313C`, export WebP |
+| `logo_mark.webp` | 4.5 KB | same | same artwork, in-app logo |
+| `logo_splash.webp` | 4.5 KB | same | same artwork, splash |
+| `gradle-wrapper.jar` | 43 KB | `gradle/wrapper/` | Regenerate: `gradle wrapper --gradle-version 8.9` (properties file is in Git) |
+| `nitrogen-release.jks` | — | **never in repo** | Signing keystore, owner only. Copy on VPS at `/root/nitrogen-release.jks`. Every release must use this same key or updates will not install over the previous version. Password shared by owner separately, never committed. |
+| `vaydns-server`, `vaydns-dispatcher`, `bond-server` | — | VPS `/usr/local/bin/` | Build from fork: `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" ./vaydns-server` (dispatcher source: `/opt/vaydns-dispatcher/main.go` on VPS; bond-server: `bond-server/` in fork) |
+| `slipstream-client`, `slipstream-server` | 2.2 / 2.3 MB | VPS `/opt/slipstream-rust/target/release/`, server also `/usr/local/bin/` | Build: `cargo build --release -p slipstream-server -p slipstream-client` (needs Rust + cmake + pkg-config + libssl-dev, picoquic submodule; see 13.4) |
+| Android SDK / Gradle | — | VPS `/opt/android-sdk`, `/opt/gradle-8.9` | Standard install; platform 35, build-tools 35.0.0, JDK 17 |
+
+### 13.2 Regenerating the Go AAR (engine)
+
+Requirements: Go 1.24+, gomobile + gobind, Android NDK r27c, JDK 17.
+
+```bash
+go install golang.org/x/mobile/cmd/gomobile@latest
+go install golang.org/x/mobile/cmd/gobind@latest
+export ANDROID_HOME=<sdk> ANDROID_NDK_HOME=<ndk-r27c>
+cd vaydns-fork
+gomobile bind -target=android/arm64 -androidapi 26 -ldflags="-s -w" \
+  -o ../nitrogen-tunnel/app/libs/vaydns.aar ./mobile
+rm -f ../nitrogen-tunnel/app/libs/vaydns-sources.jar
+```
+
+For arm32 use `-target=android/arm`. Rebuild the AAR after **every** Go change; the app does not compile Go code itself.
+
+### 13.3 GitHub Actions workflow (CI)
+
+`.github/workflows/build.yml` already exists in `trigco/nitrogen-tunnel` (committed via browser; the GitHub App used for snapshot pushes has **no workflows permission**, so workflow edits must be made in the GitHub web UI or with a personal token).
+
+What it does on push to `main` / manual dispatch, matrix arm64 + arm32:
+
+1. Checkout app repo + `trigco/vaydns` into `vaydns/`
+2. setup-go 1.24, install gomobile/gobind, build `app/libs/vaydns.aar` per ABI
+3. setup-java 17 (temurin), setup-gradle 8.9
+4. `gradle wrapper --gradle-version 8.9`, then `./gradlew assembleDebug -Pabi=<abi>`
+5. Upload debug APK as artifact (`nitrogen-tunnel-arm64-apk` / `nitrogen-tunnel-arm32-apk`)
+
+Known CI limitations (by design, fix if you want CI releases):
+
+- **Debug build only**, not signed with the release keystore — cannot update over the owner's installed app.
+- **Fonts and logo WebP are missing** in CI (binaries not in Git), so CI APKs lack bundled assets / may fail resource linking depending on references. Fix options: commit assets via web UI or Git LFS, or download them in a workflow step.
+- No `latest.json` / CDN publishing step. Release delivery is manual via VPS + `apk.nitrogen.bond` (section 7).
+- To make CI produce real releases: add keystore as GitHub Actions secrets (base64), `assembleRelease` with `-Pnitrogen.keystore*` props, asset restore step, and an upload step to the VPS/CDN. Owner approval required before putting the signing key in CI.
+
+The fork repo `trigco/vaydns` also has upstream `ci.yml` / `release-please.yml` workflows; they are upstream leftovers, not part of our delivery.
+
+### 13.4 Slipstream build setup
+
+```bash
+git clone <slipstream-rust fork>
+git submodule update --init --recursive   # picoquic
+# apply patches/0001-asymmetric-mtu.patch to vendor/picoquic if not already applied
+cargo build --release -p slipstream-server -p slipstream-client
+```
+
+Note: picoquic is built via `scripts/build_picoquic.sh` into `.picoquic-build/`; after patching picoquic C code, rebuild it explicitly (`cmake --build .picoquic-build --target picoquic-core`) or cargo will reuse the cached static lib. Server cert: self-signed at `/etc/slipstream/cert.pem` (owner/VPS only).
+
+### 13.5 Suggested permanent fix
+
+Pick one so binaries stop being tribal knowledge: (a) Git LFS for fonts/logo/AAR, (b) a private assets repo, or (c) CI steps that regenerate/download everything (AAR and wrapper already regenerable; fonts downloadable; logo is the only truly owner-only artwork besides the keystore). Keystore and server private keys stay out of Git in all options.
