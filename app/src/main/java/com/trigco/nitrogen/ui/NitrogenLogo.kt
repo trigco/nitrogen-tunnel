@@ -11,7 +11,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,7 +87,6 @@ fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
                     ),
                 ),
             )
-            .border(1.dp, Color.White.copy(alpha = 0.14f), shape),
     ) {
         Canvas(Modifier.fillMaxSize()) {
             drawTileGloss()

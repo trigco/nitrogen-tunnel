@@ -29,7 +29,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -67,9 +66,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
@@ -79,6 +78,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,9 +106,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.material3.DockedSearchBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -144,6 +144,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -179,15 +180,31 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Darkened end stop: white hero text on raw Emerald (#00A86B) was
-// 3.08:1 (fails AA); on P30 #005232 it is ~9.4:1, on Teal 6.43:1.
-private val HeroGradient = Brush.linearGradient(
-    colors = listOf(
-        NitrogenBrand.DeepTeal,
-        NitrogenBrand.Teal,
-        Color(0xFF005232),
-    ),
-)
+/**
+ * Hero surface from color-scheme roles only (v0.8.10): the home /
+ * resolver / updater heroes follow the active scheme — dynamic
+ * wallpaper color on Android 12+, brand scheme otherwise — in
+ * connected AND disconnected states. No hardcoded greens: the
+ * gradient runs primaryContainer -> tertiaryContainer when
+ * active, and the quieter surfaceContainerHigh ->
+ * secondaryContainer when idle, so state reads tonally while
+ * onPrimaryContainer text keeps WCAG AA contrast on every stop
+ * (container tones T90/T30 vs on-container T30/T90).
+ */
+@Composable
+private fun heroBrush(active: Boolean): Brush {
+    val colors = MaterialTheme.colorScheme
+    return Brush.linearGradient(
+        colors = if (active) {
+            listOf(colors.primaryContainer, colors.tertiaryContainer)
+        } else {
+            listOf(
+                colors.surfaceContainerHigh,
+                colors.secondaryContainer,
+            )
+        },
+    )
+}
 
 
 // ---------------------------------------------------------------------------
@@ -479,11 +496,22 @@ private fun PillButton(
             contentPadding = PaddingValues(horizontal = 20.dp),
             modifier = mod,
         ) { content() }
+        // Tonal = primaryContainer (not the M3 default
+        // secondaryContainer): on surfaceContainer toolbars/cards
+        // secondaryContainer blended into the container; the
+        // primary tonal step stays clearly separated while still
+        // reading below the filled primary CTA.
         PillKind.Tonal -> FilledTonalButton(
             onClick = onClick,
             enabled = enabled,
             shape = morphShape,
             interactionSource = interaction,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor =
+                    MaterialTheme.colorScheme.primaryContainer,
+                contentColor =
+                    MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
             contentPadding = PaddingValues(horizontal = 20.dp),
             modifier = mod,
         ) { content() }
@@ -494,7 +522,7 @@ private fun PillButton(
             interactionSource = interaction,
             border = BorderStroke(
                 1.5.dp,
-                MaterialTheme.colorScheme.outlineVariant,
+                MaterialTheme.colorScheme.outline,
             ),
             contentPadding = PaddingValues(horizontal = 20.dp),
             modifier = mod,
@@ -556,6 +584,10 @@ private fun MetaChip(icon: ImageVector?, text: String) {
         shape = NitrogenPillShape,
         color = colors.secondaryContainer,
         contentColor = colors.onSecondaryContainer,
+        border = BorderStroke(
+            1.dp,
+            colors.outline.copy(alpha = 0.45f),
+        ),
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -576,12 +608,45 @@ private fun MetaChip(icon: ImageVector?, text: String) {
     }
 }
 
+/**
+ * Segmented-button colors with real tonal separation: the M3
+ * default selected segment (secondaryContainer) blended into
+ * chip/pill containers and the tinted background, so the selected
+ * segment is filled primary, inactive segments sit on
+ * surfaceContainerLow, and the outline is full-strength.
+ */
+@Composable
+private fun nitrogenSegmentedColors() =
+    SegmentedButtonDefaults.colors(
+        activeContainerColor = MaterialTheme.colorScheme.primary,
+        activeContentColor = MaterialTheme.colorScheme.onPrimary,
+        activeBorderColor = MaterialTheme.colorScheme.primary,
+        inactiveContainerColor =
+            MaterialTheme.colorScheme.surfaceContainerLow,
+        inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+        inactiveBorderColor = MaterialTheme.colorScheme.outline,
+    )
+
+/** Segment label: explicit style (the root LocalTextStyle is 16sp,
+ *  which overflowed segments) and never wraps/truncates silently. */
+@Composable
+private fun SegmentedLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NitrogenApp(
     viewModel: MainViewModel = viewModel(),
     themeMode: ThemeMode = ThemeMode.System,
-    dynamicColor: Boolean = false,
+    dynamicColor: Boolean = true,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onDynamicColorChange: (Boolean) -> Unit = {},
 ) {
@@ -900,8 +965,13 @@ fun NitrogenApp(
 
 /**
  * Bottom navigation as a sheet attached to the screen bottom edge:
- * full width, no margins, top corners rounded (24dp, M3 large),
- * surfaceContainer color with the M3 pill indicator.
+ * full width, no margins, top corners rounded (32dp), M3 pill
+ * indicator. Height/insets follow the M3 spec exactly: the
+ * NavigationBar owns the navigation-bar inset (passed explicitly
+ * so the Scaffold/wrapper can never double it), and labels use
+ * labelMedium — without an explicit style they inherited the
+ * root 16sp LocalTextStyle, overflowed the 80dp bar and clipped
+ * at the bottom edge.
  */
 @Composable
 private fun SheetNavBar(
@@ -909,6 +979,7 @@ private fun SheetNavBar(
     onSelect: (Int) -> Unit,
     updateAvailable: Boolean = false,
 ) {
+    val colors = MaterialTheme.colorScheme
     val items = listOf(
         NitrogenIcons.Home to "Home",
         NitrogenIcons.Records to "Records",
@@ -918,13 +989,14 @@ private fun SheetNavBar(
     )
     Surface(
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = colors.surfaceContainer,
         shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         NavigationBar(
             containerColor = Color.Transparent,
             tonalElevation = 0.dp,
+            windowInsets = WindowInsets.navigationBars,
         ) {
             items.forEachIndexed { index, (icon, label) ->
                 NavigationBarItem(
@@ -933,7 +1005,7 @@ private fun SheetNavBar(
                     icon = {
                         val selected = tab == index
                         val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.12f else 1f,
+                            targetValue = if (selected) 1.05f else 1f,
                             animationSpec = expressiveSpring(),
                             label = "navIconScale",
                         )
@@ -941,8 +1013,7 @@ private fun SheetNavBar(
                             badge = {
                                 if (label == "Settings" && updateAvailable) {
                                     Badge(
-                                        containerColor =
-                                            MaterialTheme.colorScheme.error,
+                                        containerColor = colors.error,
                                     )
                                 }
                             },
@@ -950,18 +1021,22 @@ private fun SheetNavBar(
                             Icon(
                                 icon,
                                 contentDescription = label,
-                                modifier = Modifier.graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                },
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    },
                             )
                         }
                     },
                     label = {
                         Text(
                             label,
+                            style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             fontWeight = if (tab == index) {
                                 FontWeight.Bold
                             } else {
@@ -970,15 +1045,14 @@ private fun SheetNavBar(
                         )
                     },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor =
-                            MaterialTheme.colorScheme.onSecondaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                        indicatorColor =
-                            MaterialTheme.colorScheme.secondaryContainer,
-                        unselectedIconColor =
-                            MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor =
-                            MaterialTheme.colorScheme.onSurfaceVariant,
+                        // primaryContainer indicator: the default
+                        // secondaryContainer blended into the
+                        // surfaceContainer bar in both themes.
+                        selectedIconColor = colors.onPrimaryContainer,
+                        selectedTextColor = colors.onSurface,
+                        indicatorColor = colors.primaryContainer,
+                        unselectedIconColor = colors.onSurfaceVariant,
+                        unselectedTextColor = colors.onSurfaceVariant,
                     ),
                 )
             }
@@ -1020,39 +1094,38 @@ private fun LockedNotice(text: String) {
 }
 
 /**
- * Screen title as a real M3 CenterAlignedTopAppBar (transparent,
- * zero insets — it sits inside each screen's scroll content, the
- * Scaffold owns the status-bar inset). Emphasized headline type.
+ * Compact screen header: logo tile + title/subtitle in one row
+ * (~52dp). The old CenterAlignedTopAppBar + description stack
+ * ate half the Records screen before the first tile; this keeps
+ * the header to one row on every tab.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScreenHeader(title: String, subtitle: String) {
-    CenterAlignedTopAppBar(
-        title = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
-        navigationIcon = { NitrogenLogoPremium(44.dp) },
-        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-            containerColor = Color.Transparent,
-        ),
-        windowInsets = WindowInsets(0, 0, 0, 0),
-    )
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NitrogenLogoPremium(42.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1073,11 +1146,15 @@ private fun SectionTitle(title: String, action: (@Composable () -> Unit)? = null
 
 @Composable
 private fun StatusPill(state: TunnelState) {
+    val colors = MaterialTheme.colorScheme
+    // Scheme-role dot + short labels so the pill never squeezes
+    // the Home title ("Offline", not "Disconnected" — the hero
+    // headline below already spells the state out).
     val (dotColor, label) = when (state) {
-        TunnelState.CONNECTED -> NitrogenBrand.Mint to "Connected"
-        TunnelState.CONNECTING -> Color(0xFFFFC24B) to "Connecting"
-        TunnelState.ERROR -> Color(0xFFFF8A80) to "Error"
-        TunnelState.DISCONNECTED -> Color.White.copy(alpha = 0.6f) to "Disconnected"
+        TunnelState.CONNECTED -> colors.primary to "Connected"
+        TunnelState.CONNECTING -> colors.tertiary to "Connecting"
+        TunnelState.ERROR -> colors.error to "Error"
+        TunnelState.DISCONNECTED -> colors.outline to "Offline"
     }
     val animatedDot by animateColorAsState(
         dotColor,
@@ -1086,12 +1163,15 @@ private fun StatusPill(state: TunnelState) {
     )
     Surface(
         shape = NitrogenPillShape,
-        color = Color.White.copy(alpha = 0.16f),
-        contentColor = Color.White,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        color = colors.surfaceContainerLowest.copy(alpha = 0.65f),
+        contentColor = colors.onPrimaryContainer,
+        border = BorderStroke(
+            1.dp,
+            colors.outline.copy(alpha = 0.4f),
+        ),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -1099,7 +1179,7 @@ private fun StatusPill(state: TunnelState) {
                     .size(8.dp)
                     .background(animatedDot, CircleShape),
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(6.dp))
             AnimatedContent(
                 targetState = label,
                 transitionSpec = {
@@ -1204,80 +1284,85 @@ private fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item {
-            // ---- Gradient hero -------------------------------------
+            // ---- Scheme-role hero (dynamic-aware) ------------------
+            // onHero is the single foreground role for everything
+            // inside the hero; muted text is its alpha step.
+            val onHero = colors.onPrimaryContainer
             Box(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(32.dp))
-                    .background(HeroGradient)
+                    .background(
+                        heroBrush(
+                            active = state == TunnelState.CONNECTED ||
+                                state == TunnelState.CONNECTING,
+                        ),
+                    )
                     .border(
                         1.dp,
-                        Color.White.copy(alpha = 0.14f),
+                        colors.outline.copy(alpha = 0.35f),
                         RoundedCornerShape(32.dp),
                     ),
             ) {
-                // Decorative glow circles.
+                // Decorative glow circles in scheme roles.
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
                         .offset(x = 60.dp, y = (-70).dp)
                         .size(210.dp)
-                        .background(Color.White.copy(alpha = 0.09f), CircleShape),
+                        .background(
+                            colors.onPrimaryContainer.copy(alpha = 0.06f),
+                            CircleShape,
+                        ),
                 )
                 Box(
                     Modifier
                         .align(Alignment.BottomStart)
                         .offset(x = (-70).dp, y = 80.dp)
                         .size(190.dp)
-                        .background(NitrogenBrand.Glow.copy(alpha = 0.14f), CircleShape),
+                        .background(
+                            colors.primary.copy(alpha = 0.10f),
+                            CircleShape,
+                        ),
                 )
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 24.dp),
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .background(
-                                    Color.White.copy(alpha = 0.14f),
-                                    RoundedCornerShape(16.dp),
-                                )
-                                .border(
-                                    1.dp,
-                                    Color.White.copy(alpha = 0.18f),
-                                    RoundedCornerShape(16.dp),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            NitrogenLogoMark(34.dp)
-                        }
-                        Spacer(Modifier.width(14.dp))
+                        // Clean charcoal logo tile, no extra
+                        // border/background wrapper around it.
+                        NitrogenLogoPremium(40.dp)
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "Nitrogen Tunnel",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography
+                                    .titleLarge.copy(fontSize = 19.sp),
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
+                                color = onHero,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                if (locked) {
-                                    "Locked profile · details hidden"
-                                } else {
-                                    "DNS tunnel · 36 record types"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.75f),
-                            )
+                            if (locked) {
+                                Text(
+                                    "Locked profile · details hidden",
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = onHero.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
+                        Spacer(Modifier.width(8.dp))
                         StatusPill(state)
                     }
 
@@ -1288,8 +1373,8 @@ private fun HomeScreen(
                         Surface(
                             onClick = onOpenUpdate,
                             shape = NitrogenPillShape,
-                            color = NitrogenBrand.Mint,
-                            contentColor = Color(0xFF00382E),
+                            color = colors.primary,
+                            contentColor = colors.onPrimary,
                             interactionSource = updateInteraction,
                             shadowElevation = 6.dp,
                             modifier = Modifier
@@ -1341,7 +1426,7 @@ private fun HomeScreen(
                             // Emphasized display type for the hero state.
                             style = MaterialTheme.typography.displaySmall,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
+                            color = onHero,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1370,9 +1455,9 @@ private fun HomeScreen(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (state == TunnelState.ERROR) {
-                            Color(0xFFFFC9C2)
+                            colors.error
                         } else {
-                            Color.White.copy(alpha = 0.85f)
+                            onHero.copy(alpha = 0.85f)
                         },
                         textAlign = TextAlign.Center,
                         maxLines = 3,
@@ -1417,7 +1502,7 @@ private fun HomeScreen(
                                 icon = NitrogenIcons.Refresh,
                             )
                             HeroStat(
-                                "Download",
+                                "Down",
                                 if (diagSessions.isEmpty()) {
                                     "—"
                                 } else {
@@ -1429,7 +1514,7 @@ private fun HomeScreen(
                                 icon = NitrogenIcons.Download,
                             )
                             HeroStat(
-                                "Uploaded",
+                                "Up",
                                 if (diagSessions.isEmpty()) {
                                     "—"
                                 } else {
@@ -1448,7 +1533,7 @@ private fun HomeScreen(
                                 icon = NitrogenIcons.Shield,
                             )
                             HeroStat(
-                                "Transport",
+                                "Link",
                                 if (locked) {
                                     "Hidden"
                                 } else {
@@ -1464,7 +1549,7 @@ private fun HomeScreen(
                                     activeType != null ->
                                         activeType.uppercase()
                                     else ->
-                                        "${profile.recordTypes.size} selected"
+                                        "${profile.recordTypes.size} types"
                                 },
                                 Modifier.weight(1f),
                                 icon = NitrogenIcons.Records,
@@ -1503,7 +1588,7 @@ private fun HomeScreen(
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Shield,
-                        label = "Mode" + if (locked) "" else " · tap to switch",
+                        label = "Mode" + if (locked) "" else " (tap)",
                         value = if (locked) "Hidden" else profile.mode.name,
                         modifier = Modifier.weight(1f),
                         onClick = if (locked) null else onToggleMode,
@@ -1564,7 +1649,35 @@ private fun HomeScreen(
                             FilterChip(
                                 selected = true,
                                 onClick = onOpenRecords,
-                                label = { Text(name) },
+                                colors = FilterChipDefaults
+                                    .filterChipColors(
+                                        selectedContainerColor =
+                                            colors.primaryContainer,
+                                        selectedLabelColor =
+                                            colors.onPrimaryContainer,
+                                        selectedLeadingIconColor =
+                                            colors.onPrimaryContainer,
+                                    ),
+                                border = FilterChipDefaults
+                                    .filterChipBorder(
+                                        enabled = true,
+                                        selected = true,
+                                        selectedBorderColor =
+                                            colors.primary.copy(
+                                                alpha = 0.55f,
+                                            ),
+                                        selectedBorderWidth = 1.dp,
+                                    ),
+                                label = {
+                                    Text(
+                                        name,
+                                        style = MaterialTheme
+                                            .typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
                                 leadingIcon = if (isActive) {
                                     {
                                         Icon(
@@ -1625,12 +1738,18 @@ private fun DiagSessionRow(
     pipe: com.trigco.nitrogen.core.PipeDiag?,
 ) {
     val healthy = pipe?.healthy ?: true
+    val colors = MaterialTheme.colorScheme
+    val onHero = colors.onPrimaryContainer
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.12f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+            .background(onHero.copy(alpha = 0.08f))
+            .border(
+                1.dp,
+                onHero.copy(alpha = 0.20f),
+                RoundedCornerShape(16.dp),
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1638,7 +1757,7 @@ private fun DiagSessionRow(
             Modifier
                 .size(8.dp)
                 .background(
-                    if (healthy) NitrogenBrand.Mint else Color(0xFFFFC24B),
+                    if (healthy) colors.primary else colors.error,
                     CircleShape,
                 ),
         )
@@ -1647,14 +1766,16 @@ private fun DiagSessionRow(
             session.record.ifEmpty { "DNS" },
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.ExtraBold,
-            color = Color.White,
+            color = onHero,
+            maxLines = 1,
+            softWrap = false,
         )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 pipe?.name ?: session.resolvers.joinToString(", "),
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.9f),
+                color = onHero.copy(alpha = 0.9f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1673,7 +1794,7 @@ private fun DiagSessionRow(
                 Text(
                     sub,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = onHero.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1685,7 +1806,9 @@ private fun DiagSessionRow(
             ),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
-            color = Color.White.copy(alpha = 0.85f),
+            color = onHero.copy(alpha = 0.9f),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -1696,32 +1819,40 @@ private fun DiagSessionRow(
  */
 @Composable
 private fun SessionRow(session: SessionInfo) {
+    val colors = MaterialTheme.colorScheme
+    val onHero = colors.onPrimaryContainer
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.12f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+            .background(onHero.copy(alpha = 0.08f))
+            .border(
+                1.dp,
+                onHero.copy(alpha = 0.20f),
+                RoundedCornerShape(16.dp),
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
                 .size(8.dp)
-                .background(NitrogenBrand.Mint, CircleShape),
+                .background(colors.primary, CircleShape),
         )
         Spacer(Modifier.width(10.dp))
         Text(
             session.recordType,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.ExtraBold,
-            color = Color.White,
+            color = onHero,
+            maxLines = 1,
+            softWrap = false,
         )
         Spacer(Modifier.width(10.dp))
         Text(
             session.resolver,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.9f),
+            color = onHero.copy(alpha = 0.9f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1731,24 +1862,30 @@ private fun SessionRow(session: SessionInfo) {
                 "MTU ${session.mtu}",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = Color.White.copy(alpha = 0.75f),
+                color = onHero.copy(alpha = 0.85f),
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
 }
 
 /**
- * Connect hero button (M3 Expressive): bright Shield-N mark on a deep
- * gradient disc inside a sweep-gradient state ring.
- *  - Disconnected: full-brightness mark, quiet ring, circle shape,
- *    NO infinite animation (battery).
- *  - Connecting: rotating gradient arc + pulse halo, squircle morph.
- *  - Connected: mint gradient ring + glow, arch-squircle morph,
- *    static (battery).
- * Press scales the disc on a spring; state changes spring, never snap.
+ * Connect hero button: bright Shield-N mark on the brand charcoal
+ * disc (same tile family as the logo, so the mark never washes
+ * out in either theme) inside ONE state ring.
+ *  - The ring is a border in the exact disc shape, so ring and
+ *    disc morph together (circle -> squircle -> arch-squircle)
+ *    with a uniform gap — no mismatched circular arc, glow disc
+ *    or second border.
+ *  - Ring color is a scheme role: primary connected/connecting,
+ *    error on error, outline at rest (dynamic-aware).
+ *  - Infinite motion ONLY while connecting (halo pulse in the
+ *    same morph shape); connected/disconnected are static.
  */
 @Composable
 private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val discScale by animateFloatAsState(
         targetValue = when (state) {
@@ -1771,27 +1908,18 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
         label = "connectShapeMorph",
     )
     val discShape = RoundedCornerShape(percent = cornerPercent.toInt())
-    val ringAlpha by animateFloatAsState(
+    val ringColor by animateColorAsState(
         targetValue = when (state) {
-            TunnelState.CONNECTED -> 1f
-            TunnelState.CONNECTING -> 0.9f
-            TunnelState.ERROR -> 0.9f
-            TunnelState.DISCONNECTED -> 0.55f
+            TunnelState.CONNECTED -> colors.primary
+            TunnelState.CONNECTING -> colors.primary
+            TunnelState.ERROR -> colors.error
+            TunnelState.DISCONNECTED -> colors.outline.copy(alpha = 0.55f)
         },
         animationSpec = effectsSpring(),
-        label = "connectRingAlpha",
+        label = "connectRingColor",
     )
     // Infinite motion ONLY while connecting.
     val transition = rememberInfiniteTransition(label = "connectPulse")
-    val rotation by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "connectRotation",
-    )
     val pulse by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -1806,98 +1934,48 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
         Modifier.size(212.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // Expanding halo while connecting.
+        // Expanding halo while connecting, in the disc's own
+        // morph shape so it never reads as a second ring.
         if (state == TunnelState.CONNECTING) {
             Box(
                 Modifier
-                    .size(188.dp)
+                    .size(192.dp)
                     .graphicsLayer {
-                        val sc = 1f + pulse * 0.14f
+                        val sc = 1f + pulse * 0.07f
                         scaleX = sc
                         scaleY = sc
-                        alpha = (1f - pulse) * 0.55f
+                        alpha = (1f - pulse) * 0.5f
                     }
-                    .border(2.dp, NitrogenBrand.Mint, CircleShape),
+                    .border(2.dp, ringColor, discShape),
             )
         }
-        // Gradient state ring (Canvas arc, sweep gradient).
-        Canvas(Modifier.size(192.dp)) {
-            val stroke = if (state == TunnelState.CONNECTED) 5.dp.toPx() else 4.dp.toPx()
-            val inset = stroke / 2f
-            val arcSize = androidx.compose.ui.geometry.Size(
-                size.width - stroke,
-                size.height - stroke,
-            )
-            drawArc(
-                color = Color.White.copy(alpha = 0.18f),
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
-            val ringBrush = Brush.sweepGradient(
-                colors = when (state) {
-                    TunnelState.ERROR -> listOf(
-                        Color(0xFFFF8A80), Color(0xFFFFC24B), Color(0xFFFF8A80),
-                    )
-                    else -> listOf(
-                        NitrogenBrand.Mint,
-                        NitrogenBrand.Glow,
-                        NitrogenBrand.Emerald,
-                        NitrogenBrand.Mint,
-                    )
-                },
-            )
-            when (state) {
-                TunnelState.CONNECTING -> drawArc(
-                    brush = ringBrush,
-                    startAngle = rotation - 90f,
-                    sweepAngle = 250f,
-                    useCenter = false,
-                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    alpha = ringAlpha,
-                )
-                else -> drawArc(
-                    brush = ringBrush,
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    alpha = ringAlpha,
-                )
-            }
-        }
-        // Soft glow behind disc when connected.
-        if (state == TunnelState.CONNECTED) {
-            Box(
-                Modifier
-                    .size(176.dp)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                NitrogenBrand.Mint.copy(alpha = 0.35f),
-                                Color.Transparent,
-                            ),
-                        ),
-                        CircleShape,
-                    ),
-            )
-        }
+        // The single state ring, aligned with the disc morph.
+        Box(
+            Modifier
+                .size(192.dp)
+                .border(
+                    width = if (state == TunnelState.CONNECTED) {
+                        3.5.dp
+                    } else {
+                        3.dp
+                    },
+                    color = ringColor,
+                    shape = discShape,
+                ),
+        )
         Surface(
             onClick = onToggle,
             shape = discShape,
             color = Color.Transparent,
             contentColor = Color.White,
             interactionSource = interaction,
-            shadowElevation = if (state == TunnelState.CONNECTED) 16.dp else 8.dp,
+            shadowElevation = if (state == TunnelState.CONNECTED) {
+                16.dp
+            } else {
+                8.dp
+            },
             modifier = Modifier
-                .size(166.dp)
+                .size(168.dp)
                 .pressScale(interaction)
                 .graphicsLayer {
                     scaleX = discScale
@@ -1910,62 +1988,37 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                     .background(
                         Brush.linearGradient(
                             colors = when (state) {
-                                TunnelState.CONNECTED -> listOf(
-                                    Color(0xFF065F4E),
-                                    NitrogenBrand.DeepTeal,
-                                    Color(0xFF03231D),
-                                )
                                 TunnelState.ERROR -> listOf(
-                                    Color(0xFF6B2418),
-                                    Color(0xFF3D130C),
+                                    Color(0xFF3A2320),
+                                    Color(0xFF241614),
+                                    Color(0xFF17100F),
                                 )
                                 else -> listOf(
-                                    Color(0xFF0A4A3E),
-                                    Color(0xFF04332C),
-                                    Color(0xFF02211B),
+                                    Color(0xFF2B2B2E),
+                                    Color(0xFF1E1E20),
+                                    Color(0xFF141415),
                                 )
                             },
                         ),
                         discShape,
-                    )
-                    .border(
-                        1.dp,
-                        Color.White.copy(alpha = 0.28f),
-                        discShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                // Inner top gloss so the disc reads as a physical button.
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.16f),
-                                    Color.Transparent,
-                                ),
-                                center = androidx.compose.ui.geometry.Offset(
-                                    220f, 60f,
-                                ),
-                                radius = 340f,
-                            ),
-                            discShape,
-                        ),
-                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    // Always full brightness — the washed-out mark was
-                    // the #1 Home defect.
+                    // Always full brightness — the washed-out mark
+                    // was the #1 Home defect.
                     NitrogenLogoMark(size = 66.dp)
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             NitrogenIcons.Power,
                             contentDescription = null,
-                            tint = if (state == TunnelState.CONNECTED) {
+                            tint = if (
+                                state == TunnelState.CONNECTED
+                            ) {
                                 NitrogenBrand.Mint
                             } else {
                                 Color.White
@@ -1984,14 +2037,19 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                             },
                             transitionSpec = {
                                 (fadeIn(effectsSpring()) +
-                                    slideInVertically(expressiveSpring()) { it / 2 })
-                                    .togetherWith(fadeOut(effectsSpring()))
+                                    slideInVertically(
+                                        expressiveSpring(),
+                                    ) { it / 2 })
+                                    .togetherWith(
+                                        fadeOut(effectsSpring()),
+                                    )
                             },
                             label = "connectLabel",
                         ) { text ->
                             Text(
                                 text,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography
+                                    .titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -2031,12 +2089,18 @@ private fun HeroStat(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val onHero = colors.onPrimaryContainer
     Box(
         modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.14f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .background(onHero.copy(alpha = 0.08f))
+            .border(
+                1.dp,
+                onHero.copy(alpha = 0.20f),
+                RoundedCornerShape(18.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 11.dp),
     ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2044,17 +2108,19 @@ private fun HeroStat(
                     Icon(
                         icon,
                         contentDescription = null,
-                        tint = NitrogenBrand.Glow,
-                        modifier = Modifier.size(14.dp),
+                        tint = colors.primary,
+                        modifier = Modifier.size(13.dp),
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(4.dp))
                 }
                 Text(
                     label.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.72f),
+                    style = MaterialTheme.typography.labelSmall
+                        .copy(letterSpacing = 0.2.sp),
+                    color = onHero.copy(alpha = 0.8f),
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.height(3.dp))
@@ -2069,7 +2135,7 @@ private fun HeroStat(
                     text,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = onHero,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
@@ -2222,15 +2288,23 @@ private fun SummaryPill(icon: ImageVector, text: String, highlighted: Boolean) {
     val colors = MaterialTheme.colorScheme
     Surface(
         shape = NitrogenPillShape,
+        // Highlighted = filled primary so the count pill never
+        // blends into selected tiles / segmented segments, which
+        // use the container tones.
         color = if (highlighted) {
-            colors.primaryContainer
+            colors.primary
         } else {
             colors.surfaceContainerHigh
         },
         contentColor = if (highlighted) {
-            colors.onPrimaryContainer
+            colors.onPrimary
         } else {
             colors.onSurfaceVariant
+        },
+        border = if (highlighted) {
+            null
+        } else {
+            BorderStroke(1.dp, colors.outline.copy(alpha = 0.45f))
         },
     ) {
         Row(
@@ -2257,7 +2331,7 @@ private fun SelectorGroupHeader(title: String, subtitle: String, count: Int) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(top = 14.dp, bottom = 2.dp),
+            .padding(top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -2339,21 +2413,27 @@ private fun RecordsScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
+        // Compact fixed header (~190dp): title row, one hint line,
+        // search, summary + segmented control. The grid below
+        // gets the rest of the screen and scrolls independently,
+        // so the first tile row is never clipped under the header.
         Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.padding(
+                start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ScreenHeader(
                 title = "Record types",
-                subtitle = "36 types, one domain, parallel probing",
+                subtitle = "36 types · parallel probing",
             )
             Text(
-                "Tap a tile to select it, tap its star to make it a " +
-                    "favorite. Selected types are probed in parallel " +
-                    "across your resolvers — favorites first — and " +
-                    "the first working combination wins.",
-                style = MaterialTheme.typography.bodyMedium,
+                "Tap to select · star = favorite · favorites probed first",
+                style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
             NitrogenSearchBar(
                 query = query,
@@ -2380,7 +2460,8 @@ private fun RecordsScreen(
             // Expressive connected button group: one segmented row,
             // selected segment reflects the current selection set.
             val groupOptions = listOf(
-                (if (favorites.isEmpty()) "Recommended" else "My favorites") to onRecommended,
+                (if (favorites.isEmpty()) "Best" else "Favorites") to
+                    onRecommended,
                 "All 36" to onAll,
                 "Clear" to onClear,
             )
@@ -2399,6 +2480,11 @@ private fun RecordsScreen(
                             index,
                             groupOptions.size,
                         ),
+                        colors = nitrogenSegmentedColors(),
+                        // Star on the first segment, M3 check on
+                        // the others when selected. Labels are
+                        // short ("Best", not "Recommended") so
+                        // icon + label never clip.
                         icon = {
                             if (index == 0) {
                                 Icon(
@@ -2414,12 +2500,7 @@ private fun RecordsScreen(
                         },
                         modifier = Modifier.height(46.dp),
                     ) {
-                        Text(
-                            label,
-                            maxLines = 1,
-                            softWrap = false,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        SegmentedLabel(label)
                     }
                 }
             }
@@ -2429,7 +2510,7 @@ private fun RecordsScreen(
             columns = GridCells.Fixed(2),
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(
-                start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp,
+                start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2523,7 +2604,7 @@ private fun RecordTile(
             containerColor = if (isSelected) {
                 colors.primaryContainer
             } else {
-                colors.surfaceContainerLow
+                colors.surfaceContainerLowest
             },
             contentColor = if (isSelected) {
                 colors.onPrimaryContainer
@@ -2534,7 +2615,7 @@ private fun RecordTile(
         border = if (isSelected) {
             BorderStroke(2.dp, colors.primary)
         } else {
-            BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f))
+            BorderStroke(1.dp, colors.outline.copy(alpha = 0.5f))
         },
         interactionSource = tileInteraction,
         modifier = modifier
@@ -2608,7 +2689,7 @@ private fun RecordTile(
                 Surface(
                     shape = NitrogenPillShape,
                     color = if (isSelected) {
-                        colors.primary.copy(alpha = 0.16f)
+                        colors.surfaceContainerLowest.copy(alpha = 0.55f)
                     } else {
                         colors.surfaceContainerHigh
                     },
@@ -2736,15 +2817,17 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                     subtitle = "Primary first, then automatic failover",
                 )
                 // Primary banner: exactly which resolver the next
-                // connect will use first.
+                // connect will use first. Scheme-role hero, same
+                // as Home (dynamic-aware, no hardcoded greens).
+                val onHero = colors.onPrimaryContainer
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(28.dp))
-                        .background(HeroGradient)
+                        .background(heroBrush(active = true))
                         .border(
                             1.dp,
-                            Color.White.copy(alpha = 0.14f),
+                            colors.outline.copy(alpha = 0.35f),
                             RoundedCornerShape(28.dp),
                         ),
                 ) {
@@ -2754,7 +2837,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
-                                        Color.White.copy(alpha = 0.14f),
+                                        onHero.copy(alpha = 0.07f),
                                         Color.Transparent,
                                     ),
                                     center = androidx.compose.ui.geometry
@@ -2772,12 +2855,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                                 Modifier
                                     .size(52.dp)
                                     .background(
-                                        Color.White.copy(alpha = 0.16f),
-                                        RoundedCornerShape(17.dp),
-                                    )
-                                    .border(
-                                        1.dp,
-                                        Color.White.copy(alpha = 0.20f),
+                                        colors.primary,
                                         RoundedCornerShape(17.dp),
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -2785,16 +2863,16 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                                 Icon(
                                     NitrogenIcons.Resolvers,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = colors.onPrimary,
                                     modifier = Modifier.size(26.dp),
                                 )
                             }
                             Spacer(Modifier.width(16.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "PRIMARY RESOLVER · USED FIRST",
+                                    "PRIMARY · USED FIRST",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.78f),
+                                    color = onHero.copy(alpha = 0.8f),
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -2816,7 +2894,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                                         style = MaterialTheme.typography
                                             .headlineMedium,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
+                                        color = onHero,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
@@ -2825,7 +2903,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                                 Text(
                                     primaryEntry?.name ?: "Custom resolver",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    color = onHero.copy(alpha = 0.85f),
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
@@ -2833,11 +2911,12 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                             }
                             Surface(
                                 shape = NitrogenPillShape,
-                                color = Color.White.copy(alpha = 0.16f),
-                                contentColor = Color.White,
+                                color = colors.surfaceContainerLowest
+                                    .copy(alpha = 0.65f),
+                                contentColor = onHero,
                                 border = BorderStroke(
                                     1.dp,
-                                    Color.White.copy(alpha = 0.18f),
+                                    colors.outline.copy(alpha = 0.4f),
                                 ),
                             ) {
                                 Row(
@@ -2856,9 +2935,9 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                                                         .selectedResolvers
                                                         .size > 1
                                                 ) {
-                                                    NitrogenBrand.Mint
+                                                    colors.primary
                                                 } else {
-                                                    Color(0xFFFFC24B)
+                                                    colors.tertiary
                                                 },
                                                 CircleShape,
                                             ),
@@ -2881,7 +2960,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             HeroStat(
-                                "In rotation",
+                                "Rotation",
                                 "${profile.selectedResolvers.size} of " +
                                     "${profile.resolvers.size}",
                                 Modifier.weight(1f),
@@ -2890,15 +2969,15 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                             HeroStat(
                                 "Failover",
                                 if (profile.selectedResolvers.size > 1) {
-                                    "Automatic"
+                                    "Auto"
                                 } else {
-                                    "Primary only"
+                                    "Primary"
                                 },
                                 Modifier.weight(1f),
                                 NitrogenIcons.Swap,
                             )
                             HeroStat(
-                                "Next connect",
+                                "Next",
                                 primaryEntry?.name ?: "Custom",
                                 Modifier.weight(1f),
                                 NitrogenIcons.Bolt,
@@ -2921,13 +3000,13 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                     Box(Modifier.weight(1f)) {
                         SummaryPill(
                             icon = NitrogenIcons.Resolvers,
-                            text = "${profile.selectedResolvers.size} of " +
-                                "${profile.resolvers.size} in rotation",
+                            text = "${profile.selectedResolvers.size}/" +
+                                "${profile.resolvers.size} rotation",
                             highlighted = profile.selectedResolvers.isNotEmpty(),
                         )
                     }
                     TextButton(onClick = viewModel::selectAllResolvers) {
-                        Text("Select all")
+                        Text("All")
                     }
                     TextButton(onClick = viewModel::clearResolvers) { Text("Clear") }
                 }
@@ -2959,7 +3038,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                     containerColor = when {
                         isPrimary -> colors.primaryContainer
                         isSelected -> colors.surfaceContainer
-                        else -> colors.surfaceContainerLow
+                        else -> colors.surfaceContainerLowest
                     },
                 ),
                 border = when {
@@ -2970,7 +3049,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                     )
                     else -> BorderStroke(
                         1.dp,
-                        colors.outlineVariant.copy(alpha = 0.7f),
+                        colors.outline.copy(alpha = 0.5f),
                     )
                 },
             ) {
@@ -3217,7 +3296,7 @@ private fun SettingsScreen(
     onOpenUpdate: () -> Unit = {},
     onDisconnect: () -> Unit = {},
     themeMode: ThemeMode = ThemeMode.System,
-    dynamicColor: Boolean = false,
+    dynamicColor: Boolean = true,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onDynamicColorChange: (Boolean) -> Unit = {},
     snackbarHostState: SnackbarHostState? = null,
@@ -3327,7 +3406,8 @@ private fun SettingsScreen(
                                 index,
                                 Transport.entries.size,
                             ),
-                        ) { Text(transport.name) }
+                            colors = nitrogenSegmentedColors(),
+                        ) { SegmentedLabel(transport.name) }
                     }
                 }
                 Text(
@@ -3360,10 +3440,14 @@ private fun SettingsScreen(
                                 index,
                                 MTU_OPTIONS.size,
                             ),
+                            colors = nitrogenSegmentedColors(),
                         ) {
-                            Text(
-                                if (mtu == MTU_AUTO) "Auto" else mtu.toString(),
-                                maxLines = 1,
+                            SegmentedLabel(
+                                if (mtu == MTU_AUTO) {
+                                    "Auto"
+                                } else {
+                                    mtu.toString()
+                                },
                             )
                         }
                     }
@@ -3399,7 +3483,8 @@ private fun SettingsScreen(
                                 index,
                                 TunnelMode.entries.size,
                             ),
-                        ) { Text(mode.name) }
+                            colors = nitrogenSegmentedColors(),
+                        ) { SegmentedLabel(mode.name) }
                     }
                 }
                 Text(
@@ -3466,14 +3551,10 @@ private fun SettingsScreen(
                                 index,
                                 ThemeMode.entries.size,
                             ),
+                            colors = nitrogenSegmentedColors(),
                             modifier = Modifier.height(46.dp),
                         ) {
-                            Text(
-                                mode.name,
-                                maxLines = 1,
-                                softWrap = false,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            SegmentedLabel(mode.name)
                         }
                     }
                 }
@@ -3489,11 +3570,12 @@ private fun SettingsScreen(
                         )
                         Text(
                             if (dynamicColor) {
-                                "Wallpaper colors, harmonized with the " +
-                                    "Shield N brand so the hero and logo " +
-                                    "never clash."
+                                "Wallpaper colors (default on " +
+                                    "Android 12+), harmonized with the " +
+                                    "Shield N brand so the hero and " +
+                                    "logo never clash."
                             } else {
-                                "Brand emerald/teal scheme (default)."
+                                "Brand emerald/teal scheme."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -4135,6 +4217,119 @@ private fun ProfileFileCard(
 // Logs
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Logs: parsed, grouped and color-coded by source/level.
+// App lines arrive as "HH:mm:ss.SSS  [tag] message" (AppLog);
+// engine lines are prefixed "[engine] " over the raw engine ring.
+// Copy/share always export the original raw lines untouched, and
+// locked profiles never see engine lines (redaction unchanged).
+// ---------------------------------------------------------------------------
+
+private enum class LogFilter(val label: String) {
+    All("All"),
+    Tunnel("Tunnel"),
+    Engine("Engine"),
+    Errors("Errors"),
+}
+
+private data class LogEntry(
+    val time: String,
+    val source: String,
+    val message: String,
+    val isError: Boolean,
+    val count: Int = 1,
+)
+
+private val logLinePattern = Regex(
+    """^(\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+\[(\w+)]\s*(.*)$""",
+)
+private val logTimePattern = Regex(
+    """^(\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+(.*)$""",
+)
+private val logErrorPattern = Regex(
+    """(?i)\b(error|failed|failure|exception|timeout|timed out|""" +
+        """refused|unreachable|panic|fatal)\b""",
+)
+
+/** Engine "stream ... ready" chatter: one line per stream/pipe. */
+private fun isStreamReady(message: String): Boolean {
+    val lower = message.lowercase()
+    return "stream" in lower && "ready" in lower
+}
+
+private fun parseLogLine(line: String): LogEntry {
+    logLinePattern.matchEntire(line)?.let { match ->
+        val (time, source, message) = match.destructured
+        return LogEntry(
+            time = time,
+            source = source.lowercase(),
+            message = message,
+            isError = logErrorPattern.containsMatchIn(message) ||
+                message.startsWith("ERROR"),
+        )
+    }
+    if (line.startsWith("[engine] ")) {
+        val raw = line.removePrefix("[engine] ").trim()
+        val timed = logTimePattern.matchEntire(raw)
+        val message = timed?.groupValues?.get(2) ?: raw
+        return LogEntry(
+            time = timed?.groupValues?.get(1) ?: "",
+            source = "engine",
+            message = message,
+            isError = logErrorPattern.containsMatchIn(message),
+        )
+    }
+    return LogEntry(
+        time = "",
+        source = "app",
+        message = line,
+        isError = logErrorPattern.containsMatchIn(line),
+    )
+}
+
+/**
+ * Collapse noise into counted summaries: every engine
+ * "stream ... ready" line folds into one "Streams ready ×N"
+ * entry (kept at the first occurrence, timestamp of the last),
+ * and consecutive identical lines fold into "message ×N".
+ */
+private fun collapseLogEntries(entries: List<LogEntry>): List<LogEntry> {
+    val ready = entries.filter {
+        it.source == "engine" && isStreamReady(it.message)
+    }
+    val result = mutableListOf<LogEntry>()
+    var readyInserted = false
+    for (entry in entries) {
+        if (entry.source == "engine" && isStreamReady(entry.message)) {
+            if (!readyInserted) {
+                readyInserted = true
+                result += LogEntry(
+                    time = ready.last().time,
+                    source = "engine",
+                    message = "Streams ready",
+                    isError = false,
+                    count = ready.size,
+                )
+            }
+            continue
+        }
+        val last = result.lastOrNull()
+        if (last != null &&
+            last.source == entry.source &&
+            last.message == entry.message &&
+            last.isError == entry.isError
+        ) {
+            result[result.lastIndex] = last.copy(
+                time = entry.time,
+                count = last.count + 1,
+            )
+        } else {
+            result += entry
+        }
+    }
+    return result
+}
+
 @Composable
 private fun LogsScreen(
     locked: Boolean = false,
@@ -4160,18 +4355,37 @@ private fun LogsScreen(
         }
     }
     val lines = appLines + engineLines.map { "[engine] $it" }
+    // Copy/share export the raw lines exactly as before.
     fun dumpAll(): String = lines.joinToString("\n")
     val colors = MaterialTheme.colorScheme
     var copied by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf(LogFilter.All) }
+    val entries = remember(lines) {
+        collapseLogEntries(lines.map(::parseLogLine))
+    }
+    val visible = remember(entries, filter) {
+        when (filter) {
+            LogFilter.All -> entries
+            LogFilter.Tunnel -> entries.filter {
+                it.source != "engine" && !it.isError
+            }
+            LogFilter.Engine -> entries.filter {
+                it.source == "engine" && !it.isError
+            }
+            LogFilter.Errors -> entries.filter { it.isError }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.padding(
+                start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ScreenHeader(
                 title = "Logs",
-                subtitle = "Last ${AppLog.MAX_LINES} events · no secrets logged",
+                subtitle = "Grouped by source · no secrets logged",
             )
             // Expressive floating toolbar: tonal pill container
             // holding the log actions as one connected group.
@@ -4188,8 +4402,6 @@ private fun LogsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(8.dp),
             ) {
-                // Equal 52dp heights, single-line labels: "Copy logs"
-                // used to wrap to two lines and tower over Share.
                 PillButton(
                     text = if (copied) "Copied" else "Copy logs",
                     icon = if (copied) {
@@ -4240,19 +4452,84 @@ private fun LogsScreen(
                 }
             }
             }
+            // Filter chips: All / Tunnel / Engine / Errors, with
+            // live counts so an empty Errors tab reads as good news.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(
+                    rememberScrollState(),
+                ),
+            ) {
+                LogFilter.entries.forEach { option ->
+                    val count = when (option) {
+                        LogFilter.All -> entries.size
+                        LogFilter.Tunnel -> entries.count {
+                            it.source != "engine" && !it.isError
+                        }
+                        LogFilter.Engine -> entries.count {
+                            it.source == "engine" && !it.isError
+                        }
+                        LogFilter.Errors -> entries.count { it.isError }
+                    }
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { filter = option },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.primary,
+                            selectedLabelColor = colors.onPrimary,
+                            containerColor = colors.surfaceContainerLow,
+                            labelColor = colors.onSurfaceVariant,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filter == option,
+                            borderColor = colors.outline.copy(
+                                alpha = 0.5f,
+                            ),
+                            selectedBorderColor = colors.primary,
+                        ),
+                        label = {
+                            Text(
+                                "${option.label} · $count",
+                                style = MaterialTheme.typography
+                                    .labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        },
+                    )
+                }
+            }
         }
-        if (lines.isEmpty()) {
+        if (visible.isEmpty()) {
             Text(
-                "No log events yet. Connect, or check for updates, " +
-                    "and events will appear here.",
+                when {
+                    lines.isEmpty() ->
+                        "No log events yet. Connect, or check for " +
+                            "updates, and events will appear here."
+                    filter == LogFilter.Errors ->
+                        "No errors logged."
+                    else -> "No ${filter.label.lowercase()} events yet."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.padding(
+                    horizontal = 20.dp, vertical = 12.dp,
+                ),
             )
         } else {
-            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-            LaunchedEffect(lines.size) {
-                if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
+            val listState = androidx.compose.foundation.lazy
+                .rememberLazyListState()
+            // Follow the tail only while already near it, so
+            // reading older entries is never yanked away.
+            LaunchedEffect(visible.size, filter) {
+                if (visible.isEmpty()) return@LaunchedEffect
+                val lastVisible = listState.layoutInfo
+                    .visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (lastVisible >= visible.lastIndex - 3) {
+                    listState.scrollToItem(visible.lastIndex)
+                }
             }
             LazyColumn(
                 state = listState,
@@ -4260,22 +4537,132 @@ private fun LogsScreen(
                     .weight(1f)
                     .padding(horizontal = 20.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(colors.surfaceContainerLow),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .background(colors.surfaceContainerLow)
+                    .border(
+                        1.dp,
+                        colors.outline.copy(alpha = 0.35f),
+                        RoundedCornerShape(20.dp),
+                    ),
+                contentPadding = PaddingValues(
+                    horizontal = 12.dp, vertical = 10.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                items(lines) { line ->
-                    Text(
-                        line,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = colors.onSurfaceVariant,
-                    )
+                itemsIndexed(visible) { _, entry ->
+                    LogEntryRow(entry)
                 }
             }
             Spacer(Modifier.height(20.dp))
         }
+    }
+}
+
+/** One log entry: time · source chip · message, color by source. */
+@Composable
+private fun LogEntryRow(entry: LogEntry) {
+    val colors = MaterialTheme.colorScheme
+    val (chipContainer, chipContent, accent) = when {
+        entry.isError -> Triple(
+            colors.errorContainer,
+            colors.onErrorContainer,
+            colors.error,
+        )
+        entry.source == "tunnel" -> Triple(
+            colors.primaryContainer,
+            colors.onPrimaryContainer,
+            colors.primary,
+        )
+        entry.source == "engine" -> Triple(
+            colors.tertiaryContainer,
+            colors.onTertiaryContainer,
+            colors.tertiary,
+        )
+        entry.source == "update" -> Triple(
+            colors.secondaryContainer,
+            colors.onSecondaryContainer,
+            colors.secondary,
+        )
+        else -> Triple(
+            colors.surfaceContainerHighest,
+            colors.onSurfaceVariant,
+            colors.outline,
+        )
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (entry.isError) {
+                    colors.errorContainer.copy(alpha = 0.45f)
+                } else {
+                    Color.Transparent
+                },
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            Modifier
+                .padding(top = 2.dp)
+                .size(width = 3.dp, height = 28.dp)
+                .background(accent, RoundedCornerShape(2.dp)),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            entry.time.ifEmpty { "--:--:--" },
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+            ),
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier
+                .width(62.dp)
+                .padding(top = 2.dp),
+        )
+        Surface(
+            shape = NitrogenPillShape,
+            color = chipContainer,
+            contentColor = chipContent,
+        ) {
+            Text(
+                if (entry.isError) {
+                    "ERROR"
+                } else {
+                    entry.source.uppercase()
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.sp,
+                    letterSpacing = 0.4.sp,
+                ),
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(
+                    horizontal = 7.dp, vertical = 3.dp,
+                ),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            buildString {
+                append(entry.message)
+                if (entry.count > 1) append("  ×${entry.count}")
+            },
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                lineHeight = 17.sp,
+            ),
+            color = if (entry.isError) {
+                colors.onErrorContainer
+            } else {
+                colors.onSurface
+            },
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 1.dp),
+        )
     }
 }
 
@@ -4774,7 +5161,7 @@ private fun UpdateHero(title: String, subtitle: String) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(28.dp))
-            .background(HeroGradient),
+            .background(heroBrush(active = true)),
     ) {
         Box(
             Modifier
@@ -4782,7 +5169,8 @@ private fun UpdateHero(title: String, subtitle: String) {
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.16f),
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                            .copy(alpha = 0.07f),
                             Color.Transparent,
                         ),
                         center = androidx.compose.ui.geometry.Offset(880f, -60f),
@@ -4802,14 +5190,16 @@ private fun UpdateHero(title: String, subtitle: String) {
                     // Emphasized headline for the updater hero.
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme
+                        .onPrimaryContainer,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.82f),
+                    color = MaterialTheme.colorScheme
+                        .onPrimaryContainer.copy(alpha = 0.85f),
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
@@ -4818,7 +5208,7 @@ private fun UpdateHero(title: String, subtitle: String) {
             Icon(
                 NitrogenIcons.Update,
                 contentDescription = null,
-                tint = NitrogenBrand.Glow,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(28.dp),
             )
         }

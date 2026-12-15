@@ -49,8 +49,10 @@ import com.trigco.nitrogen.R
  * Every text/icon pair verified WCAG AA programmatically (worst
  * text pair 5.80:1 light, 9.55:1 dark; outline 4.26/5.85:1).
  *
- * Dynamic (wallpaper) color is a Settings choice (Brand default).
- * When on, the dynamic scheme is harmonized toward the brand seed
+ * Dynamic (wallpaper) color is ON by default on Android 12+
+ * (API 31+); older Android uses the brand scheme. A persisted
+ * Settings choice always overrides the default. When on, the
+ * dynamic scheme is harmonized toward the brand seed
  * (hue shifted 35% toward H161) so wallpaper surfaces never fight
  * the Shield N hero/logo the way raw dynamic color did.
  */
@@ -225,9 +227,23 @@ object ThemePrefs {
             ?: ThemeMode.System
     }
 
-    fun loadDynamic(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_DYNAMIC, false)
+    /**
+     * Dynamic color defaults ON where the platform supports it
+     * (API 31+). Only an explicitly persisted Settings choice
+     * overrides that default; a missing key means "never chosen",
+     * not "off". Read synchronously in MainActivity before the
+     * first frame, so there is no brand->dynamic flash.
+     */
+    fun loadDynamic(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(
+            PREFS, Context.MODE_PRIVATE,
+        )
+        return if (prefs.contains(KEY_DYNAMIC)) {
+            prefs.getBoolean(KEY_DYNAMIC, false)
+        } else {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        }
+    }
 
     fun save(context: Context, mode: ThemeMode, dynamicColor: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -261,11 +277,17 @@ private fun Color.harmonizedToBrand(): Color {
 
 private fun ColorScheme.harmonizedToBrand(): ColorScheme = copy(
     primary = primary.harmonizedToBrand(),
+    onPrimary = onPrimary.harmonizedToBrand(),
     primaryContainer = primaryContainer.harmonizedToBrand(),
+    onPrimaryContainer = onPrimaryContainer.harmonizedToBrand(),
     secondary = secondary.harmonizedToBrand(),
+    onSecondary = onSecondary.harmonizedToBrand(),
     secondaryContainer = secondaryContainer.harmonizedToBrand(),
+    onSecondaryContainer = onSecondaryContainer.harmonizedToBrand(),
     tertiary = tertiary.harmonizedToBrand(),
+    onTertiary = onTertiary.harmonizedToBrand(),
     tertiaryContainer = tertiaryContainer.harmonizedToBrand(),
+    onTertiaryContainer = onTertiaryContainer.harmonizedToBrand(),
     inversePrimary = inversePrimary.harmonizedToBrand(),
     surfaceTint = surfaceTint.harmonizedToBrand(),
 )
@@ -273,7 +295,7 @@ private fun ColorScheme.harmonizedToBrand(): ColorScheme = copy(
 @Composable
 fun NitrogenTheme(
     mode: ThemeMode = ThemeMode.System,
-    dynamicColor: Boolean = false,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (mode) {
