@@ -1,15 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Notification small icon: white flow-N silhouette, bolder strokes so it
-     stays legible at 24dp in the status bar. -->
+<!-- Notification small icon: white Shield N silhouette, scaled up for 24dp. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFFFF"
-        android:pathData="M18,27a9,9 0 0,1 18,0L36,81a9,9 0 0,1 -18,0z"/>
-    <path android:fillColor="#FFFFFFFF"
-        android:pathData="M72,27a9,9 0 0,1 18,0L90,81a9,9 0 0,1 -18,0z"/>
-    <path
-        android:pathData="M27,24L81,84"
-        android:strokeColor="#FFFFFFFF" android:strokeWidth="17"
-        android:strokeLineCap="round" android:fillColor="#00000000"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M22.9,16.2L36.5,16.2L66.2,50.0L40.5,43.2L55.4,87.8L44.5,81.0L25.6,62.1L22.9,33.8Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M55.4,12.1L86.4,24.3L86.4,47.2L67.5,78.3L47.2,48.6L71.5,56.7L63.5,31.0Z"/>
 </vector>

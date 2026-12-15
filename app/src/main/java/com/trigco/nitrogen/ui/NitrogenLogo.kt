@@ -33,14 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -53,15 +51,12 @@ import kotlin.math.abs
 import kotlin.math.min
 
 /**
- * Premium brand mark ("flow N"): two capsule pillars in a mint-to-emerald
- * gradient with a luminous diagonal stream flowing over them, on a
- * deep-teal gradient tile with faint tunnel rings and a top-left gloss.
- * Same geometry as the launcher icon / splash vectors
+ * Brand mark ("Shield N", owner-chosen Concept 2): two interlocking
+ * angular shards — emerald left, teal right — forming a shield with an
+ * N in the negative space, on a dark charcoal tile with a top-left
+ * gloss. Same geometry as the launcher icon / splash vectors
  * (res/drawable/ic_launcher_foreground.xml, ic_splash.xml), drawn with
- * Canvas so the gradients and glow render identically in-app.
- *
- * Drop-in replacement for the old private NitrogenLogo() tile in
- * NitrogenApp.kt — same size parameter, works on light and dark surfaces.
+ * Canvas so the gradients render identically in-app.
  */
 @Composable
 fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
@@ -73,24 +68,24 @@ fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
                 elevation = if (size > 72.dp) 10.dp else size * 0.14f,
                 shape = shape,
                 clip = false,
-                ambientColor = NitrogenBrand.DeepTeal.copy(alpha = 0.55f),
+                ambientColor = Color(0xFF141415).copy(alpha = 0.55f),
                 spotColor = NitrogenBrand.Emerald.copy(alpha = 0.45f),
             )
             .clip(shape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF0B6353),
-                        Color(0xFF05463B),
-                        Color(0xFF032720),
+                        Color(0xFF2B2B2E),
+                        Color(0xFF1E1E20),
+                        Color(0xFF141415),
                     ),
                 ),
             )
             .border(1.dp, Color.White.copy(alpha = 0.14f), shape),
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            drawTileDepth()
-            drawFlowN(markScale = 1.08f)
+            drawTileGloss()
+            drawShieldN(markScale = 1.08f)
         }
     }
 }
@@ -102,13 +97,13 @@ fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
 @Composable
 fun NitrogenLogoMark(size: Dp = 46.dp, modifier: Modifier = Modifier) {
     Canvas(modifier.size(size)) {
-        drawFlowN(markScale = 1.18f)
+        drawShieldN(markScale = 1.18f)
     }
 }
 
 /**
- * Animated launch screen matching the system splash (same deep-teal
- * gradient family, same mark), for use as a brief in-app launch/loading
+ * Animated launch screen matching the system splash (same charcoal
+ * gradient family, same Shield N mark), for use as a brief in-app launch/loading
  * surface. The logo settles in with a soft scale/fade, the wordmark
  * follows, and three dots pulse while loading.
  *
@@ -150,9 +145,9 @@ fun NitrogenLaunchScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF07584A),
-                        NitrogenBrand.DeepTeal,
-                        Color(0xFF021A15),
+                        Color(0xFF2B2B2E),
+                        Color(0xFF1A1A1C),
+                        Color(0xFF101011),
                     ),
                 ),
             ),
@@ -248,76 +243,65 @@ private fun LoadingDots(modifier: Modifier = Modifier) {
     }
 }
 
-/** Tunnel rings + top-left gloss, in the icon's 108-unit grid. */
-private fun DrawScope.drawTileDepth() {
+/** Top-left gloss over the charcoal tile, in the icon's 108-unit grid. */
+private fun DrawScope.drawTileGloss() {
     val u = size.minDimension / 108f
-    val center = Offset(size.width / 2f, size.height / 2f)
-    drawCircle(
-        color = NitrogenBrand.Glow.copy(alpha = 0.07f),
-        radius = 42f * u,
-        center = center,
-        style = Stroke(width = 1.2f * u),
-    )
-    drawCircle(
-        color = NitrogenBrand.Glow.copy(alpha = 0.11f),
-        radius = 30f * u,
-        center = center,
-        style = Stroke(width = 1.2f * u),
-    )
     drawRect(
         brush = Brush.radialGradient(
-            colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
-            center = Offset(26f * u, 14f * u),
-            radius = 78f * u,
+            colors = listOf(Color.White.copy(alpha = 0.10f), Color.Transparent),
+            center = Offset(28f * u, 12f * u),
+            radius = 80f * u,
         ),
     )
 }
 
 /**
- * The flow-N mark in the icon's 108-unit grid, optionally scaled about
- * the centre (the launcher keeps it inside the adaptive safe zone; the
- * in-app tile can afford to fill slightly more of the frame).
+ * The Shield N mark in the icon's 108-unit grid, optionally scaled about
+ * the centre. Two shard polygons with facet overlays, matching
+ * res/drawable/ic_launcher_foreground.xml exactly.
  */
-private fun DrawScope.drawFlowN(markScale: Float) {
+private fun DrawScope.drawShieldN(markScale: Float) {
     val u = size.minDimension / 108f * markScale
     val cx = size.width / 2f
     val cy = size.height / 2f
     fun point(x: Float, y: Float) = Offset(cx + (x - 54f) * u, cy + (y - 54f) * u)
-
-    // Capsule pillars, mint at the top fading to emerald.
-    val pillarBrush = Brush.verticalGradient(
-        colors = listOf(NitrogenBrand.Mint, NitrogenBrand.Emerald),
-        startY = point(0f, 30f).y,
-        endY = point(0f, 78f).y,
-    )
-    for (left in listOf(30f, 64f)) {
-        drawRoundRect(
-            brush = pillarBrush,
-            topLeft = point(left, 30f),
-            size = Size(14f * u, 48f * u),
-            cornerRadius = CornerRadius(7f * u, 7f * u),
-        )
+    fun shard(points: List<Pair<Float, Float>>): Path {
+        val path = Path()
+        points.forEachIndexed { index, (x, y) ->
+            val p = point(x, y)
+            if (index == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        path.close()
+        return path
     }
 
-    // Diagonal stream: soft halo under a luminous glow-to-white body.
-    val start = point(37f, 33f)
-    val end = point(71f, 75f)
-    drawLine(
-        color = NitrogenBrand.Mint.copy(alpha = 0.18f),
-        start = start,
-        end = end,
-        strokeWidth = 20f * u,
-        cap = StrokeCap.Round,
+    val left = listOf(
+        31f to 26f, 41f to 26f, 63f to 51f, 44f to 46f,
+        55f to 79f, 47f to 74f, 33f to 60f, 31f to 39f,
     )
-    drawLine(
+    val leftFacet = listOf(31f to 26f, 34f to 28f, 47f to 74f, 33f to 60f, 31f to 39f)
+    val right = listOf(
+        55f to 23f, 78f to 32f, 78f to 49f, 64f to 72f,
+        49f to 50f, 67f to 56f, 61f to 37f,
+    )
+    val rightFacet = listOf(55f to 23f, 78f to 32f, 78f to 49f, 61f to 37f)
+
+    drawPath(
+        path = shard(left),
         brush = Brush.linearGradient(
-            colors = listOf(NitrogenBrand.Glow, Color.White),
-            start = start,
-            end = end,
+            colors = listOf(Color(0xFF00C46A), Color(0xFF00A86B), Color(0xFF00916E)),
+            start = point(28f, 24f),
+            end = point(58f, 80f),
         ),
-        start = start,
-        end = end,
-        strokeWidth = 13f * u,
-        cap = StrokeCap.Round,
     )
+    drawPath(path = shard(leftFacet), color = Color(0x33004D33))
+    drawPath(
+        path = shard(right),
+        brush = Brush.linearGradient(
+            colors = listOf(Color(0xFF00C2C8), Color(0xFF00AFA8), Color(0xFF009E8C)),
+            start = point(52f, 22f),
+            end = point(80f, 74f),
+        ),
+    )
+    drawPath(path = shard(rightFacet), color = Color(0x26FFFFFF))
 }

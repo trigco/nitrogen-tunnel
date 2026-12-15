@@ -5,8 +5,8 @@
         <item name="android:windowBackground">@color/splash_background</item>
     </style>
 
-    <!-- Splash: deep-teal background (darker variant in values-night) +
-         centred flow-N vector icon with tunnel rings. The icon is
+    <!-- Splash: charcoal background (darker variant in values-night) +
+         centred Shield N vector icon. The icon is
          transparent with built-in padding, so the Android 12+ circular
          mask cannot clip it, and the icon-circle colour matches the
          background so no disc edge shows. core-splashscreen maps these

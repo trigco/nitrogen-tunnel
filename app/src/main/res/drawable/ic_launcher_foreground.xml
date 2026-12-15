@@ -1,51 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive-icon foreground: premium "flow N" — two capsule pillars in a
-     mint-to-emerald gradient with a luminous diagonal stream (soft glow halo) flowing over them. Transparent; the gradient background
-     layer shows through. Mark spans 28..80 on the 108 grid, well inside
-     the 66dp safe zone (21..87) for every launcher mask. -->
+<!-- Adaptive-icon foreground: Shield N — two interlocking angular shards
+     (emerald left, teal right) forming a shield with an N in the negative
+     space between them. Owner-chosen Concept 2. Inside the 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Pillars -->
-    <path android:pathData="M30,37a7,7 0 0,1 14,0L44,71a7,7 0 0,1 -14,0z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="37" android:startY="30"
-                android:endX="37" android:endY="78">
-                <item android:offset="0" android:color="#FF3ED6A5"/>
-                <item android:offset="1" android:color="#FF00A67E"/>
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M64,37a7,7 0 0,1 14,0L78,71a7,7 0 0,1 -14,0z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="71" android:startY="30"
-                android:endX="71" android:endY="78">
-                <item android:offset="0" android:color="#FF3ED6A5"/>
-                <item android:offset="1" android:color="#FF00A67E"/>
-            </gradient>
-        </aapt:attr>
-    </path>
-    <!-- Diagonal stream: halo + body -->
-    <path
-        android:pathData="M37,33L71,75"
-        android:strokeColor="#2E3ED6A5" android:strokeWidth="20"
-        android:strokeLineCap="round" android:fillColor="#00000000"/>
-    <path android:pathData="M37,33L71,75"
-        android:strokeWidth="13" android:strokeLineCap="round"
-        android:fillColor="#00000000">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="37" android:startY="33"
-                android:endX="71" android:endY="75">
-                <item android:offset="0" android:color="#FF8FF0CE"/>
-                <item android:offset="1" android:color="#FFFFFFFF"/>
-            </gradient>
-        </aapt:attr>
-    </path>
+    <path android:pathData="M29.2,23.8L40.0,23.8L63.7,50.8L43.2,45.4L55.1,81.0L46.4,75.6L31.3,60.5L29.2,37.8Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="25.919999999999998" android:startY="21.599999999999994" android:endX="58.32" android:endY="82.08"><item android:offset="0" android:color="#FF00C46A"/><item android:offset="0.55" android:color="#FF00A86B"/><item android:offset="1" android:color="#FF00916E"/></gradient></aapt:attr></path>
+    <path android:pathData="M29.2,23.8L32.4,25.9L46.4,75.6L31.3,60.5L29.2,37.8Z" android:fillColor="#33004D33"/>
+    <path android:pathData="M55.1,20.5L79.9,30.2L79.9,48.6L64.8,73.4L48.6,49.7L68.0,56.2L61.6,35.6Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="51.84" android:startY="19.439999999999998" android:endX="82.08" android:endY="75.6"><item android:offset="0" android:color="#FF00C2C8"/><item android:offset="0.55" android:color="#FF00AFA8"/><item android:offset="1" android:color="#FF009E8C"/></gradient></aapt:attr></path>
+    <path android:pathData="M55.1,20.5L79.9,30.2L79.9,48.6L61.6,35.6Z" android:fillColor="#26FFFFFF"/>
 </vector>

@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 import com.trigco.nitrogen.R
 
 /**
- * Brand palette, seeded from the flow-N logo. The M3 schemes below are
+ * Brand palette, seeded from the Shield N logo (emerald/teal on charcoal). The M3 schemes below are
  * tonal derivations of these hues (primary = Teal/Emerald family,
  * secondary = desaturated sage-teal, tertiary = deep cyan-teal), and
  * the hero / logo gradient uses the raw values.
@@ -39,7 +39,7 @@ import com.trigco.nitrogen.R
 object NitrogenBrand {
     val DeepTeal = Color(0xFF04332C)
     val Teal = Color(0xFF006B5E)
-    val Emerald = Color(0xFF00A67E)
+    val Emerald = Color(0xFF00A86B)
     val Mint = Color(0xFF3ED6A5)
     val Glow = Color(0xFF8FF0CE)
 }
