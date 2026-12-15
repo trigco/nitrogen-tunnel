@@ -18,6 +18,7 @@ import android.os.PowerManager
 import android.util.Log
 import com.trigco.nitrogen.MainActivity
 import com.trigco.nitrogen.R
+import com.trigco.nitrogen.core.EngineDiagnostics
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.TunnelStatus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,6 +85,8 @@ class NitrogenVpnService : VpnService() {
         val recordTypes: List<String>,
         /** 0 = adaptive MTU in the engine; else fixed cap. */
         val mtu: Int = 0,
+        /** Locked .nit profile: hide resolver/record/transport everywhere. */
+        val locked: Boolean = false,
     ) {
         /** TUN interface MTU: Auto uses the max the engine tries. */
         fun effectiveTunMtu(): Int = if (mtu == 0) 1400 else mtu
@@ -109,6 +112,7 @@ class NitrogenVpnService : VpnService() {
             put("transport", transport)
             put("recordTypes", JSONArray(recordTypes))
             put("mtu", mtu)
+            put("locked", locked)
         }.toString()
     }
 
@@ -121,9 +125,37 @@ class NitrogenVpnService : VpnService() {
     @Volatile
     private var activeRecordType: String? = null
 
+    /** Wall-clock ms when the current session connected (0 = not connected). */
+    @Volatile
+    private var connectedSinceMs: Long = 0L
+
+    /** Latest download rate label for the notification ("" = unknown). */
+    @Volatile
+    private var speedLabel: String = ""
+
+    private val speedPoller = object : Runnable {
+        override fun run() {
+            if (_status.value.state != TunnelState.CONNECTED) return
+            // Fetch off the main thread; refresh notification after.
+            Thread {
+                val bps = EngineDiagnostics.totalDownBps()
+                speedLabel = bps?.let {
+                    "↓ " + EngineDiagnostics.formatRate(it)
+                } ?: ""
+                watchdogHandler.post { updateNotification() }
+            }.start()
+            // Throttled: one notification refresh per 5 s at most.
+            watchdogHandler.postDelayed(this, 5_000)
+        }
+    }
+
     private val callback = object : Callback {
         override fun onState(state: String, message: String, recordType: String) {
-            Log.i(TAG, "state=$state type=$recordType msg=$message")
+            if (config?.locked == true) {
+                Log.i(TAG, "state=$state (locked profile, details hidden)")
+            } else {
+                Log.i(TAG, "state=$state type=$recordType msg=$message")
+            }
             if (restartingCore &&
                 state != Mobile.StateConnected &&
                 state != Mobile.StateConnecting
@@ -142,6 +174,13 @@ class NitrogenVpnService : VpnService() {
                     // Only the Go core's session-established callback
                     // may produce CONNECTED — never simulated here.
                     // Its message names the winning record+resolver.
+                    if (connectedSinceMs == 0L) {
+                        connectedSinceMs = System.currentTimeMillis()
+                        if (config?.locked != true) {
+                            watchdogHandler.removeCallbacks(speedPoller)
+                            watchdogHandler.post(speedPoller)
+                        }
+                    }
                     sessionEstablished = true
                     restartAttempts = 0
                     _status.value = TunnelStatus(
@@ -262,12 +301,11 @@ class NitrogenVpnService : VpnService() {
             if (wifiLock?.isHeld != true) {
                 val wifi = applicationContext
                     .getSystemService(Context.WIFI_SERVICE) as WifiManager
+                // Battery/heat: WIFI_MODE_FULL keeps Wi-Fi awake without
+                // forcing the radio into low-latency/high-perf mode for
+                // the whole session (major heat contributor).
                 @Suppress("DEPRECATION")
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
+                val mode = WifiManager.WIFI_MODE_FULL
                 wifiLock = wifi.createWifiLock(mode, "NitrogenTunnel::VpnWifiLock")
                     .apply {
                         setReferenceCounted(false)
@@ -309,11 +347,15 @@ class NitrogenVpnService : VpnService() {
         sessionEstablished = false
         restartAttempts = 0
         cancelWatchdog()
-        Log.i(
-            TAG,
-            "start: resolvers=${cfg.resolvers} types=${cfg.recordTypes} " +
-                "transport=${cfg.transport} mtu=${cfg.mtu}",
-        )
+        if (cfg.locked) {
+            Log.i(TAG, "start: locked profile (details hidden)")
+        } else {
+            Log.i(
+                TAG,
+                "start: resolvers=${cfg.resolvers} types=${cfg.recordTypes} " +
+                    "transport=${cfg.transport} mtu=${cfg.mtu}",
+            )
+        }
 
         if (running && Mobile.isRunning()) {
             startForegroundWithNotification()
@@ -328,8 +370,12 @@ class NitrogenVpnService : VpnService() {
             transportLabel = cfg.transport.uppercase()
             _status.value = TunnelStatus(
                 TunnelState.CONNECTING,
-                message = "Probing ${cfg.resolvers.size} resolver(s) x " +
-                    "${cfg.recordTypes.size} record type(s) ($transportLabel)…",
+                message = if (cfg.locked) {
+                    "Connecting locked profile…"
+                } else {
+                    "Probing ${cfg.resolvers.size} resolver(s) x " +
+                        "${cfg.recordTypes.size} record type(s) ($transportLabel)…"
+                },
             )
             updateNotification()
             running = true
@@ -387,6 +433,9 @@ class NitrogenVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        connectedSinceMs = 0L
+        speedLabel = ""
+        watchdogHandler.removeCallbacks(speedPoller)
         Log.i(TAG, "stopTunnel userStopped=$userStopped running=$running")
         userStopped = true
         running = false
@@ -419,6 +468,7 @@ class NitrogenVpnService : VpnService() {
             recordTypes = (intent.getStringExtra(EXTRA_RECORD_TYPES) ?: "TXT")
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() },
             mtu = intent.getIntExtra(EXTRA_MTU, 0),
+            locked = intent.getBooleanExtra(EXTRA_LOCKED, false),
         )
     }
 
@@ -449,6 +499,7 @@ class NitrogenVpnService : VpnService() {
                 transport = obj.optString("transport", "udp"),
                 recordTypes = stringList("recordTypes").ifEmpty { listOf("TXT") },
                 mtu = obj.optInt("mtu", 0),
+                locked = obj.optBoolean("locked", false),
             )
         } catch (_: Exception) {
             null
@@ -516,8 +567,22 @@ class NitrogenVpnService : VpnService() {
             TunnelState.ERROR -> "Connection error"
             TunnelState.DISCONNECTED -> "VPN"
         }
-        val details = "Mode VPN · ${activeRecordType ?: "—"} · " +
-            "$transportLabel · resolver $resolverLabel"
+        val locked = config?.locked == true
+        val resolverCount = config?.resolvers?.size ?: 1
+        // Short summary: record, resolver(s), download rate (from
+        // engine diagnostics, refreshed every 5 s).
+        val details = if (locked) {
+            "Locked profile · details hidden"
+        } else {
+            buildString {
+                activeRecordType?.let { append("$it · ") }
+                if (resolverCount > 1) {
+                    append("$resolverCount resolvers · ")
+                }
+                append(resolverLabel)
+                if (speedLabel.isNotEmpty()) append(" · $speedLabel")
+            }
+        }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)
@@ -527,12 +592,27 @@ class NitrogenVpnService : VpnService() {
         builder
             .setContentTitle("Nitrogen Tunnel — $headline")
             .setContentText(details)
-            .setStyle(Notification.BigTextStyle().bigText("$details\n${status.message}"))
+            .setStyle(Notification.BigTextStyle().bigText(if (locked) details else "$details\n${status.message}"))
             .setSmallIcon(R.drawable.ic_stat_nitrogen)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
+            .apply {
+                // Elapsed connected time (HH:MM:SS) rendered by the
+                // system chronometer — no per-second updates needed,
+                // which keeps the FGS notification quiet.
+                if (status.state == TunnelState.CONNECTED &&
+                    connectedSinceMs > 0L
+                ) {
+                    setWhen(connectedSinceMs)
+                    setShowWhen(true)
+                    setUsesChronometer(true)
+                } else {
+                    setShowWhen(false)
+                    setUsesChronometer(false)
+                }
+            }
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(
                 Notification.Action.Builder(
@@ -558,6 +638,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_TRANSPORT = "transport"
         const val EXTRA_RECORD_TYPES = "recordTypes"
         const val EXTRA_MTU = "mtu"
+        const val EXTRA_LOCKED = "locked"
         private const val NOTIFICATION_ID = 1
         private const val PREFS = "nitrogen_vpn_service"
         private const val KEY_LAST_CONFIG = "last_config"

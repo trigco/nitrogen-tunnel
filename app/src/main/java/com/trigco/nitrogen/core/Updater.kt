@@ -23,6 +23,8 @@ data class UpdateAsset(
 data class UpdateInfo(
     val tagName: String,
     val version: String,
+    /** Optional versionCode from the CDN manifest; 0 = not provided. */
+    val versionCode: Int = 0,
     val releaseName: String,
     val notes: String,
     val htmlUrl: String,
@@ -96,22 +98,31 @@ object Updater {
                 connection.inputStream.bufferedReader().use { it.readText() },
             )
             val version = json.optString("version")
-                .removePrefix("v").removePrefix("V")
+                .ifBlank { json.optString("tag_name") }
+                .ifBlank { json.optString("tag") }
+                .trim().removePrefix("v").removePrefix("V")
             val url = json.optString("url")
+                .ifBlank { json.optString("download_url") }
+                .ifBlank { json.optString("apk_url") }
+                .trim()
             if (version.isBlank() || url.isBlank()) return null
             return UpdateInfo(
                 tagName = "v$version",
                 version = version,
+                versionCode = json.optInt("versionCode", 0)
+                    .takeIf { it > 0 }
+                    ?: json.optInt("version_code", 0),
                 releaseName = json.optString("name")
                     .ifBlank { "Nitrogen Tunnel $version" },
-                notes = json.optString("notes"),
+                notes = json.optString("notes")
+                    .ifBlank { json.optString("release_notes") },
                 htmlUrl = url,
                 asset = UpdateAsset(
                     name = url.substringAfterLast('/').ifBlank {
                         "nitrogen-tunnel-$version-arm64.apk"
                     },
                     downloadUrl = url,
-                    sizeBytes = json.optLong("size", 0L),
+                    sizeBytes = json.optLong("size", json.optLong("sizeBytes", 0L)),
                 ),
             )
         } finally {
@@ -154,6 +165,10 @@ object Updater {
             readTimeout = 15_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "NitrogenTunnel-Android")
+            // Never let a cached latest.json hide a new release.
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
+            useCaches = false
         }
 
     /** Prefers an arm64 APK asset, then any APK asset. */
@@ -173,6 +188,18 @@ object Updater {
             if (fallback == null) fallback = asset
         }
         return fallback
+    }
+
+    /**
+     * True when [info] is newer than the installed build. A CDN
+     * versionCode, when present, wins over the version name so a
+     * same-name rebuild can still be offered as an update.
+     */
+    fun isNewer(info: UpdateInfo, currentVersion: String, currentCode: Int): Boolean {
+        if (info.versionCode > 0 && currentCode > 0) {
+            return info.versionCode > currentCode
+        }
+        return isNewer(info.version, currentVersion)
     }
 
     /** True when [remoteVersion] is a newer semver than [currentVersion]. */

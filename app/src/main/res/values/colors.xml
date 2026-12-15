@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Deep teal matching the generated logo artwork edge. -->
+    <!-- Brand: deep teal tile + green pillars (flat N logo). -->
     <color name="ic_launcher_background">#01313C</color>
     <color name="splash_background">#01313C</color>
+    <color name="brand_teal">#01313C</color>
+    <color name="brand_green">#00914E</color>
 </resources>

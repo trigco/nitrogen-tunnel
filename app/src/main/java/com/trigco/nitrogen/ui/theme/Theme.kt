@@ -10,7 +10,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -155,6 +157,23 @@ fun NitrogenTheme(
         colorScheme = colorScheme,
         typography = NitrogenTypography,
         shapes = NitrogenShapes,
-        content = content,
-    )
+    ) {
+        // Root cause of "custom font not applied": the typography
+        // styles above carry Plus Jakarta Sans, but every Text()
+        // without an explicit style (button/chip/nav labels, plain
+        // Text("...") calls) falls back to LocalTextStyle, whose
+        // default fontFamily is the system font. Providing a
+        // LocalTextStyle with the brand family makes the WHOLE UI
+        // use Plus Jakarta Sans, styled or not.
+        CompositionLocalProvider(
+            LocalTextStyle provides TextStyle(
+                fontFamily = NitrogenFontFamily,
+                fontWeight = FontWeight.Normal,
+                fontSize = 16.sp,
+                lineHeight = 24.sp,
+                letterSpacing = 0.5.sp,
+            ),
+            content = content,
+        )
+    }
 }

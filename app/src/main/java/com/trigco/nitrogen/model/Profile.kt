@@ -44,9 +44,22 @@ data class TunnelProfile(
      * 0 = Auto: the engine adapts per session/resolver, trying
      * 1400 -> 1232 -> 1000 -> 512 until one works (some resolvers
      * only pass small answers, e.g. 512, others handle 1000/1400).
-     * A fixed value (512/1000/1232/1400) caps every session at it.
+     * A fixed value (512/1000/1232/1400) caps every session at it;
+     * the engine may still step below the cap when a session
+     * connects but downstream data does not flow (local/ISP
+     * resolvers that truncate or filter large answers). The status
+     * line names the reason per resolver, e.g.
+     * "192.168.1.1:53:0B/s(no-data q=340 empty=210 trunc=12 ...)".
      */
     val mtu: Int = MTU_AUTO,
+    /**
+     * True for a profile imported from a locked `.nit` file: every
+     * field above stays hidden in the UI, nothing is editable, and
+     * it can only be re-exported locked. Connecting still works.
+     * Defaults false so profiles saved before this field existed
+     * load unchanged.
+     */
+    val locked: Boolean = false,
 ) {
     /** MTU for the Android TUN interface: Auto uses the max, 1400. */
     fun effectiveTunMtu(): Int = if (mtu == MTU_AUTO) MTU_MAX else mtu

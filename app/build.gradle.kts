@@ -12,8 +12,8 @@ android {
         applicationId = "com.trigco.nitrogen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.8.3"
+        versionCode = 18
+        versionName = "0.8.7"
         ndk {
             abiFilters += (project.findProperty("abi") as String? ?: "arm64-v8a")
         }
@@ -47,6 +47,11 @@ android {
         release {
             if (nitrogenKeystore != null) {
                 signingConfig = signingConfigs.getByName("nitrogen")
+            } else {
+                // No production keystore (e.g. CI): sign release with the
+                // debug key so the APK is installable for testing. This
+                // build will NOT install over a production-signed build.
+                signingConfig = signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
             isShrinkResources = true
@@ -89,4 +94,5 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.core.splashscreen)
+    testImplementation(libs.junit)
 }

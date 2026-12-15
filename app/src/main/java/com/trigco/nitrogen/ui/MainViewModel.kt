@@ -69,6 +69,11 @@ class MainViewModel(
     }
 
     private fun update(transform: (TunnelProfile) -> TunnelProfile) {
+        // Locked (.nit) profiles are not editable at all: every
+        // mutator funnels through here, so this one guard freezes
+        // records, resolvers, domain, key, transport, mode and MTU.
+        // Connecting (toggleConnection) does not go through update().
+        if (_profile.value.locked) return
         val next = transform(_profile.value)
         if (next == _profile.value) return
         _profile.value = next
@@ -131,6 +136,7 @@ class MainViewModel(
      * the address is blank, contains spaces, or is already listed.
      */
     fun addResolver(name: String, address: String): Boolean {
+        if (_profile.value.locked) return false
         val cleanAddress = address.trim()
         if (cleanAddress.isEmpty() || cleanAddress.any { it.isWhitespace() }) return false
         val profile = _profile.value
@@ -256,6 +262,20 @@ class MainViewModel(
     fun setDomain(domain: String) = update { it.copy(domain = domain.trim()) }
 
     fun setPublicKey(key: String) = update { it.copy(publicKey = key.trim()) }
+
+    /**
+     * Replaces the current profile with an imported `.nit` profile.
+     * Bypasses the locked guard on purpose: importing (plain or
+     * locked) is the way out of / into a locked profile. Caller is
+     * responsible for disconnecting first if connected.
+     */
+    fun importProfile(profile: TunnelProfile) {
+        _profile.value = profile
+        if (loaded) persist(profile) else editedBeforeLoad = true
+    }
+
+    /** Removes a locked profile and restores the unlocked defaults. */
+    fun resetToDefaultProfile() = importProfile(TunnelProfile())
 
     fun toggleConnection() {
         viewModelScope.launch {

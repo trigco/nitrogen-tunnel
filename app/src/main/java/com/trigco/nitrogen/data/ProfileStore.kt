@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -39,6 +40,8 @@ class ProfileStore(context: Context) {
         val transport = stringPreferencesKey("transport")
         val mode = stringPreferencesKey("mode")
         val mtu = intPreferencesKey("mtu")
+        // Absent on pre-locked installs -> defaults false (migration-safe).
+        val locked = booleanPreferencesKey("locked")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
@@ -60,6 +63,7 @@ class ProfileStore(context: Context) {
             favoriteRecordTypes = decodeTypeSet(prefs[Keys.favoriteRecordTypes])
                 ?: defaults.favoriteRecordTypes,
             mtu = prefs[Keys.mtu] ?: defaults.mtu,
+            locked = prefs[Keys.locked] ?: false,
         )
     }
 
@@ -76,6 +80,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.transport] = profile.transport.name
             prefs[Keys.mode] = profile.mode.name
             prefs[Keys.mtu] = profile.mtu
+            prefs[Keys.locked] = profile.locked
         }
     }
 

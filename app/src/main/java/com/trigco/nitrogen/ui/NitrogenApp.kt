@@ -46,6 +46,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -66,6 +70,7 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -84,6 +89,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -111,18 +117,28 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.trigco.nitrogen.BuildConfig
 import com.trigco.nitrogen.R
+import com.trigco.nitrogen.core.AppLog
+import com.trigco.nitrogen.core.EngineDiagnostics
+import com.trigco.nitrogen.core.SessionDiag
+import com.trigco.nitrogen.core.SessionInfo
+import com.trigco.nitrogen.core.SessionStatus
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.UpdateInfo
 import com.trigco.nitrogen.core.Updater
@@ -134,9 +150,14 @@ import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
+import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.service.NitrogenVpnService
 import com.trigco.nitrogen.ui.theme.NitrogenBrand
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val HeroGradient = Brush.linearGradient(
     colors = listOf(
@@ -158,6 +179,48 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
     val status = if (profile.mode == TunnelMode.VPN) vpnStatus else socksStatus
     val context = LocalContext.current
 
+    // Update pill: check once on launch (silently). Previously there
+    // was no auto-check and no pill at all — the only entry point was
+    // a Settings button, so owners never saw that an update existed.
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try {
+            val info = Updater.checkLatest()
+            if (info != null &&
+                Updater.isNewer(info, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+            ) {
+                availableUpdate = info
+                AppLog.add("update", "Update available: v${info.version}")
+            } else {
+                AppLog.add(
+                    "update",
+                    "Up to date (installed ${BuildConfig.VERSION_NAME}" +
+                        (info?.let { ", latest ${it.version}" } ?: ", none published") +
+                        ")",
+                )
+            }
+        } catch (e: Exception) {
+            AppLog.add("update", "Auto update check failed: ${e.message}")
+        }
+    }
+
+    // Feed engine status into the in-app log. Locked profiles log
+    // state only — the raw engine message names resolver/record.
+    var lastLoggedStatus by remember { mutableStateOf("") }
+    LaunchedEffect(status.state, status.message, profile.locked) {
+        val key = "${status.state}|${status.message}|${profile.locked}"
+        if (key == lastLoggedStatus) return@LaunchedEffect
+        lastLoggedStatus = key
+        if (profile.locked) {
+            AppLog.add("tunnel", "State: ${status.state} (locked profile)")
+        } else if (status.message.isNotBlank()) {
+            AppLog.add("tunnel", "${status.state}: ${status.message}")
+        } else {
+            AppLog.add("tunnel", "State: ${status.state}")
+        }
+    }
+
     fun startVpn() {
         val intent = Intent(context, NitrogenVpnService::class.java).apply {
             putExtra(NitrogenVpnService.EXTRA_DOMAIN, profile.domain)
@@ -170,6 +233,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
             )
             putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
             putExtra(NitrogenVpnService.EXTRA_MTU, profile.mtu)
+            putExtra(NitrogenVpnService.EXTRA_LOCKED, profile.locked)
             putExtra(
                 NitrogenVpnService.EXTRA_RECORD_TYPES,
                 RecordTypes.orderedForConnect(
@@ -250,6 +314,14 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
         }
     }
 
+    fun disconnectIfConnected() {
+        if (status.state == TunnelState.CONNECTED ||
+            status.state == TunnelState.CONNECTING
+        ) {
+            toggleConnection()
+        }
+    }
+
     val colors = MaterialTheme.colorScheme
     Scaffold(
         containerColor = colors.background,
@@ -257,6 +329,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
             SheetNavBar(
                 tab = tab,
                 onSelect = { tab = it },
+                updateAvailable = availableUpdate != null,
             )
         },
     ) { padding ->
@@ -288,8 +361,11 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                             if (profile.mode == TunnelMode.VPN) TunnelMode.SOCKS else TunnelMode.VPN
                         )
                     },
+                    availableUpdate = availableUpdate,
+                    onOpenUpdate = { showUpdateSheet = true },
                 )
                 1 -> RecordsScreen(
+                    locked = profile.locked,
                     selected = profile.recordTypes,
                     favorites = profile.favoriteRecordTypes,
                     onToggle = viewModel::toggleRecordType,
@@ -299,9 +375,23 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                     onClear = viewModel::clearRecordTypes,
                 )
                 2 -> ResolversScreen(profile = profile, viewModel = viewModel)
-                else -> SettingsScreen(profile = profile, viewModel = viewModel)
+                3 -> SettingsScreen(
+                    profile = profile,
+                    viewModel = viewModel,
+                    availableUpdate = availableUpdate,
+                    onOpenUpdate = { showUpdateSheet = true },
+                    onDisconnect = ::disconnectIfConnected,
+                )
+                else -> LogsScreen(locked = profile.locked)
             }
         }
+    }
+
+    if (showUpdateSheet) {
+        UpdateSheet(
+            initialInfo = availableUpdate,
+            onDismiss = { showUpdateSheet = false },
+        )
     }
 }
 
@@ -311,12 +401,17 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
  * surfaceContainer color with the M3 pill indicator.
  */
 @Composable
-private fun SheetNavBar(tab: Int, onSelect: (Int) -> Unit) {
+private fun SheetNavBar(
+    tab: Int,
+    onSelect: (Int) -> Unit,
+    updateAvailable: Boolean = false,
+) {
     val items = listOf(
         Icons.Filled.Home to "Home",
         Icons.Filled.List to "Records",
         Icons.Filled.Dns to "Resolvers",
         Icons.Filled.Settings to "Settings",
+        Icons.Filled.Article to "Logs",
     )
     Surface(
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -332,7 +427,23 @@ private fun SheetNavBar(tab: Int, onSelect: (Int) -> Unit) {
                 NavigationBarItem(
                     selected = tab == index,
                     onClick = { onSelect(index) },
-                    icon = { Icon(icon, contentDescription = label) },
+                    icon = {
+                        Box {
+                            Icon(icon, contentDescription = label)
+                            if (label == "Settings" && updateAvailable) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 4.dp, y = (-2).dp)
+                                        .size(9.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.error,
+                                            CircleShape,
+                                        ),
+                                )
+                            }
+                        }
+                    },
                     label = { Text(label, maxLines = 1) },
                 )
             }
@@ -344,16 +455,79 @@ private fun SheetNavBar(tab: Int, onSelect: (Int) -> Unit) {
 // Shared pieces
 // ---------------------------------------------------------------------------
 
+/**
+ * Brand logo tile: flat N (vector, transparent) on a deep-teal
+ * rounded square matching the launcher icon / splash. The old
+ * full-bleed WebP square had no padding and its dark corners fought
+ * both the light background and the hero gradient; this tile keeps
+ * the same corner radius language as the cards (about 30% of size)
+ * and a hairline border so it sits cleanly in light and dark mode.
+ */
+@Composable
+private fun NitrogenLogo(size: androidx.compose.ui.unit.Dp = 46.dp) {
+    val shape = RoundedCornerShape(size * 0.30f)
+    Box(
+        Modifier
+            .size(size)
+            .clip(shape)
+            .background(Color(0xFF01313C))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                shape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_logo_mark),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** Placeholder shown wherever a locked profile's details would be. */
+@Composable
+private fun LockedNotice(text: String) {
+    val colors = MaterialTheme.colorScheme
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = colors.surfaceContainerLow,
+        ),
+    ) {
+        Row(
+            Modifier.padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .background(colors.primaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = colors.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ScreenHeader(title: String, subtitle: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Image(
-            painter = painterResource(R.drawable.logo_mark),
-            contentDescription = null,
-            modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(14.dp)),
-        )
+        NitrogenLogo(46.dp)
         Spacer(Modifier.width(14.dp))
         Column {
             Text(
@@ -432,8 +606,34 @@ private fun HomeScreen(
     onOpenRecords: () -> Unit,
     onOpenResolvers: () -> Unit,
     onToggleMode: () -> Unit,
+    availableUpdate: UpdateInfo? = null,
+    onOpenUpdate: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
+    val locked = profile.locked
+    // Tidy per-session rows parsed from the engine status string;
+    // the raw string itself now lives only in Logs.
+    val sessions = remember(message, locked) {
+        if (locked) emptyList() else SessionStatus.parse(message)
+    }
+    // Structured per-pipe diagnostics from the engine (preferred
+    // over parsing the status string). Polled while active; never
+    // fetched for a locked profile — it names resolvers/records.
+    var diagSessions by remember { mutableStateOf<List<SessionDiag>>(emptyList()) }
+    LaunchedEffect(state, locked) {
+        if (locked ||
+            (state != TunnelState.CONNECTED && state != TunnelState.CONNECTING)
+        ) {
+            diagSessions = emptyList()
+            return@LaunchedEffect
+        }
+        while (true) {
+            diagSessions = withContext(Dispatchers.IO) {
+                EngineDiagnostics.sessions()
+            }
+            delay(2_000)
+        }
+    }
     val headline = when (state) {
         TunnelState.CONNECTED -> "Connected"
         TunnelState.CONNECTING -> "Connecting…"
@@ -487,18 +687,7 @@ private fun HomeScreen(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Image(
-                            painter = painterResource(R.drawable.logo_mark),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(
-                                    1.dp,
-                                    Color.White.copy(alpha = 0.35f),
-                                    RoundedCornerShape(14.dp),
-                                ),
-                        )
+                        NitrogenLogo(46.dp)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -508,12 +697,46 @@ private fun HomeScreen(
                                 color = Color.White,
                             )
                             Text(
-                                "DNS tunnel · 36 record types",
+                                if (locked) {
+                                    "Locked profile · details hidden"
+                                } else {
+                                    "DNS tunnel · 36 record types"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.75f),
                             )
                         }
                         StatusPill(state)
+                    }
+
+                    if (availableUpdate != null) {
+                        Spacer(Modifier.height(16.dp))
+                        Surface(
+                            onClick = onOpenUpdate,
+                            shape = RoundedCornerShape(50),
+                            color = NitrogenBrand.Mint,
+                            contentColor = Color(0xFF00382E),
+                        ) {
+                            Row(
+                                Modifier.padding(
+                                    horizontal = 16.dp,
+                                    vertical = 9.dp,
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.SystemUpdate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Update v${availableUpdate.version} available · tap to install",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(30.dp))
@@ -528,7 +751,21 @@ private fun HomeScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         when {
-                            message.isNotEmpty() -> message
+                            locked && state == TunnelState.CONNECTED ->
+                                "Connected with locked profile"
+                            locked && state == TunnelState.CONNECTING ->
+                                "Connecting locked profile…"
+                            locked && state == TunnelState.ERROR ->
+                                "Connection failed. See Logs."
+                            diagSessions.isNotEmpty() ->
+                                "${diagSessions.size} session(s) · " +
+                                    "↓ ${EngineDiagnostics.formatRate(diagSessions.sumOf { it.throughputBps })}"
+                            sessions.isNotEmpty() ->
+                                "${sessions.size} session(s) active"
+                            state == TunnelState.ERROR && message.isNotEmpty() ->
+                                message
+                            state == TunnelState.CONNECTING &&
+                                message.isNotEmpty() -> message
                             state == TunnelState.DISCONNECTED ->
                                 "Tap connect to start the DNS tunnel"
                             else -> ""
@@ -545,18 +782,52 @@ private fun HomeScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp),
                     )
+                    if (diagSessions.isNotEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            diagSessions.forEach { session ->
+                                if (session.pipes.isEmpty()) {
+                                    DiagSessionRow(session, null)
+                                } else {
+                                    session.pipes.forEach { pipe ->
+                                        DiagSessionRow(session, pipe)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (sessions.isNotEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            sessions.forEach { session ->
+                                SessionRow(session)
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(22.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HeroStat("Mode", profile.mode.name, Modifier.weight(1f))
+                        HeroStat(
+                            "Mode",
+                            if (locked) "Hidden" else profile.mode.name,
+                            Modifier.weight(1f),
+                        )
                         HeroStat(
                             "Transport",
-                            profile.transport.name,
+                            if (locked) "Hidden" else profile.transport.name,
                             Modifier.weight(1f),
                         )
                         HeroStat(
                             "Record",
-                            activeType?.uppercase()
-                                ?: "${profile.recordTypes.size} selected",
+                            when {
+                                locked -> "Hidden"
+                                activeType != null -> activeType.uppercase()
+                                else -> "${profile.recordTypes.size} selected"
+                            },
                             Modifier.weight(1f),
                         )
                     }
@@ -570,32 +841,32 @@ private fun HomeScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
-                        icon = Icons.Filled.Language,
+                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.Language,
                         label = "Domain",
-                        value = profile.domain,
+                        value = if (locked) "Hidden" else profile.domain,
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
-                        icon = Icons.Filled.Dns,
+                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.Dns,
                         label = "Resolver(s)",
-                        value = resolverSummary,
+                        value = if (locked) "Hidden" else resolverSummary,
                         modifier = Modifier.weight(1f),
-                        onClick = onOpenResolvers,
+                        onClick = if (locked) null else onOpenResolvers,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
-                        icon = Icons.Filled.SwapHoriz,
+                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.SwapHoriz,
                         label = "Transport",
-                        value = profile.transport.name,
+                        value = if (locked) "Hidden" else profile.transport.name,
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
-                        icon = Icons.Filled.Shield,
-                        label = "Mode · tap to switch",
-                        value = profile.mode.name,
+                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.Shield,
+                        label = "Mode" + if (locked) "" else " · tap to switch",
+                        value = if (locked) "Hidden" else profile.mode.name,
                         modifier = Modifier.weight(1f),
-                        onClick = onToggleMode,
+                        onClick = if (locked) null else onToggleMode,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -606,17 +877,32 @@ private fun HomeScreen(
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
-                        icon = Icons.Filled.List,
+                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.List,
                         label = "Record types",
-                        value = "${profile.recordTypes.size} selected",
+                        value = if (locked) {
+                            "Hidden"
+                        } else {
+                            "${profile.recordTypes.size} selected"
+                        },
                         modifier = Modifier.weight(1f),
-                        onClick = onOpenRecords,
+                        onClick = if (locked) null else onOpenRecords,
                     )
                 }
             }
         }
 
         item {
+            if (locked) {
+                LockedNotice(
+                    "This is a locked profile. Domain, resolvers, record " +
+                        "types and every other setting are hidden and " +
+                        "cannot be changed. You can still connect. " +
+                        "Manage it in Settings.",
+                )
+            }
+        }
+
+        if (!locked) item {
             Column(Modifier.fillMaxWidth()) {
                 SectionTitle("Selected record types") {
                     TextButton(onClick = onOpenRecords) { Text("Edit") }
@@ -692,6 +978,130 @@ private fun HomeScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * One engine pipe as a tidy row from diagnostics JSON: health dot,
+ * record, resolver pipe, MTU, latency, download rate, and the
+ * unhealthy reason when the pipe is struggling.
+ */
+@Composable
+private fun DiagSessionRow(
+    session: SessionDiag,
+    pipe: com.trigco.nitrogen.core.PipeDiag?,
+) {
+    val healthy = pipe?.healthy ?: true
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .background(
+                    if (healthy) NitrogenBrand.Mint else Color(0xFFFFC24B),
+                    CircleShape,
+                ),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            session.record.ifEmpty { "DNS" },
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White,
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                pipe?.name ?: session.resolvers.joinToString(", "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.9f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val sub = buildString {
+                if (session.mtu > 0) append("MTU ${session.mtu}")
+                if (session.latencyMs > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("${session.latencyMs} ms")
+                }
+                if (!healthy && pipe != null && pipe.reason.isNotEmpty()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(pipe.reason)
+                }
+            }
+            if (sub.isNotEmpty()) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            "↓ " + EngineDiagnostics.formatRate(
+                pipe?.downBps ?: session.throughputBps,
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White.copy(alpha = 0.85f),
+        )
+    }
+}
+
+/**
+ * One live session as a tidy row (record · resolver · MTU) instead
+ * of the raw engine status string, which now lives only in Logs.
+ * Speed/latency are not shown: the engine exposes no such data yet.
+ */
+@Composable
+private fun SessionRow(session: SessionInfo) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .background(NitrogenBrand.Mint, CircleShape),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            session.recordType,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White,
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            session.resolver,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.9f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (session.mtu != null) {
+            Text(
+                "MTU ${session.mtu}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color.White.copy(alpha = 0.75f),
+            )
         }
     }
 }
@@ -913,6 +1323,7 @@ private fun carrierShortLabel(carrier: Carrier): String = when (carrier) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecordsScreen(
+    locked: Boolean = false,
     selected: Set<String>,
     favorites: Set<String>,
     onToggle: (String) -> Unit,
@@ -937,6 +1348,26 @@ private fun RecordsScreen(
     val colors = MaterialTheme.colorScheme
     // The chip selects favorites once the user has starred anything.
     val recommendedSet = favorites.ifEmpty { RecordTypes.recommended }
+
+    if (locked) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ScreenHeader(
+                title = "Record types",
+                subtitle = "Locked profile",
+            )
+            LockedNotice(
+                "Record types are hidden for this locked profile and " +
+                    "cannot be changed. Connecting still works with " +
+                    "the profile's own settings.",
+            )
+        }
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -1226,6 +1657,25 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
     var newName by remember { mutableStateOf("") }
     var newAddress by remember { mutableStateOf("") }
     var addError by remember { mutableStateOf<String?>(null) }
+    if (profile.locked) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ScreenHeader(
+                title = "Resolvers",
+                subtitle = "Locked profile",
+            )
+            LockedNotice(
+                "Resolvers are hidden for this locked profile and " +
+                    "cannot be changed. Connecting still works with " +
+                    "the profile's own settings.",
+            )
+        }
+        return
+    }
     val colors = MaterialTheme.colorScheme
     val primaryEntry = profile.resolvers.firstOrNull { it.address == profile.resolver }
 
@@ -1501,10 +1951,15 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
+private fun SettingsScreen(
+    profile: TunnelProfile,
+    viewModel: MainViewModel,
+    availableUpdate: UpdateInfo? = null,
+    onOpenUpdate: () -> Unit = {},
+    onDisconnect: () -> Unit = {},
+) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    var showUpdateSheet by remember { mutableStateOf(false) }
     // Local text for the primary-resolver field: committed on blur /
     // Done so half-typed addresses never become the primary.
     var resolverText by remember(profile.resolver) { mutableStateOf(profile.resolver) }
@@ -1522,6 +1977,24 @@ private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
             )
         }
 
+        if (profile.locked) {
+            item {
+                LockedNotice(
+                    "Locked profile: domain, key, resolvers, record " +
+                        "types, transport, mode and MTU are hidden and " +
+                        "cannot be edited. You can connect, export it " +
+                        "locked again, import another profile, or remove " +
+                        "it below.",
+                )
+            }
+            item {
+                ProfileFileCard(
+                    profile = profile,
+                    viewModel = viewModel,
+                    onDisconnect = onDisconnect,
+                )
+            }
+        } else {
         item { SectionHeader(Icons.Filled.Language, "Profile") }
         item {
             SettingsCard {
@@ -1698,17 +2171,20 @@ private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
             }
         }
 
+        item {
+            ProfileFileCard(
+                profile = profile,
+                viewModel = viewModel,
+                onDisconnect = onDisconnect,
+            )
+        }
+        }
+
         item { SectionHeader(Icons.Filled.Tune, "App") }
         item {
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(R.drawable.logo_mark),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(RoundedCornerShape(16.dp)),
-                    )
+                    NitrogenLogo(52.dp)
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -1725,7 +2201,7 @@ private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                     }
                 }
                 Button(
-                    onClick = { showUpdateSheet = true },
+                    onClick = onOpenUpdate,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1733,7 +2209,14 @@ private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                 ) {
                     Icon(Icons.Filled.SystemUpdate, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Check for updates", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (availableUpdate != null) {
+                            "Update v${availableUpdate.version} available"
+                        } else {
+                            "Check for updates"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 HorizontalDivider()
                 Text(
@@ -1750,8 +2233,550 @@ private fun SettingsScreen(profile: TunnelProfile, viewModel: MainViewModel) {
         }
     }
 
-    if (showUpdateSheet) {
-        UpdateSheet(onDismiss = { showUpdateSheet = false })
+}
+
+// ---------------------------------------------------------------------------
+// Profile file (.nit) export / import
+// ---------------------------------------------------------------------------
+
+/**
+ * Export / import the current profile as a `.nit` file.
+ * Plain = readable JSON. Locked = AES-GCM encrypted, all info
+ * hidden after import, not editable, never re-exportable unlocked
+ * (locked re-export is allowed, with or without a new password).
+ * Optional password (advanced) derives the key via PBKDF2; import
+ * then prompts for it and a wrong password is rejected.
+ */
+@Composable
+private fun ProfileFileCard(
+    profile: TunnelProfile,
+    viewModel: MainViewModel,
+    onDisconnect: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exportLocked by remember(profile.locked) { mutableStateOf(profile.locked) }
+    var exportPassword by remember { mutableStateOf("") }
+    var pendingSave by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
+
+    var pendingPasswordBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var importPassword by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+    var pendingImport by remember { mutableStateOf<TunnelProfile?>(null) }
+    var showRemoveConfirm by remember { mutableStateOf(false) }
+
+    fun exportFileName(locked: Boolean): String = if (locked) {
+        "nitrogen-locked-profile.nit"
+    } else {
+        val base = profile.name.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-").trim('-')
+            .ifEmpty { "nitrogen-profile" }
+        "$base.nit"
+    }
+
+    fun buildExport(): Pair<ByteArray, String>? = try {
+        val bytes = ProfileNit.encode(
+            profile = profile,
+            locked = exportLocked,
+            password = exportPassword.ifEmpty { null },
+        )
+        bytes to exportFileName(exportLocked)
+    } catch (e: Exception) {
+        statusMessage = e.message ?: "Export failed."
+        null
+    }
+
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val pending = pendingSave
+        pendingSave = null
+        if (uri != null && pending != null) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)
+                            ?.use { it.write(pending.first) }
+                            ?: throw IllegalStateException("Could not open file")
+                    }
+                    statusMessage = "Saved ${pending.second}"
+                    AppLog.add("profile", "Exported profile file (saved)")
+                } catch (e: Exception) {
+                    statusMessage = "Save failed: ${e.message}"
+                }
+            }
+        }
+    }
+
+    fun shareExport(bytes: ByteArray, fileName: String) {
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                    File(dir, fileName).apply { writeBytes(bytes) }
+                }
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file,
+                )
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, fileName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share profile"))
+                AppLog.add("profile", "Exported profile file (share sheet)")
+            } catch (e: Exception) {
+                statusMessage = "Share failed: ${e.message}"
+            }
+        }
+    }
+
+    fun applyImport(imported: TunnelProfile) {
+        onDisconnect()
+        viewModel.importProfile(imported)
+        statusMessage = if (imported.locked) {
+            "Locked profile imported. Details are hidden; tap Connect on Home."
+        } else {
+            "Profile imported: ${imported.name}"
+        }
+        AppLog.add(
+            "profile",
+            if (imported.locked) {
+                "Imported locked profile (details hidden)"
+            } else {
+                "Imported plain profile"
+            },
+        )
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val data = input.readBytes()
+                        if (data.size > ProfileNit.MAX_FILE_BYTES) {
+                            throw ProfileNit.NitException(
+                                "File is too large to be a .nit profile.",
+                            )
+                        }
+                        data
+                    } ?: throw IllegalStateException("Could not open file")
+                }
+                try {
+                    pendingImport = ProfileNit.decode(bytes)
+                } catch (_: ProfileNit.PasswordRequiredException) {
+                    pendingPasswordBytes = bytes
+                    importPassword = ""
+                    passwordError = null
+                }
+            } catch (e: Exception) {
+                statusMessage = e.message ?: "Import failed."
+                AppLog.add("profile", "Import failed: ${e.message}")
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionHeader(Icons.Filled.Share, "Profile file (.nit)")
+        SettingsCard {
+            Text(
+                if (profile.locked) {
+                    "This locked profile can be exported locked again " +
+                        "(never unlocked), or replaced by importing " +
+                        "another .nit file."
+                } else {
+                    "Export this profile to a .nit file, or import one. " +
+                        "Locked export hides every setting after import: " +
+                        "the receiver can connect but cannot see or edit " +
+                        "the domain, resolvers or record types."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        exportLocked = profile.locked
+                        exportPassword = ""
+                        showExportDialog = true
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Export", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("*/*")) },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import .nit", fontWeight = FontWeight.Bold)
+                }
+            }
+            if (profile.locked) {
+                OutlinedButton(
+                    onClick = { showRemoveConfirm = true },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Remove locked profile")
+                }
+            }
+            if (statusMessage != null) {
+                Text(
+                    statusMessage!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primary,
+                )
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Export profile (.nit)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!profile.locked) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = !exportLocked,
+                                onClick = { exportLocked = false },
+                            )
+                            Column {
+                                Text(
+                                    "Plain",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "Readable file. Anyone can see the " +
+                                        "domain, resolvers and settings.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = exportLocked,
+                            onClick = { exportLocked = true },
+                        )
+                        Column {
+                            Text(
+                                "Locked",
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "Encrypted. After import all info is " +
+                                    "hidden, nothing is editable, and it " +
+                                    "cannot be re-exported unlocked.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (exportLocked) {
+                        OutlinedTextField(
+                            value = exportPassword,
+                            onValueChange = { exportPassword = it },
+                            label = { Text("Password (optional, advanced)") },
+                            supportingText = {
+                                Text(
+                                    "Leave empty to import without a " +
+                                        "password. With a password, import " +
+                                        "asks for it and a wrong password " +
+                                        "is rejected.",
+                                )
+                            },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        val built = buildExport() ?: return@TextButton
+                        showExportDialog = false
+                        pendingSave = built
+                        saveLauncher.launch(built.second)
+                    }) { Text("Save file") }
+                    Button(onClick = {
+                        val built = buildExport() ?: return@Button
+                        showExportDialog = false
+                        shareExport(built.first, built.second)
+                    }) { Text("Share") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (pendingPasswordBytes != null) {
+        AlertDialog(
+            onDismissRequest = { pendingPasswordBytes = null },
+            title = { Text("Locked profile password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "This locked profile was exported with a password. " +
+                            "Enter it to import. The profile stays locked " +
+                            "and hidden after import.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    OutlinedTextField(
+                        value = importPassword,
+                        onValueChange = {
+                            importPassword = it
+                            passwordError = null
+                        },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        isError = passwordError != null,
+                        supportingText = passwordError?.let { { Text(it) } },
+                        visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val bytes = pendingPasswordBytes ?: return@Button
+                    try {
+                        val imported = ProfileNit.decode(bytes, importPassword)
+                        pendingPasswordBytes = null
+                        importPassword = ""
+                        pendingImport = imported
+                    } catch (_: ProfileNit.WrongPasswordException) {
+                        passwordError = "Wrong password. Try again."
+                        AppLog.add("profile", "Locked import: wrong password")
+                    } catch (e: Exception) {
+                        pendingPasswordBytes = null
+                        statusMessage = e.message ?: "Import failed."
+                    }
+                }) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPasswordBytes = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (pendingImport != null) {
+        val imported = pendingImport!!
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("Replace current profile?") },
+            text = {
+                Text(
+                    if (imported.locked) {
+                        "Import this locked profile? It replaces your " +
+                            "current profile, disconnects if connected, " +
+                            "and its settings stay hidden."
+                    } else {
+                        "Import \"${imported.name}\" (${imported.domain})? " +
+                            "It replaces your current profile and " +
+                            "disconnects if connected."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingImport = null
+                    applyImport(imported)
+                }) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showRemoveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRemoveConfirm = false },
+            title = { Text("Remove locked profile?") },
+            text = {
+                Text(
+                    "The locked profile is deleted and the default " +
+                        "unlocked profile is restored. This cannot be undone.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showRemoveConfirm = false
+                    onDisconnect()
+                    viewModel.resetToDefaultProfile()
+                    statusMessage = "Locked profile removed."
+                    AppLog.add("profile", "Locked profile removed")
+                }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Logs
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun LogsScreen(locked: Boolean = false) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val appLines by AppLog.lines.collectAsState()
+    // Engine log ring (Mobile.logs). Hidden for locked profiles:
+    // engine lines can name resolvers/records.
+    var engineLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(locked) {
+        if (locked) {
+            engineLines = emptyList()
+            return@LaunchedEffect
+        }
+        while (true) {
+            engineLines = withContext(Dispatchers.IO) {
+                EngineDiagnostics.engineLogs()
+            }
+            delay(3_000)
+        }
+    }
+    val lines = appLines + engineLines.map { "[engine] $it" }
+    fun dumpAll(): String = lines.joinToString("\n")
+    val colors = MaterialTheme.colorScheme
+    var copied by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ScreenHeader(
+                title = "Logs",
+                subtitle = "Last ${AppLog.MAX_LINES} events · no secrets logged",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(dumpAll()))
+                        copied = true
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (copied) "Copied" else "Copy logs", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Nitrogen Tunnel logs")
+                            putExtra(Intent.EXTRA_TEXT, dumpAll())
+                        }
+                        context.startActivity(
+                            Intent.createChooser(intent, "Share logs"),
+                        )
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Share", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        AppLog.clear()
+                        copied = false
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.height(52.dp),
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null)
+                }
+            }
+        }
+        if (lines.isEmpty()) {
+            Text(
+                "No log events yet. Connect, or check for updates, " +
+                    "and events will appear here.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+        } else {
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LaunchedEffect(lines.size) {
+                if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 20.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.surfaceContainerLow),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(lines) { line ->
+                    Text(
+                        line,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
     }
 }
 
@@ -1814,20 +2839,36 @@ private sealed interface UpdateUiState {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun UpdateSheet(onDismiss: () -> Unit) {
+private fun UpdateSheet(
+    initialInfo: UpdateInfo? = null,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Checking) }
+    // Opened from the update pill: show the already-fetched update
+    // immediately instead of fetching again.
+    var state by remember {
+        mutableStateOf<UpdateUiState>(
+            if (initialInfo != null) {
+                UpdateUiState.Available(initialInfo)
+            } else {
+                UpdateUiState.Checking
+            },
+        )
+    }
     var retryKey by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(retryKey) {
+        if (retryKey == 0 && initialInfo != null) return@LaunchedEffect
         state = UpdateUiState.Checking
         state = try {
             val info = Updater.checkLatest()
             when {
                 // Nothing published yet: not an error.
                 info == null -> UpdateUiState.UpToDate(null)
-                Updater.isNewer(info.version, BuildConfig.VERSION_NAME) ->
+                Updater.isNewer(
+                    info, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                ) ->
                     UpdateUiState.Available(info)
                 else -> UpdateUiState.UpToDate(info)
             }
@@ -1849,13 +2890,7 @@ private fun UpdateSheet(onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painter = painterResource(R.drawable.logo_mark),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(14.dp)),
-                )
+                NitrogenLogo(46.dp)
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(
@@ -1955,6 +2990,11 @@ private fun UpdateSheet(onDismiss: () -> Unit) {
                                             progress,
                                         )
                                     }
+                                    AppLog.add(
+                                        "update",
+                                        "Downloaded v${current.info.version}, " +
+                                            "opening installer",
+                                    )
                                     Updater.install(context, apk)
                                     onDismiss()
                                 } catch (e: Exception) {
