@@ -339,7 +339,13 @@ class NitrogenVpnService : VpnService() {
                 .setSession("Nitrogen Tunnel")
                 .addAddress("10.10.10.2", 32)
                 .addRoute("0.0.0.0", 0)
+                // IPv6: without an address+route, AAAA answers make apps
+                // stall on IPv6 timeouts before falling back to IPv4,
+                // which is why webpages felt slow.
+                .addAddress("fd00:10:10:10::2", 128)
+                .addRoute("::", 0)
                 .addDnsServer("8.8.8.8")
+                .addDnsServer("2001:4860:4860::8888")
                 .setMtu(cfg.effectiveTunMtu())
                 .setBlocking(false)
             try {
