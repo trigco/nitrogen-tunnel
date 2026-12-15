@@ -1,7 +1,8 @@
 package com.trigco.nitrogen.ui
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -60,7 +61,13 @@ import kotlin.math.min
  */
 @Composable
 fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(size * 0.30f)
+    // Expressive arch-squircle tile (matches IconBadge arch shape).
+    val shape = RoundedCornerShape(
+        topStart = size * 0.42f,
+        topEnd = size * 0.42f,
+        bottomEnd = size * 0.28f,
+        bottomStart = size * 0.28f,
+    )
     Box(
         modifier
             .size(size)
@@ -119,23 +126,42 @@ fun NitrogenLaunchScreen(
     var started by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         started = true
-        delay(1_500)
+        // Brief brand beat only: the system splash already showed the
+        // mark, so a long in-app splash felt like a hard, jarring
+        // second splash. Exit is a soft fade/scale (AnimatedVisibility
+        // in NitrogenApp), never a cut.
+        delay(950)
         onAnimationFinished?.invoke()
     }
-    val easeOut = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+    // M3 expressive springs, not tweens: logo settles with a gentle
+    // overshoot, alpha is critically damped.
     val logoScale by animateFloatAsState(
-        targetValue = if (started) 1f else 0.82f,
-        animationSpec = tween(durationMillis = 700, easing = easeOut),
+        targetValue = if (started) 1f else 0.86f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
         label = "launchLogoScale",
     )
     val logoAlpha by animateFloatAsState(
         targetValue = if (started) 1f else 0f,
-        animationSpec = tween(durationMillis = 500, easing = easeOut),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
         label = "launchLogoAlpha",
     )
+    var textStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(180)
+        textStarted = true
+    }
     val textAlpha by animateFloatAsState(
-        targetValue = if (started) 1f else 0f,
-        animationSpec = tween(durationMillis = 600, delayMillis = 250, easing = easeOut),
+        targetValue = if (textStarted) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
         label = "launchTextAlpha",
     )
 
@@ -289,7 +315,7 @@ private fun DrawScope.drawShieldN(markScale: Float) {
     drawPath(
         path = shard(left),
         brush = Brush.linearGradient(
-            colors = listOf(Color(0xFF00C46A), Color(0xFF00A86B), Color(0xFF00916E)),
+            colors = listOf(NitrogenBrand.MarkEmerald, Color(0xFF00C46A), Color(0xFF00A86B)),
             start = point(28f, 24f),
             end = point(58f, 80f),
         ),
@@ -298,10 +324,10 @@ private fun DrawScope.drawShieldN(markScale: Float) {
     drawPath(
         path = shard(right),
         brush = Brush.linearGradient(
-            colors = listOf(Color(0xFF00C2C8), Color(0xFF00AFA8), Color(0xFF009E8C)),
+            colors = listOf(NitrogenBrand.MarkCyan, Color(0xFF00C2C8), Color(0xFF00B39A)),
             start = point(52f, 22f),
             end = point(80f, 74f),
         ),
     )
-    drawPath(path = shard(rightFacet), color = Color(0x26FFFFFF))
+    drawPath(path = shard(rightFacet), color = Color(0x40FFFFFF))
 }

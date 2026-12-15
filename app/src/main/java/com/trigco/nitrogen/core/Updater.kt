@@ -28,6 +28,19 @@ data class UpdateAsset(
     val abi: String = "",
 )
 
+/**
+ * One structured "What's new" entry from an update manifest:
+ * {"icon":"sparkles","title":"...","body":"..."}.
+ * [icon] is one of [Updater.WHATS_NEW_ICONS] (unknown values from a
+ * manifest are normalized to "sparkles" at parse time), so the UI can
+ * map it to a glyph without a fallback branch of its own.
+ */
+data class WhatsNewItem(
+    val icon: String,
+    val title: String,
+    val body: String,
+)
+
 /** Latest release info for the in-app updater (either channel). */
 data class UpdateInfo(
     val tagName: String,
@@ -40,6 +53,12 @@ data class UpdateInfo(
     val asset: UpdateAsset?,
     /** [Updater.CHANNEL_PRODUCTION] or [Updater.CHANNEL_CI]. */
     val channel: String = Updater.CHANNEL_PRODUCTION,
+    /**
+     * Structured What's New entries, when the manifest publishes a
+     * "whatsNew" array. Empty for older manifests — the UI then falls
+     * back to the plain [notes] string.
+     */
+    val whatsNew: List<WhatsNewItem> = emptyList(),
 )
 
 /**
@@ -66,6 +85,12 @@ data class UpdateInfo(
 object Updater {
     const val CHANNEL_PRODUCTION = "production"
     const val CHANNEL_CI = "ci"
+
+    /** Icon names a manifest may use in "whatsNew" entries. */
+    val WHATS_NEW_ICONS = setOf(
+        "sparkles", "speed", "shield", "palette", "bug",
+        "update", "split", "lock", "logs",
+    )
 
     private const val CDN_LATEST_URL = "https://apk.nitrogen.bond/latest.json"
     private const val CI_UPDATE_URL =
@@ -103,15 +128,26 @@ object Updater {
     }
 
     /**
-     * The newer of two channel results: versionCode decides when both
-     * manifests provide one, otherwise the version name decides. A tie
-     * prefers the production channel (owner-signed, CDN-served).
+     * The newer of two channel results. The version NAME decides
+     * first; versionCode is only a tiebreak within the same version
+     * name, and a full tie prefers production (owner-signed,
+     * CDN-served).
+     *
+     * Raw versionCodes must never be compared across channels: the
+     * CI channel uses per-ABI codes (base*10+digit, e.g. 191/192 for
+     * v0.8.8) while production historically used small sequential
+     * codes and its manifest may omit the code entirely. Comparing
+     * codes first let an older CI build (0.8.8/192) beat a newer
+     * production release (e.g. 0.8.9 with a small or absent code),
+     * and let the arm64 code (192) look "newer" than the arm32 code
+     * (191) of the very same release.
      */
     internal fun newerOf(a: UpdateInfo, b: UpdateInfo): UpdateInfo {
-        val cmp = if (a.versionCode > 0 && b.versionCode > 0) {
-            a.versionCode.compareTo(b.versionCode)
+        val byName = compareVersions(a.version, b.version)
+        val cmp = if (byName != 0) {
+            byName
         } else {
-            compareVersions(a.version, b.version)
+            a.versionCode.compareTo(b.versionCode)
         }
         return when {
             cmp > 0 -> a
@@ -158,8 +194,10 @@ object Updater {
     /**
      * Production CDN manifest:
      * {"version":"0.8.3","url":"https://apk.nitrogen.bond/.../file.apk",
-     *  "notes":"...","size":123,"versionCode":12,"sha256":"..."}
-     * (sha256/versionCode optional.) Null when version or url is missing.
+     *  "notes":"...","size":123,"versionCode":12,"sha256":"...",
+     *  "whatsNew":[{"icon":"sparkles","title":"...","body":"..."}]}
+     * (sha256/versionCode/whatsNew optional.) Null when version or
+     * url is missing.
      */
     fun parseCdnJson(json: String): UpdateInfo? {
         val root = MiniJson.parseObject(json) ?: return null
@@ -191,12 +229,41 @@ object Updater {
                 abi = root.str("abi").trim(),
             ),
             channel = CHANNEL_PRODUCTION,
+            whatsNew = parseWhatsNew(root),
         )
     }
 
     /**
+     * Structured What's New from a manifest root:
+     * "whatsNew":[{"icon":"sparkles","title":"...","body":"..."}, ...]
+     * ("whats_new" accepted too). Malformed entries are skipped,
+     * unknown icons normalize to "sparkles", and a missing/invalid
+     * array yields an empty list — callers then fall back to the
+     * plain "notes" string, which is always kept as-is.
+     */
+    private fun parseWhatsNew(root: JsonObject): List<WhatsNewItem> {
+        val entries = root.arr("whatsNew") ?: root.arr("whats_new")
+            ?: return emptyList()
+        return entries.mapNotNull { entry ->
+            @Suppress("UNCHECKED_CAST")
+            val obj = entry as? Map<String, Any?> ?: return@mapNotNull null
+            val title = obj.str("title").trim()
+            val body = obj.str("body").trim()
+            if (title.isBlank() && body.isBlank()) return@mapNotNull null
+            val icon = obj.str("icon").trim().lowercase()
+            WhatsNewItem(
+                icon = if (icon in WHATS_NEW_ICONS) icon else "sparkles",
+                title = title,
+                body = body,
+            )
+        }
+    }
+
+    /**
      * CI channel manifest (GitHub Release `ci-latest`):
-     * {"version":"0.8.8","notes":"...","assets":{
+     * {"version":"0.8.9","notes":"...",
+     *  "whatsNew":[{"icon":"sparkles","title":"...","body":"..."}],
+     *  "assets":{
      *   "arm64-v8a":{"name":"...-arm64-debug-signed.apk","url":"https://...",
      *     "size":123,"sha256":"...","versionCode":192},
      *   "armeabi-v7a":{...,"versionCode":191}}}
@@ -253,6 +320,7 @@ object Updater {
             htmlUrl = CI_RELEASE_URL,
             asset = asset,
             channel = CHANNEL_CI,
+            whatsNew = parseWhatsNew(root),
         )
     }
 
@@ -269,16 +337,51 @@ object Updater {
         }
 
     /**
-     * True when [info] is newer than the installed build. A manifest
-     * versionCode, when present, wins over the version name so a
-     * same-name rebuild (or a per-ABI code bump) can still be offered.
+     * True only when [info] is a genuinely newer, installable build
+     * than the installed one. The rules, in order:
+     *
+     *  - A CI result with no downloadable asset for this device (no
+     *    build for its ABI) is never offered as an update.
+     *  - Same or lower versionCode is never offered, whatever the
+     *    version name says: Android would reject it as a downgrade,
+     *    and re-offering the installed build is the "update to the
+     *    version you already have" bug.
+     *  - An older version name is never offered, even with a higher
+     *    versionCode (cross-channel code schemes are not comparable:
+     *    CI per-ABI codes dwarf production's).
+     *  - A newer version name is offered (subject to the code rule
+     *    above when both codes are known).
+     *  - The same version name is offered only for a same-ABI
+     *    rebuild with a higher code. In particular the arm64 code
+     *    (…2) of a release is NOT an update over its arm32 code (…1):
+     *    same base, different ABI digit, same version — that pair
+     *    used to surface as "Update v0.8.8 available" on a phone
+     *    already running v0.8.8.
      */
     fun isNewer(info: UpdateInfo, currentVersion: String, currentCode: Int): Boolean {
-        if (info.versionCode > 0 && currentCode > 0) {
-            return info.versionCode > currentCode
+        if (info.channel == CHANNEL_CI && info.asset == null) return false
+        val bothCodesKnown = info.versionCode > 0 && currentCode > 0
+        if (bothCodesKnown && info.versionCode <= currentCode) return false
+        val byName = compareVersions(info.version, currentVersion)
+        return when {
+            byName > 0 -> true
+            byName < 0 -> false
+            // Same version name: only a higher-code rebuild of the
+            // same ABI counts; with no code to prove it, not newer.
+            !bothCodesKnown -> false
+            else -> !isSameReleaseOtherAbi(info.versionCode, currentCode)
         }
-        return isNewer(info.version, currentVersion)
     }
+
+    /**
+     * True when two per-ABI versionCodes (base*10+digit, digit 1 =
+     * armeabi-v7a, 2 = arm64-v8a) name the same release base with
+     * different ABI digits, e.g. 192 vs 191. Codes outside that
+     * scheme (small sequential production codes) never match.
+     */
+    private fun isSameReleaseOtherAbi(a: Int, b: Int): Boolean =
+        a / 10 == b / 10 && a % 10 != b % 10 &&
+            a % 10 in 1..2 && b % 10 in 1..2
 
     /** True when [remoteVersion] is a newer semver than [currentVersion]. */
     fun isNewer(remoteVersion: String, currentVersion: String): Boolean =
@@ -481,6 +584,10 @@ private fun JsonObject.int(key: String): Int =
 @Suppress("UNCHECKED_CAST")
 private fun JsonObject.obj(key: String): JsonObject? =
     this[key] as? Map<String, Any?>
+
+@Suppress("UNCHECKED_CAST")
+private fun JsonObject.arr(key: String): List<Any?>? =
+    this[key] as? List<Any?>
 
 private object MiniJson {
     /** Parses [text] as a JSON object; null on any malformed input. */

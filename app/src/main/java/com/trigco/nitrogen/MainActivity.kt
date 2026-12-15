@@ -5,31 +5,40 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.os.Bundle
-import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.PathInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.theme.NitrogenTheme
+import com.trigco.nitrogen.ui.theme.ThemeMode
+import com.trigco.nitrogen.ui.theme.ThemePrefs
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
-        // Premium splash exit: the mark gently scales up and fades while
-        // the deep-teal background dissolves into the first frame, instead
-        // of the splash vanishing in one hard cut. Safe on every API level:
-        // iconView is null pre-Android-12, where only the fade runs.
+        // Soft M3 splash exit (owner: previous exit felt hard/jarring):
+        // mark barely scales (1.04, not a zoom), background fades late
+        // and long on the M3 emphasized-decelerate curve, so splash ->
+        // in-app launch -> Home reads as one continuous motion with no
+        // hard cut. iconView is null pre-Android-12; fade still runs.
         splashScreen.setOnExitAnimationListener { provider ->
             val icon = provider.iconView
             val animators = mutableListOf<Animator>(
-                ObjectAnimator.ofFloat(provider.view, "alpha", 1f, 0f),
+                ObjectAnimator.ofFloat(provider.view, "alpha", 1f, 0f)
+                    .apply { startDelay = 90 },
             )
             if (icon != null) {
-                animators += ObjectAnimator.ofFloat(icon, "scaleX", 1f, 1.12f)
-                animators += ObjectAnimator.ofFloat(icon, "scaleY", 1f, 1.12f)
+                animators += ObjectAnimator.ofFloat(icon, "scaleX", 1f, 1.04f)
+                animators += ObjectAnimator.ofFloat(icon, "scaleY", 1f, 1.04f)
                 animators += ObjectAnimator.ofFloat(icon, "alpha", 1f, 0f)
+                    .apply { startDelay = 60 }
             }
             var removed = false
             fun removeOnce() {
@@ -40,8 +49,9 @@ class MainActivity : ComponentActivity() {
             }
             AnimatorSet().apply {
                 playTogether(animators)
-                duration = 350
-                interpolator = AccelerateDecelerateInterpolator()
+                duration = 520
+                // M3 emphasized decelerate: fast start, long soft land.
+                interpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) = removeOnce()
                     override fun onAnimationCancel(animation: Animator) = removeOnce()
@@ -50,9 +60,26 @@ class MainActivity : ComponentActivity() {
             }
         }
         enableEdgeToEdge()
+        // Saved appearance (Brand/Dynamic + Light/Dark/System) read
+        // synchronously so the first frame already uses it.
+        val initialMode = ThemePrefs.loadMode(this)
+        val initialDynamic = ThemePrefs.loadDynamic(this)
         setContent {
-            NitrogenTheme {
-                NitrogenApp()
+            var themeMode by remember { mutableStateOf(initialMode) }
+            var dynamicColor by remember { mutableStateOf(initialDynamic) }
+            NitrogenTheme(mode = themeMode, dynamicColor = dynamicColor) {
+                NitrogenApp(
+                    themeMode = themeMode,
+                    dynamicColor = dynamicColor,
+                    onThemeModeChange = { mode: ThemeMode ->
+                        themeMode = mode
+                        ThemePrefs.save(this, mode, dynamicColor)
+                    },
+                    onDynamicColorChange = { dynamic: Boolean ->
+                        dynamicColor = dynamic
+                        ThemePrefs.save(this, themeMode, dynamic)
+                    },
+                )
             }
         }
     }

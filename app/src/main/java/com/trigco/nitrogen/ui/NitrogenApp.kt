@@ -8,8 +8,20 @@ import android.net.VpnService
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,9 +29,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,66 +55,61 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Article
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.BatterySaver
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Router
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material3.DockedSearchBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -113,8 +124,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -130,6 +146,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.trigco.nitrogen.BuildConfig
 import com.trigco.nitrogen.R
@@ -140,6 +158,7 @@ import com.trigco.nitrogen.core.SessionInfo
 import com.trigco.nitrogen.core.SessionStatus
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.UpdateInfo
+import com.trigco.nitrogen.core.WhatsNewItem
 import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.model.Carrier
 import com.trigco.nitrogen.model.MTU_AUTO
@@ -153,23 +172,420 @@ import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.service.NitrogenVpnService
 import com.trigco.nitrogen.ui.theme.NitrogenBrand
 import com.trigco.nitrogen.ui.theme.NitrogenPillShape
+import com.trigco.nitrogen.ui.theme.ThemeMode
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// Darkened end stop: white hero text on raw Emerald (#00A86B) was
+// 3.08:1 (fails AA); on P30 #005232 it is ~9.4:1, on Teal 6.43:1.
 private val HeroGradient = Brush.linearGradient(
     colors = listOf(
         NitrogenBrand.DeepTeal,
         NitrogenBrand.Teal,
-        NitrogenBrand.Emerald,
+        Color(0xFF005232),
     ),
 )
 
+
+// ---------------------------------------------------------------------------
+// M3 Expressive motion + pill system (v0.8.9)
+//
+// Google M3 motion is spring-based, not linear tweens: spatial moves use a
+// slightly under-damped spring (gentle overshoot, settles fast), effects
+// (alpha/color) use a critically-damped spring. Every interactive pill
+// scales on press through its interactionSource, labels never wrap, and
+// list content rises in with a short stagger. Infinite animation runs
+// ONLY while connecting — disconnected/connected states are static so
+// the connect screen costs no battery at idle.
+// ---------------------------------------------------------------------------
+
+/** Spatial spring: position/scale, soft overshoot (M3 expressive). */
+private fun <T> expressiveSpring() = spring<T>(
+    dampingRatio = 0.82f,
+    stiffness = Spring.StiffnessMediumLow,
+)
+
+/** Effects spring: alpha/color, no overshoot. */
+private fun <T> effectsSpring() = spring<T>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMedium,
+)
+
+/** Press scale for pills/buttons: 0.96 while held, spring back on release. */
+@Composable
+private fun Modifier.pressScale(
+    interactionSource: MutableInteractionSource,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = expressiveSpring(),
+        label = "pressScale",
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * Staggered entrance: fade + 18dp rise on a spring, delayed by [index]
+ * (capped, so long lists never crawl). Used for tiles/cards/rows.
+ */
+@Composable
+private fun Modifier.appear(index: Int = 0): Modifier {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay((index.coerceIn(0, 8) * 45).toLong())
+        shown = true
+    }
+    val progress by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = expressiveSpring(),
+        label = "appear",
+    )
+    return this.graphicsLayer {
+        alpha = progress.coerceIn(0f, 1f)
+        translationY = (1f - progress) * 18f * density
+        val s = 0.97f + 0.03f * progress
+        scaleX = s
+        scaleY = s
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// M3 Expressive shapes (emulated on material3 1.3.1 — the expressive
+// shape/morph APIs land in 1.4; upgrading the BOM would force a
+// Kotlin/AGP jump, so the shapes are built in Compose instead).
+// Icon containers cycle squircle / arch / cookie / leaf with
+// primary/secondary/tertiary tonal variety per section, instead of
+// every badge being the same mint rounded square.
+// ---------------------------------------------------------------------------
+
+/** Scalloped "cookie" shape: 8 soft lobes around a circle. */
+private val CookieShape = GenericShape { size, _ ->
+    val cx = size.width / 2f
+    val cy = size.height / 2f
+    val base = size.minDimension / 2f
+    val lobes = 8
+    for (i in 0 until lobes) {
+        val a0 = (i * 2.0 * Math.PI / lobes)
+        val a1 = ((i + 0.5) * 2.0 * Math.PI / lobes)
+        val a2 = ((i + 1) * 2.0 * Math.PI / lobes)
+        val r0 = base * 0.92f
+        val r1 = base * 1.0f
+        val x0 = cx + (r0 * kotlin.math.cos(a0)).toFloat()
+        val y0 = cy + (r0 * kotlin.math.sin(a0)).toFloat()
+        val x1 = cx + (r1 * kotlin.math.cos(a1)).toFloat()
+        val y1 = cy + (r1 * kotlin.math.sin(a1)).toFloat()
+        val x2 = cx + (r0 * kotlin.math.cos(a2)).toFloat()
+        val y2 = cy + (r0 * kotlin.math.sin(a2)).toFloat()
+        if (i == 0) moveTo(x0, y0)
+        quadraticBezierTo(x1, y1, x2, y2)
+    }
+    close()
+}
+
+private enum class BadgeShape { Squircle, Arch, Cookie, Leaf }
+
+private fun BadgeShape.shape(size: androidx.compose.ui.unit.Dp): Shape =
+    when (this) {
+        BadgeShape.Squircle -> RoundedCornerShape(size * 0.36f)
+        BadgeShape.Arch -> RoundedCornerShape(
+            topStartPercent = 50,
+            topEndPercent = 50,
+            bottomEndPercent = 28,
+            bottomStartPercent = 28,
+        )
+        BadgeShape.Cookie -> CookieShape
+        BadgeShape.Leaf -> RoundedCornerShape(
+            topStartPercent = 52,
+            topEndPercent = 14,
+            bottomEndPercent = 52,
+            bottomStartPercent = 14,
+        )
+    }
+
+/** Deterministic per-section variety: same title, same shape/tone. */
+private fun badgeShapeFor(key: String): BadgeShape =
+    BadgeShape.entries[(key.hashCode() and Int.MAX_VALUE) % BadgeShape.entries.size]
+
+@Composable
+private fun badgeColorsFor(key: String): Pair<Color, Color> {
+    val colors = MaterialTheme.colorScheme
+    return when ((key.hashCode() and Int.MAX_VALUE) % 3) {
+        0 -> colors.primaryContainer to colors.onPrimaryContainer
+        1 -> colors.secondaryContainer to colors.onSecondaryContainer
+        else -> colors.tertiaryContainer to colors.onTertiaryContainer
+    }
+}
+
+/**
+ * M3 Expressive morphing loading indicator (emulated): a cookie
+ * blob that rotates and pulses its scallops on springs. Runs ONLY
+ * while a check/download is in flight — never at idle (battery).
+ */
+@Composable
+private fun MorphingLoadingIndicator(
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 44.dp,
+) {
+    val colors = MaterialTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "morphLoader")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "morphRotation",
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0.86f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "morphPulse",
+    )
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(size)
+                .graphicsLayer {
+                    rotationZ = rotation
+                    scaleX = pulse
+                    scaleY = pulse
+                }
+                .background(colors.primaryContainer, CookieShape),
+        )
+        Icon(
+            NitrogenIcons.Update,
+            contentDescription = "Loading",
+            tint = colors.onPrimaryContainer,
+            modifier = Modifier.size(size * 0.52f),
+        )
+    }
+}
+
+/** Real M3 docked search bar (material3 1.3 inputField API). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
+private fun NitrogenSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    DockedSearchBar(
+        inputField = {
+            SearchBarDefaults.InputField(
+                query = query,
+                onQueryChange = onQueryChange,
+                onSearch = { },
+                expanded = false,
+                onExpandedChange = { },
+                placeholder = { Text(placeholder) },
+                leadingIcon = {
+                    Icon(NitrogenIcons.Search, contentDescription = null)
+                },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(
+                                NitrogenIcons.Close,
+                                contentDescription = "Clear search",
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
+        },
+        expanded = false,
+        onExpandedChange = { },
+        modifier = modifier.fillMaxWidth(),
+        shape = NitrogenPillShape,
+        colors = SearchBarDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) { }
+}
+
+/** Single-line pill label: never wraps, ellipsizes instead. */
+@Composable
+private fun PillLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+private enum class PillKind { Filled, Tonal, Outlined }
+
+/**
+ * The one pill button used across the app: 52dp (56 for primary CTAs),
+ * full-radius, 20dp icon + 8dp gap, single-line label, press scale,
+ * filled/tonal/outlined hierarchy.
+ */
+@Composable
+private fun PillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    kind: PillKind = PillKind.Filled,
+    enabled: Boolean = true,
+    height: androidx.compose.ui.unit.Dp = 52.dp,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    // Expressive press morph: pill corners tighten while held.
+    val pressed by interaction.collectIsPressedAsState()
+    val cornerPercent by animateFloatAsState(
+        targetValue = if (pressed) 30f else 50f,
+        animationSpec = expressiveSpring(),
+        label = "pillMorph",
+    )
+    val morphShape = RoundedCornerShape(percent = cornerPercent.toInt())
+    val content: @Composable () -> Unit = {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        PillLabel(text)
+    }
+    val mod = modifier
+        .height(height)
+        .pressScale(interaction)
+    when (kind) {
+        PillKind.Filled -> Button(
+            onClick = onClick,
+            enabled = enabled,
+            shape = morphShape,
+            interactionSource = interaction,
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            modifier = mod,
+        ) { content() }
+        PillKind.Tonal -> FilledTonalButton(
+            onClick = onClick,
+            enabled = enabled,
+            shape = morphShape,
+            interactionSource = interaction,
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            modifier = mod,
+        ) { content() }
+        PillKind.Outlined -> OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            shape = morphShape,
+            interactionSource = interaction,
+            border = BorderStroke(
+                1.5.dp,
+                MaterialTheme.colorScheme.outlineVariant,
+            ),
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            modifier = mod,
+        ) { content() }
+    }
+}
+
+/**
+ * Duotone icon badge in an expressive container shape (squircle /
+ * arch / cookie / leaf) with primary/secondary/tertiary tonal
+ * variety keyed by the icon, so sections don't all read as the
+ * same mint square. A small offset accent disc sits behind the
+ * glyph — consistent everywhere (section headers, info cards,
+ * What's New rows, About rows).
+ */
+@Composable
+private fun IconBadge(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 40.dp,
+    shapeKey: String = icon.name,
+    container: Color? = null,
+    content: Color? = null,
+    accent: Color? = null,
+) {
+    val (defaultContainer, defaultContent) = badgeColorsFor(shapeKey)
+    val container = container ?: defaultContainer
+    val content = content ?: defaultContent
+    val accent = accent ?: MaterialTheme.colorScheme.tertiaryContainer
+    val shape = badgeShapeFor(shapeKey).shape(size)
+    Box(
+        modifier
+            .size(size)
+            .clip(shape)
+            .background(container),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = size * 0.18f, y = size * 0.18f)
+                .size(size * 0.55f)
+                .background(accent.copy(alpha = 0.55f), CircleShape),
+        )
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(size * 0.54f),
+        )
+    }
+}
+
+/** Small tonal chip (size/channel/ABI/preset facts). Single line. */
+@Composable
+private fun MetaChip(icon: ImageVector?, text: String) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = NitrogenPillShape,
+        color = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NitrogenApp(
+    viewModel: MainViewModel = viewModel(),
+    themeMode: ThemeMode = ThemeMode.System,
+    dynamicColor: Boolean = false,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    onDynamicColorChange: (Boolean) -> Unit = {},
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
     var tab by remember { mutableIntStateOf(0) }
     val profile by viewModel.profile.collectAsState()
     val socksStatus by viewModel.status.collectAsState()
@@ -184,6 +600,40 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
     // a Settings button, so owners never saw that an update existed.
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var showUpdateSheet by remember { mutableStateOf(false) }
+    var installLaunched by remember { mutableStateOf(false) }
+    val appScope = rememberCoroutineScope()
+    // Stale-offer guard: an offer fetched before an install must never
+    // survive it. On every resume (returning from the installer, or
+    // just foregrounding) re-validate against the installed version;
+    // after an install launch, re-check the channels so a cancelled
+    // installer restores a still-valid offer and a completed one
+    // clears it for good.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val offer = availableUpdate
+        if (offer != null &&
+            !Updater.isNewer(offer, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        ) {
+            availableUpdate = null
+            AppLog.add("update", "Cleared stale update offer v${offer.version}")
+        }
+        if (installLaunched) {
+            installLaunched = false
+            appScope.launch {
+                try {
+                    val info = Updater.checkLatest()
+                    availableUpdate = info?.takeIf {
+                        Updater.isNewer(
+                            it,
+                            BuildConfig.VERSION_NAME,
+                            BuildConfig.VERSION_CODE,
+                        )
+                    }
+                } catch (_: Exception) {
+                    // Keep cleared; next launch re-checks silently.
+                }
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         try {
             val info = Updater.checkLatest()
@@ -329,6 +779,7 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = colors.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             SheetNavBar(
                 tab = tab,
@@ -351,7 +802,30 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                 )
                 .padding(padding),
         ) {
-            when (tab) {
+            // M3 screen transition: incoming tab fades/slides/scales in
+            // on springs, direction follows nav order. Each screen keeps
+            // its own scroll state via the AnimatedContent slot.
+            var previousTab by remember { mutableIntStateOf(tab) }
+            val direction = if (tab >= previousTab) 1 else -1
+            LaunchedEffect(tab) { previousTab = tab }
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    (fadeIn(effectsSpring()) +
+                        slideInHorizontally(expressiveSpring()) {
+                            direction * it / 6
+                        } +
+                        scaleIn(expressiveSpring(), initialScale = 0.985f))
+                        .togetherWith(
+                            fadeOut(effectsSpring()) +
+                                slideOutHorizontally(expressiveSpring()) {
+                                    -direction * it / 8
+                                },
+                        )
+                },
+                label = "tabTransition",
+            ) { currentTab ->
+            when (currentTab) {
                 0 -> HomeScreen(
                     profile = profile,
                     state = status.state,
@@ -385,8 +859,17 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
                     availableUpdate = availableUpdate,
                     onOpenUpdate = { showUpdateSheet = true },
                     onDisconnect = ::disconnectIfConnected,
+                    themeMode = themeMode,
+                    dynamicColor = dynamicColor,
+                    onThemeModeChange = onThemeModeChange,
+                    onDynamicColorChange = onDynamicColorChange,
+                    snackbarHostState = snackbarHostState,
                 )
-                else -> LogsScreen(locked = profile.locked)
+                else -> LogsScreen(
+                    locked = profile.locked,
+                    snackbarHostState = snackbarHostState,
+                )
+            }
             }
         }
     }
@@ -395,9 +878,18 @@ fun NitrogenApp(viewModel: MainViewModel = viewModel()) {
         UpdateSheet(
             initialInfo = availableUpdate,
             onDismiss = { showUpdateSheet = false },
+            onStaleOffer = { availableUpdate = null },
+            onInstallLaunched = {
+                installLaunched = true
+                availableUpdate = null
+            },
         )
     }
-    if (showLaunch) {
+    AnimatedVisibility(
+        visible = showLaunch,
+        exit = fadeOut(effectsSpring()) +
+            scaleOut(expressiveSpring(), targetScale = 1.04f),
+    ) {
         NitrogenLaunchScreen(
             modifier = Modifier.fillMaxSize(),
             onAnimationFinished = { showLaunch = false },
@@ -418,14 +910,14 @@ private fun SheetNavBar(
     updateAvailable: Boolean = false,
 ) {
     val items = listOf(
-        Icons.Filled.Home to "Home",
-        Icons.Filled.List to "Records",
-        Icons.Filled.Dns to "Resolvers",
-        Icons.Filled.Settings to "Settings",
-        Icons.Filled.Article to "Logs",
+        NitrogenIcons.Home to "Home",
+        NitrogenIcons.Records to "Records",
+        NitrogenIcons.Resolvers to "Resolvers",
+        NitrogenIcons.Settings to "Settings",
+        NitrogenIcons.Logs to "Logs",
     )
     Surface(
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth(),
@@ -439,23 +931,44 @@ private fun SheetNavBar(
                     selected = tab == index,
                     onClick = { onSelect(index) },
                     icon = {
-                        Box {
-                            Icon(icon, contentDescription = label)
-                            if (label == "Settings" && updateAvailable) {
-                                Box(
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 4.dp, y = (-2).dp)
-                                        .size(9.dp)
-                                        .background(
+                        val selected = tab == index
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.12f else 1f,
+                            animationSpec = expressiveSpring(),
+                            label = "navIconScale",
+                        )
+                        BadgedBox(
+                            badge = {
+                                if (label == "Settings" && updateAvailable) {
+                                    Badge(
+                                        containerColor =
                                             MaterialTheme.colorScheme.error,
-                                            CircleShape,
-                                        ),
-                                )
-                            }
+                                    )
+                                }
+                            },
+                        ) {
+                            Icon(
+                                icon,
+                                contentDescription = label,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
+                            )
                         }
                     },
-                    label = { Text(label, maxLines = 1) },
+                    label = {
+                        Text(
+                            label,
+                            maxLines = 1,
+                            softWrap = false,
+                            fontWeight = if (tab == index) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Medium
+                            },
+                        )
+                    },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor =
                             MaterialTheme.colorScheme.onSecondaryContainer,
@@ -481,30 +994,21 @@ private fun SheetNavBar(
 @Composable
 private fun LockedNotice(text: String) {
     val colors = MaterialTheme.colorScheme
-    Card(
+    ElevatedCard(
         Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.elevatedCardColors(
             containerColor = colors.surfaceContainerLow,
+        ),
+        elevation = CardDefaults.elevatedCardElevation(
+            defaultElevation = 2.dp,
         ),
     ) {
         Row(
             Modifier.padding(18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .background(colors.primaryContainer, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.Lock,
-                    contentDescription = null,
-                    tint = colors.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            IconBadge(NitrogenIcons.Lock)
             Spacer(Modifier.width(14.dp))
             Text(
                 text,
@@ -515,24 +1019,40 @@ private fun LockedNotice(text: String) {
     }
 }
 
+/**
+ * Screen title as a real M3 CenterAlignedTopAppBar (transparent,
+ * zero insets — it sits inside each screen's scroll content, the
+ * Scaffold owns the status-bar inset). Emphasized headline type.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScreenHeader(title: String, subtitle: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        NitrogenLogoPremium(46.dp)
-        Spacer(Modifier.width(14.dp))
-        Column {
-            Text(
-                title,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    CenterAlignedTopAppBar(
+        title = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        navigationIcon = { NitrogenLogoPremium(44.dp) },
+        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+            containerColor = Color.Transparent,
+        ),
+        windowInsets = WindowInsets(0, 0, 0, 0),
+    )
 }
 
 @Composable
@@ -559,26 +1079,44 @@ private fun StatusPill(state: TunnelState) {
         TunnelState.ERROR -> Color(0xFFFF8A80) to "Error"
         TunnelState.DISCONNECTED -> Color.White.copy(alpha = 0.6f) to "Disconnected"
     }
+    val animatedDot by animateColorAsState(
+        dotColor,
+        animationSpec = effectsSpring(),
+        label = "statusDot",
+    )
     Surface(
         shape = NitrogenPillShape,
         color = Color.White.copy(alpha = 0.16f),
         contentColor = Color.White,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
                     .size(8.dp)
-                    .background(dotColor, CircleShape),
+                    .background(animatedDot, CircleShape),
             )
             Spacer(Modifier.width(7.dp))
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-            )
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    (fadeIn(effectsSpring()) +
+                        slideInVertically(expressiveSpring()) { it / 2 })
+                        .togetherWith(fadeOut(effectsSpring()))
+                },
+                label = "statusLabel",
+            ) { text ->
+                Text(
+                    text,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -726,6 +1264,9 @@ private fun HomeScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 if (locked) {
@@ -742,43 +1283,69 @@ private fun HomeScreen(
 
                     if (availableUpdate != null) {
                         Spacer(Modifier.height(16.dp))
+                        val updateInteraction =
+                            remember { MutableInteractionSource() }
                         Surface(
                             onClick = onOpenUpdate,
                             shape = NitrogenPillShape,
                             color = NitrogenBrand.Mint,
                             contentColor = Color(0xFF00382E),
+                            interactionSource = updateInteraction,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .pressScale(updateInteraction),
                         ) {
                             Row(
-                                Modifier.padding(
-                                    horizontal = 16.dp,
-                                    vertical = 9.dp,
-                                ),
+                                Modifier.padding(horizontal = 18.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    Icons.Filled.SystemUpdate,
+                                    NitrogenIcons.Update,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "Update v${availableUpdate.version} available · tap to install",
+                                    "Update v${availableUpdate.version} available",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    NitrogenIcons.Download,
+                                    contentDescription = "Tap to install",
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(30.dp))
+                    Spacer(Modifier.height(20.dp))
                     ConnectButton(state = state, onToggle = onToggle)
-                    Spacer(Modifier.height(22.dp))
-                    Text(
-                        headline,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                    )
+                    Spacer(Modifier.height(16.dp))
+                    AnimatedContent(
+                        targetState = headline,
+                        transitionSpec = {
+                            (fadeIn(effectsSpring()) +
+                                slideInVertically(expressiveSpring()) { it / 3 } +
+                                scaleIn(expressiveSpring(), initialScale = 0.96f))
+                                .togetherWith(fadeOut(effectsSpring()))
+                        },
+                        label = "homeHeadline",
+                    ) { text ->
+                        Text(
+                            text,
+                            // Emphasized display type for the hero state.
+                            style = MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         when {
@@ -840,13 +1407,14 @@ private fun HomeScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(18.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (elapsedSeconds != null) {
                             HeroStat(
                                 "Time",
                                 formatElapsed(elapsedSeconds),
                                 Modifier.weight(1f),
+                                icon = NitrogenIcons.Refresh,
                             )
                             HeroStat(
                                 "Download",
@@ -858,6 +1426,7 @@ private fun HomeScreen(
                                     )
                                 },
                                 Modifier.weight(1f),
+                                icon = NitrogenIcons.Download,
                             )
                             HeroStat(
                                 "Uploaded",
@@ -869,12 +1438,14 @@ private fun HomeScreen(
                                     )
                                 },
                                 Modifier.weight(1f),
+                                icon = NitrogenIcons.Upload,
                             )
                         } else {
                             HeroStat(
                                 "Mode",
                                 if (locked) "Hidden" else profile.mode.name,
                                 Modifier.weight(1f),
+                                icon = NitrogenIcons.Shield,
                             )
                             HeroStat(
                                 "Transport",
@@ -884,6 +1455,7 @@ private fun HomeScreen(
                                     profile.transport.name
                                 },
                                 Modifier.weight(1f),
+                                icon = NitrogenIcons.Swap,
                             )
                             HeroStat(
                                 "Record",
@@ -895,6 +1467,7 @@ private fun HomeScreen(
                                         "${profile.recordTypes.size} selected"
                                 },
                                 Modifier.weight(1f),
+                                icon = NitrogenIcons.Records,
                             )
                         }
                     }
@@ -908,13 +1481,13 @@ private fun HomeScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
-                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.Language,
+                        icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Globe,
                         label = "Domain",
                         value = if (locked) "Hidden" else profile.domain,
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
-                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.Dns,
+                        icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Resolvers,
                         label = "Resolver(s)",
                         value = if (locked) "Hidden" else resolverSummary,
                         modifier = Modifier.weight(1f),
@@ -923,13 +1496,13 @@ private fun HomeScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
-                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.SwapHoriz,
+                        icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Swap,
                         label = "Transport",
                         value = if (locked) "Hidden" else profile.transport.name,
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
-                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.Shield,
+                        icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Shield,
                         label = "Mode" + if (locked) "" else " · tap to switch",
                         value = if (locked) "Hidden" else profile.mode.name,
                         modifier = Modifier.weight(1f),
@@ -938,13 +1511,13 @@ private fun HomeScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
-                        icon = Icons.Filled.Router,
+                        icon = NitrogenIcons.Router,
                         label = "SOCKS endpoint",
                         value = "127.0.0.1:1080",
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
-                        icon = if (locked) Icons.Filled.Lock else Icons.Filled.List,
+                        icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Records,
                         label = "Record types",
                         value = if (locked) {
                             "Hidden"
@@ -995,7 +1568,7 @@ private fun HomeScreen(
                                 leadingIcon = if (isActive) {
                                     {
                                         Icon(
-                                            Icons.Filled.Check,
+                                            NitrogenIcons.Check,
                                             contentDescription = "Active",
                                             modifier = Modifier.size(16.dp),
                                         )
@@ -1011,30 +1584,21 @@ private fun HomeScreen(
         }
 
         item {
-            Card(
+            ElevatedCard(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.elevatedCardColors(
                     containerColor = colors.surfaceContainerLow,
+                ),
+                elevation = CardDefaults.elevatedCardElevation(
+                    defaultElevation = 2.dp,
                 ),
             ) {
                 Row(
                     Modifier.padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .background(colors.primaryContainer, RoundedCornerShape(14.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Filled.Info,
-                            contentDescription = null,
-                            tint = colors.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    IconBadge(NitrogenIcons.Info)
                     Spacer(Modifier.width(14.dp))
                     Text(
                         "The engine tries the selected record types and " +
@@ -1129,7 +1693,6 @@ private fun DiagSessionRow(
 /**
  * One live session as a tidy row (record · resolver · MTU) instead
  * of the raw engine status string, which now lives only in Logs.
- * Speed/latency are not shown: the engine exposes no such data yet.
  */
 @Composable
 private fun SessionRow(session: SessionInfo) {
@@ -1175,148 +1738,266 @@ private fun SessionRow(session: SessionInfo) {
 }
 
 /**
- * Connect hero button: the flow-N mark on a deep-teal disc inside a
- * state ring — muted outline when disconnected, pulsing arc + halo
- * while connecting, steady mint glow ring when connected (no infinite
- * animation once connected: battery). Tap toggles the tunnel.
+ * Connect hero button (M3 Expressive): bright Shield-N mark on a deep
+ * gradient disc inside a sweep-gradient state ring.
+ *  - Disconnected: full-brightness mark, quiet ring, circle shape,
+ *    NO infinite animation (battery).
+ *  - Connecting: rotating gradient arc + pulse halo, squircle morph.
+ *  - Connected: mint gradient ring + glow, arch-squircle morph,
+ *    static (battery).
+ * Press scales the disc on a spring; state changes spring, never snap.
  */
 @Composable
 private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
-    val discColor by animateColorAsState(
+    val interaction = remember { MutableInteractionSource() }
+    val discScale by animateFloatAsState(
         targetValue = when (state) {
-            TunnelState.CONNECTED -> NitrogenBrand.DeepTeal
-            TunnelState.CONNECTING -> NitrogenBrand.Teal.copy(alpha = 0.55f)
-            TunnelState.ERROR -> Color(0xFF5C1A12)
-            TunnelState.DISCONNECTED -> Color.White.copy(alpha = 0.12f)
+            TunnelState.CONNECTED -> 1.02f
+            TunnelState.CONNECTING -> 0.99f
+            else -> 1f
         },
-        animationSpec = tween(450),
-        label = "connectDiscColor",
+        animationSpec = expressiveSpring(),
+        label = "connectDiscScale",
     )
-    val markAlpha by animateFloatAsState(
+    // Expressive shape morph: disconnected = circle, connecting =
+    // soft squircle, connected = arch-squircle. Springs, never snaps.
+    val cornerPercent by animateFloatAsState(
+        targetValue = when (state) {
+            TunnelState.CONNECTED -> 36f
+            TunnelState.CONNECTING -> 43f
+            else -> 50f
+        },
+        animationSpec = expressiveSpring(),
+        label = "connectShapeMorph",
+    )
+    val discShape = RoundedCornerShape(percent = cornerPercent.toInt())
+    val ringAlpha by animateFloatAsState(
         targetValue = when (state) {
             TunnelState.CONNECTED -> 1f
-            TunnelState.CONNECTING -> 0.85f
-            else -> 0.5f
+            TunnelState.CONNECTING -> 0.9f
+            TunnelState.ERROR -> 0.9f
+            TunnelState.DISCONNECTED -> 0.55f
         },
-        animationSpec = tween(450),
-        label = "connectMarkAlpha",
+        animationSpec = effectsSpring(),
+        label = "connectRingAlpha",
     )
-    // Pulsing halo only while connecting.
-    val transition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.18f,
+    // Infinite motion ONLY while connecting.
+    val transition = rememberInfiniteTransition(label = "connectPulse")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "connectRotation",
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(1600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "pulseScale",
-    )
-    val pulseAlpha by transition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulseAlpha",
+        label = "connectPulsePhase",
     )
 
     Box(
         Modifier.size(212.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // Outer glow ring when connected.
-        if (state == TunnelState.CONNECTED) {
-            Box(
-                Modifier
-                    .size(204.dp)
-                    .border(
-                        1.5.dp,
-                        NitrogenBrand.Mint.copy(alpha = 0.35f),
-                        CircleShape,
-                    ),
-            )
-        }
+        // Expanding halo while connecting.
         if (state == TunnelState.CONNECTING) {
             Box(
                 Modifier
                     .size(188.dp)
-                    .scale(pulseScale)
-                    .border(
-                        2.dp,
-                        NitrogenBrand.Mint.copy(alpha = pulseAlpha),
+                    .graphicsLayer {
+                        val sc = 1f + pulse * 0.14f
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = (1f - pulse) * 0.55f
+                    }
+                    .border(2.dp, NitrogenBrand.Mint, CircleShape),
+            )
+        }
+        // Gradient state ring (Canvas arc, sweep gradient).
+        Canvas(Modifier.size(192.dp)) {
+            val stroke = if (state == TunnelState.CONNECTED) 5.dp.toPx() else 4.dp.toPx()
+            val inset = stroke / 2f
+            val arcSize = androidx.compose.ui.geometry.Size(
+                size.width - stroke,
+                size.height - stroke,
+            )
+            drawArc(
+                color = Color.White.copy(alpha = 0.18f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+            val ringBrush = Brush.sweepGradient(
+                colors = when (state) {
+                    TunnelState.ERROR -> listOf(
+                        Color(0xFFFF8A80), Color(0xFFFFC24B), Color(0xFFFF8A80),
+                    )
+                    else -> listOf(
+                        NitrogenBrand.Mint,
+                        NitrogenBrand.Glow,
+                        NitrogenBrand.Emerald,
+                        NitrogenBrand.Mint,
+                    )
+                },
+            )
+            when (state) {
+                TunnelState.CONNECTING -> drawArc(
+                    brush = ringBrush,
+                    startAngle = rotation - 90f,
+                    sweepAngle = 250f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                    alpha = ringAlpha,
+                )
+                else -> drawArc(
+                    brush = ringBrush,
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                    alpha = ringAlpha,
+                )
+            }
+        }
+        // Soft glow behind disc when connected.
+        if (state == TunnelState.CONNECTED) {
+            Box(
+                Modifier
+                    .size(176.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                NitrogenBrand.Mint.copy(alpha = 0.35f),
+                                Color.Transparent,
+                            ),
+                        ),
                         CircleShape,
                     ),
             )
         }
-        // State ring track.
-        Box(
-            Modifier
-                .size(188.dp)
-                .border(
-                    width = if (state == TunnelState.CONNECTED) 3.dp else 2.dp,
-                    color = when (state) {
-                        TunnelState.CONNECTED -> NitrogenBrand.Mint
-                        TunnelState.ERROR -> Color(0xFFFF8A80)
-                        else -> Color.White.copy(alpha = 0.28f)
-                    },
-                    shape = CircleShape,
-                ),
-        )
-        if (state == TunnelState.CONNECTING) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(188.dp),
-                strokeWidth = 4.dp,
-                color = NitrogenBrand.Mint,
-                trackColor = Color.Transparent,
-            )
-        }
         Surface(
             onClick = onToggle,
-            shape = CircleShape,
-            color = discColor,
+            shape = discShape,
+            color = Color.Transparent,
             contentColor = Color.White,
-            shadowElevation = if (state == TunnelState.CONNECTED) 14.dp else 6.dp,
-            border = BorderStroke(
-                1.dp,
-                Color.White.copy(alpha = 0.22f),
-            ),
-            modifier = Modifier.size(164.dp),
+            interactionSource = interaction,
+            shadowElevation = if (state == TunnelState.CONNECTED) 16.dp else 8.dp,
+            modifier = Modifier
+                .size(166.dp)
+                .pressScale(interaction)
+                .graphicsLayer {
+                    scaleX = discScale
+                    scaleY = discScale
+                },
         ) {
-            Column(
-                Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = when (state) {
+                                TunnelState.CONNECTED -> listOf(
+                                    Color(0xFF065F4E),
+                                    NitrogenBrand.DeepTeal,
+                                    Color(0xFF03231D),
+                                )
+                                TunnelState.ERROR -> listOf(
+                                    Color(0xFF6B2418),
+                                    Color(0xFF3D130C),
+                                )
+                                else -> listOf(
+                                    Color(0xFF0A4A3E),
+                                    Color(0xFF04332C),
+                                    Color(0xFF02211B),
+                                )
+                            },
+                        ),
+                        discShape,
+                    )
+                    .border(
+                        1.dp,
+                        Color.White.copy(alpha = 0.28f),
+                        discShape,
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                NitrogenLogoMark(
-                    size = 62.dp,
-                    modifier = Modifier.graphicsLayer { alpha = markAlpha },
+                // Inner top gloss so the disc reads as a physical button.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.16f),
+                                    Color.Transparent,
+                                ),
+                                center = androidx.compose.ui.geometry.Offset(
+                                    220f, 60f,
+                                ),
+                                radius = 340f,
+                            ),
+                            discShape,
+                        ),
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Filled.PowerSettingsNew,
-                        contentDescription = null,
-                        tint = if (state == TunnelState.CONNECTED) {
-                            NitrogenBrand.Mint
-                        } else {
-                            Color.White.copy(alpha = 0.85f)
-                        },
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (state == TunnelState.DISCONNECTED ||
-                            state == TunnelState.ERROR
-                        ) {
-                            "Connect"
-                        } else {
-                            "Disconnect"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    // Always full brightness — the washed-out mark was
+                    // the #1 Home defect.
+                    NitrogenLogoMark(size = 66.dp)
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            NitrogenIcons.Power,
+                            contentDescription = null,
+                            tint = if (state == TunnelState.CONNECTED) {
+                                NitrogenBrand.Mint
+                            } else {
+                                Color.White
+                            },
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        AnimatedContent(
+                            targetState = if (
+                                state == TunnelState.DISCONNECTED ||
+                                state == TunnelState.ERROR
+                            ) {
+                                "Connect"
+                            } else {
+                                "Disconnect"
+                            },
+                            transitionSpec = {
+                                (fadeIn(effectsSpring()) +
+                                    slideInVertically(expressiveSpring()) { it / 2 })
+                                    .togetherWith(fadeOut(effectsSpring()))
+                            },
+                            label = "connectLabel",
+                        ) { text ->
+                            Text(
+                                text,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1344,28 +2025,56 @@ private fun formatBytes(bytes: Long): String = when {
 }
 
 @Composable
-private fun HeroStat(label: String, value: String, modifier: Modifier = Modifier) {
+private fun HeroStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+) {
     Box(
         modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(Color.White.copy(alpha = 0.14f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 11.dp),
     ) {
         Column {
-            Text(
-                label.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.7f),
-            )
-            Text(
-                value,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = NitrogenBrand.Glow,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(
+                    label.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            AnimatedContent(
+                targetState = value,
+                transitionSpec = {
+                    fadeIn(effectsSpring()).togetherWith(fadeOut(effectsSpring()))
+                },
+                label = "heroStatValue",
+            ) { text ->
+                Text(
+                    text,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1382,19 +2091,7 @@ private fun InfoCard(
     val colors = MaterialTheme.colorScheme
     val content: @Composable () -> Unit = {
         Column(Modifier.padding(16.dp)) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .background(colors.primaryContainer, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = colors.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            IconBadge(icon, shapeKey = label)
             Spacer(Modifier.height(12.dp))
             Text(
                 label,
@@ -1410,27 +2107,39 @@ private fun InfoCard(
             )
         }
     }
-    val cardColors = CardDefaults.cardColors(
+    // ElevatedCard variant + varied expressive radii per tile.
+    val cardColors = CardDefaults.elevatedCardColors(
         containerColor = colors.surfaceContainerLow,
     )
-    val cardBorder = BorderStroke(
-        1.dp,
-        colors.outlineVariant.copy(alpha = 0.7f),
+    val elevation = CardDefaults.elevatedCardElevation(
+        defaultElevation = 2.dp,
+        pressedElevation = 6.dp,
     )
+    val shape = when (badgeShapeFor(label)) {
+        BadgeShape.Arch -> RoundedCornerShape(
+            topStart = 30.dp, topEnd = 30.dp,
+            bottomEnd = 20.dp, bottomStart = 20.dp,
+        )
+        BadgeShape.Leaf -> RoundedCornerShape(
+            topStart = 30.dp, topEnd = 16.dp,
+            bottomEnd = 30.dp, bottomStart = 16.dp,
+        )
+        else -> MaterialTheme.shapes.large
+    }
     if (onClick != null) {
-        Card(
+        ElevatedCard(
             onClick = onClick,
             modifier = modifier,
-            shape = RoundedCornerShape(24.dp),
+            shape = shape,
             colors = cardColors,
-            border = cardBorder,
+            elevation = elevation,
         ) { content() }
     } else {
-        Card(
+        ElevatedCard(
             modifier = modifier,
-            shape = RoundedCornerShape(24.dp),
+            shape = shape,
             colors = cardColors,
-            border = cardBorder,
+            elevation = elevation,
         ) { content() }
     }
 }
@@ -1534,12 +2243,14 @@ private fun SummaryPill(icon: ImageVector, text: String, highlighted: Boolean) {
                 text,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
 }
 
-/** Selector group header: title, plain-language subtitle, count pill. */
+/** Selector group header: title, plain-language subtitle, count badge. */
 @Composable
 private fun SelectorGroupHeader(title: String, subtitle: String, count: Int) {
     val colors = MaterialTheme.colorScheme
@@ -1562,16 +2273,15 @@ private fun SelectorGroupHeader(title: String, subtitle: String, count: Int) {
                 color = colors.onSurfaceVariant,
             )
         }
-        Surface(
-            shape = NitrogenPillShape,
-            color = colors.secondaryContainer,
+        Badge(
+            containerColor = colors.secondaryContainer,
             contentColor = colors.onSecondaryContainer,
         ) {
             Text(
                 "$count",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
     }
@@ -1645,80 +2355,73 @@ private fun RecordsScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search record types") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                        }
-                    }
-                } else {
-                    null
-                },
-                singleLine = true,
-                shape = NitrogenPillShape,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = colors.surfaceContainerHigh,
-                    unfocusedContainerColor = colors.surfaceContainerHigh,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp),
+            NitrogenSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = "Search record types",
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SummaryPill(
-                    icon = Icons.Filled.Check,
+                    icon = NitrogenIcons.Check,
                     text = "${selected.size} of ${RecordTypes.all.size} selected",
                     highlighted = selected.isNotEmpty(),
                 )
                 if (favorites.isNotEmpty()) {
                     SummaryPill(
-                        icon = Icons.Filled.Star,
+                        icon = NitrogenIcons.Star,
                         text = "${favorites.size} favorite",
                         highlighted = false,
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = selected == recommendedSet,
-                    onClick = onRecommended,
-                    label = {
-                        Text(
-                            if (favorites.isEmpty()) {
-                                "Recommended"
+            // Expressive connected button group: one segmented row,
+            // selected segment reflects the current selection set.
+            val groupOptions = listOf(
+                (if (favorites.isEmpty()) "Recommended" else "My favorites") to onRecommended,
+                "All 36" to onAll,
+                "Clear" to onClear,
+            )
+            val groupSelected = when {
+                selected.isEmpty() -> 2
+                selected.size == RecordTypes.all.size -> 1
+                selected == recommendedSet -> 0
+                else -> -1
+            }
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                groupOptions.forEachIndexed { index, (label, action) ->
+                    SegmentedButton(
+                        selected = groupSelected == index,
+                        onClick = action,
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index,
+                            groupOptions.size,
+                        ),
+                        icon = {
+                            if (index == 0) {
+                                Icon(
+                                    NitrogenIcons.Star,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
                             } else {
-                                "My favorites"
-                            },
+                                SegmentedButtonDefaults.Icon(
+                                    active = groupSelected == index,
+                                )
+                            }
+                        },
+                        modifier = Modifier.height(46.dp),
+                    ) {
+                        Text(
+                            label,
+                            maxLines = 1,
+                            softWrap = false,
+                            fontWeight = FontWeight.Bold,
                         )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.Star,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                )
-                FilterChip(
-                    selected = selected.size == RecordTypes.all.size,
-                    onClick = onAll,
-                    label = { Text("All 36") },
-                )
-                FilterChip(
-                    selected = selected.isEmpty(),
-                    onClick = onClear,
-                    label = { Text("Clear") },
-                )
+                    }
+                }
             }
         }
 
@@ -1750,8 +2453,12 @@ private fun RecordsScreen(
                         count = favoriteTypes.size,
                     )
                 }
-                items(favoriteTypes, key = { "fav-" + it.name }) { type ->
+                itemsIndexed(
+                    favoriteTypes,
+                    key = { _, type -> "fav-" + type.name },
+                ) { index, type ->
                     RecordTile(
+                        modifier = Modifier.appear(index),
                         type = type,
                         isSelected = type.name in selected,
                         isFavorite = true,
@@ -1772,8 +2479,9 @@ private fun RecordsScreen(
                         count = types.size,
                     )
                 }
-                items(types, key = { it.name }) { type ->
+                itemsIndexed(types, key = { _, type -> type.name }) { index, type ->
                     RecordTile(
+                        modifier = Modifier.appear(index),
                         type = type,
                         isSelected = type.name in selected,
                         isFavorite = false,
@@ -1789,6 +2497,7 @@ private fun RecordsScreen(
 /**
  * One record-type tile. Tap = select/deselect for connecting;
  * star button = favorite/unfavorite (independent of selection).
+ * Real M3 Card; corner radius morphs on selection.
  */
 @Composable
 private fun RecordTile(
@@ -1797,27 +2506,40 @@ private fun RecordTile(
     isFavorite: Boolean,
     onToggle: () -> Unit,
     onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val tileInteraction = remember { MutableInteractionSource() }
     val colors = MaterialTheme.colorScheme
-    Surface(
+    // Shape morph on selection: rounder when selected.
+    val tileCorner by animateFloatAsState(
+        targetValue = if (isSelected) 32f else 22f,
+        animationSpec = expressiveSpring(),
+        label = "recordTileMorph",
+    )
+    Card(
         onClick = onToggle,
-        shape = RoundedCornerShape(24.dp),
-        color = if (isSelected) {
-            colors.primaryContainer
-        } else {
-            colors.surfaceContainerLow
-        },
-        contentColor = if (isSelected) {
-            colors.onPrimaryContainer
-        } else {
-            colors.onSurface
-        },
+        shape = RoundedCornerShape(tileCorner.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) {
+                colors.primaryContainer
+            } else {
+                colors.surfaceContainerLow
+            },
+            contentColor = if (isSelected) {
+                colors.onPrimaryContainer
+            } else {
+                colors.onSurface
+            },
+        ),
         border = if (isSelected) {
             BorderStroke(2.dp, colors.primary)
         } else {
             BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f))
         },
-        modifier = Modifier.height(112.dp),
+        interactionSource = tileInteraction,
+        modifier = modifier
+            .height(112.dp)
+            .pressScale(tileInteraction),
     ) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1829,15 +2551,21 @@ private fun RecordTile(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
-                    onClick = onToggleFavorite,
+                val starScale by animateFloatAsState(
+                    targetValue = if (isFavorite) 1.18f else 1f,
+                    animationSpec = expressiveSpring(),
+                    label = "starScale",
+                )
+                IconToggleButton(
+                    checked = isFavorite,
+                    onCheckedChange = { onToggleFavorite() },
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         if (isFavorite) {
-                            Icons.Filled.Star
+                            NitrogenIcons.Star
                         } else {
-                            Icons.Filled.StarBorder
+                            NitrogenIcons.StarOutline
                         },
                         contentDescription = if (isFavorite) {
                             "Remove ${type.name} from favorites"
@@ -1849,7 +2577,12 @@ private fun RecordTile(
                         } else {
                             colors.outline
                         },
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                scaleX = starScale
+                                scaleY = starScale
+                            },
                     )
                 }
             }
@@ -1906,7 +2639,7 @@ private fun RecordTile(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                Icons.Filled.Star,
+                                NitrogenIcons.Star,
                                 contentDescription = null,
                                 modifier = Modifier.size(12.dp),
                             )
@@ -1920,7 +2653,13 @@ private fun RecordTile(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (isSelected) {
+                AnimatedVisibility(
+                    visible = isSelected,
+                    enter = scaleIn(expressiveSpring(), initialScale = 0.4f) +
+                        fadeIn(effectsSpring()),
+                    exit = scaleOut(effectsSpring(), targetScale = 0.4f) +
+                        fadeOut(effectsSpring()),
+                ) {
                     Surface(
                         shape = CircleShape,
                         color = colors.primary,
@@ -1928,7 +2667,7 @@ private fun RecordTile(
                         modifier = Modifier.size(22.dp),
                     ) {
                         Icon(
-                            Icons.Filled.Check,
+                            NitrogenIcons.Check,
                             contentDescription = "Selected",
                             modifier = Modifier
                                 .padding(3.dp)
@@ -2001,55 +2740,168 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(HeroGradient),
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(HeroGradient)
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.14f),
+                            RoundedCornerShape(28.dp),
+                        ),
                 ) {
                     Box(
                         Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 40.dp, y = (-50).dp)
-                            .size(150.dp)
-                            .background(Color.White.copy(alpha = 0.09f), CircleShape),
-                    )
-                    Row(
-                        Modifier.padding(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .background(
-                                    Color.White.copy(alpha = 0.16f),
-                                    RoundedCornerShape(16.dp),
+                            .matchParentSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.14f),
+                                        Color.Transparent,
+                                    ),
+                                    center = androidx.compose.ui.geometry
+                                        .Offset(900f, -80f),
+                                    radius = 520f,
                                 ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.Dns,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp),
-                            )
+                            ),
+                    )
+                    Column(
+                        Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .size(52.dp)
+                                    .background(
+                                        Color.White.copy(alpha = 0.16f),
+                                        RoundedCornerShape(17.dp),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        Color.White.copy(alpha = 0.20f),
+                                        RoundedCornerShape(17.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Resolvers,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "PRIMARY RESOLVER · USED FIRST",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                AnimatedContent(
+                                    targetState = profile.resolver,
+                                    transitionSpec = {
+                                        (fadeIn(effectsSpring()) +
+                                            slideInVertically(
+                                                expressiveSpring(),
+                                            ) { it / 3 })
+                                            .togetherWith(
+                                                fadeOut(effectsSpring()),
+                                            )
+                                    },
+                                    label = "primaryResolver",
+                                ) { address ->
+                                    Text(
+                                        address,
+                                        style = MaterialTheme.typography
+                                            .headlineMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    primaryEntry?.name ?: "Custom resolver",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Surface(
+                                shape = NitrogenPillShape,
+                                color = Color.White.copy(alpha = 0.16f),
+                                contentColor = Color.White,
+                                border = BorderStroke(
+                                    1.dp,
+                                    Color.White.copy(alpha = 0.18f),
+                                ),
+                            ) {
+                                Row(
+                                    Modifier.padding(
+                                        horizontal = 12.dp,
+                                        vertical = 7.dp,
+                                    ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .background(
+                                                if (profile
+                                                        .selectedResolvers
+                                                        .size > 1
+                                                ) {
+                                                    NitrogenBrand.Mint
+                                                } else {
+                                                    Color(0xFFFFC24B)
+                                                },
+                                                CircleShape,
+                                            ),
+                                    )
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        if (profile.selectedResolvers.size > 1) {
+                                            "Failover on"
+                                        } else {
+                                            "Failover off"
+                                        },
+                                        style = MaterialTheme.typography
+                                            .labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
-                        Spacer(Modifier.width(16.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "PRIMARY RESOLVER · USED FIRST",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.75f),
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HeroStat(
+                                "In rotation",
+                                "${profile.selectedResolvers.size} of " +
+                                    "${profile.resolvers.size}",
+                                Modifier.weight(1f),
+                                NitrogenIcons.Refresh,
                             )
-                            Text(
-                                profile.resolver,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            HeroStat(
+                                "Failover",
+                                if (profile.selectedResolvers.size > 1) {
+                                    "Automatic"
+                                } else {
+                                    "Primary only"
+                                },
+                                Modifier.weight(1f),
+                                NitrogenIcons.Swap,
                             )
-                            Text(
+                            HeroStat(
+                                "Next connect",
                                 primaryEntry?.name ?: "Custom",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.8f),
+                                Modifier.weight(1f),
+                                NitrogenIcons.Bolt,
                             )
                         }
                     }
@@ -2060,41 +2912,15 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search resolvers") },
-                    leadingIcon = {
-                        Icon(Icons.Filled.Search, contentDescription = null)
-                    },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = "Clear search",
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                    singleLine = true,
-                    shape = NitrogenPillShape,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = colors.surfaceContainerHigh,
-                        unfocusedContainerColor = colors.surfaceContainerHigh,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp),
+                NitrogenSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "Search resolvers",
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         SummaryPill(
-                            icon = Icons.Filled.Dns,
+                            icon = NitrogenIcons.Resolvers,
                             text = "${profile.selectedResolvers.size} of " +
                                 "${profile.resolvers.size} in rotation",
                             highlighted = profile.selectedResolvers.isNotEmpty(),
@@ -2117,13 +2943,18 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                 )
             }
         }
-        items(filteredResolvers, key = { it.address }) { entry ->
+        itemsIndexed(filteredResolvers, key = { _, it -> it.address }) { index, entry ->
             val isSelected = entry.address in profile.selectedResolvers
             val isPrimary = entry.address == profile.resolver
+            val rowInteraction = remember { MutableInteractionSource() }
             Card(
                 onClick = { viewModel.setPrimaryResolver(entry.address) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                interactionSource = rowInteraction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .appear(index)
+                    .pressScale(rowInteraction),
+                shape = RoundedCornerShape(if (isPrimary) 28.dp else 24.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = when {
                         isPrimary -> colors.primaryContainer
@@ -2146,23 +2977,40 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // Real M3 Checkbox (states, ripple, semantics
+                    // from the component, not hand-rolled). This
+                    // also removes the old compile error:
+                    // AnimatedVisibility inside Box inside Row
+                    // resolved to RowScope.AnimatedVisibility.
                     Checkbox(
                         checked = isSelected,
-                        onCheckedChange = { viewModel.toggleResolver(entry.address) },
+                        onCheckedChange = {
+                            viewModel.toggleResolver(entry.address)
+                        },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = colors.primary,
+                            checkmarkColor = colors.onPrimary,
+                            uncheckedColor = colors.outline,
+                        ),
+                        modifier = Modifier.semantics {
+                            contentDescription =
+                                "${entry.name} in failover rotation"
+                        },
                     )
+                    Spacer(Modifier.width(6.dp))
                     Box(
                         Modifier
-                            .size(44.dp)
+                            .size(46.dp)
                             .background(
                                 when {
                                     isPrimary -> colors.primary
                                     isSelected -> colors.tertiaryContainer
                                     else -> colors.secondaryContainer
                                 },
-                                RoundedCornerShape(14.dp),
+                                badgeShapeFor(entry.name).shape(46.dp),
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2178,52 +3026,109 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                         )
                     }
                     Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
+                    // Name / address / kind on separate lines: the old
+                    // "8.8.4.4 · built-in pr…" truncation is gone.
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
                             entry.name,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            entry.address + if (entry.custom) {
-                                " · custom resolver"
-                            } else {
-                                " · built-in preset"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
+                            entry.address,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when {
+                                isPrimary -> "Primary · used first"
+                                entry.custom -> "Custom resolver"
+                                else -> "Built-in preset"
+                            } + if (isSelected && !isPrimary) {
+                                " · in rotation"
+                            } else {
+                                ""
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPrimary) {
+                                colors.primary
+                            } else {
+                                colors.onSurfaceVariant
+                            },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Spacer(Modifier.width(10.dp))
                     if (isPrimary) {
                         Surface(
                             shape = NitrogenPillShape,
                             color = colors.primary,
                             contentColor = colors.onPrimary,
+                            modifier = Modifier.height(38.dp),
                         ) {
-                            Text(
-                                "Primary",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(
-                                    horizontal = 12.dp,
-                                    vertical = 6.dp,
-                                ),
-                            )
+                            Row(
+                                Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Primary",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     } else {
-                        TextButton(
-                            onClick = { viewModel.setPrimaryResolver(entry.address) },
-                        ) { Text("Make primary") }
+                        FilledTonalButton(
+                            onClick = {
+                                viewModel.setPrimaryResolver(entry.address)
+                            },
+                            shape = NitrogenPillShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(38.dp),
+                        ) {
+                            Icon(
+                                NitrogenIcons.Bolt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Make primary",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                     if (entry.custom) {
-                        IconButton(onClick = { viewModel.removeResolver(entry.address) }) {
+                        FilledTonalIconButton(
+                            onClick = { viewModel.removeResolver(entry.address) },
+                        ) {
                             Icon(
-                                Icons.Filled.Delete,
+                                NitrogenIcons.Delete,
                                 contentDescription = "Delete ${entry.name}",
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
@@ -2232,11 +3137,15 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
         }
 
         item {
-            Card(
+            OutlinedCard(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.outlinedCardColors(
                     containerColor = colors.surfaceContainerLow,
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    colors.outlineVariant.copy(alpha = 0.7f),
                 ),
             ) {
                 Column(
@@ -2260,7 +3169,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                         label = { Text("Name (optional)") },
                         placeholder = { Text("e.g. My ISP DNS") },
                         singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -2271,10 +3180,14 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                         singleLine = true,
                         isError = addError != null,
                         supportingText = addError?.let { error -> { Text(error) } },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(
+                    PillButton(
+                        text = "Add & make primary",
+                        icon = NitrogenIcons.Add,
+                        height = 54.dp,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             if (viewModel.addResolver(newName, newAddress)) {
                                 newName = ""
@@ -2284,18 +3197,7 @@ private fun ResolversScreen(profile: TunnelProfile, viewModel: MainViewModel) {
                                 addError = "Enter a valid IP or hostname."
                             }
                         },
-                        shape = NitrogenPillShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp),
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Add & make primary",
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -2314,6 +3216,11 @@ private fun SettingsScreen(
     availableUpdate: UpdateInfo? = null,
     onOpenUpdate: () -> Unit = {},
     onDisconnect: () -> Unit = {},
+    themeMode: ThemeMode = ThemeMode.System,
+    dynamicColor: Boolean = false,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    onDynamicColorChange: (Boolean) -> Unit = {},
+    snackbarHostState: SnackbarHostState? = null,
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -2349,17 +3256,18 @@ private fun SettingsScreen(
                     profile = profile,
                     viewModel = viewModel,
                     onDisconnect = onDisconnect,
+                    snackbarHostState = snackbarHostState,
                 )
             }
         } else {
-        item { SectionHeader(Icons.Filled.Language, "Profile") }
+        item { SectionHeader(NitrogenIcons.Globe, "Profile") }
         item {
             SettingsCard {
                 OutlinedTextField(
                     value = profile.domain,
                     onValueChange = viewModel::setDomain,
                     label = { Text("Tunnel domain") },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
@@ -2367,7 +3275,7 @@ private fun SettingsScreen(
                     value = profile.publicKey,
                     onValueChange = viewModel::setPublicKey,
                     label = { Text("Server public key (hex)") },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Column {
@@ -2375,7 +3283,7 @@ private fun SettingsScreen(
                         value = resolverText,
                         onValueChange = { resolverText = it },
                         label = { Text("Primary resolver") },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(
@@ -2407,7 +3315,7 @@ private fun SettingsScreen(
             }
         }
 
-        item { SectionHeader(Icons.Filled.SwapHoriz, "Transport") }
+        item { SectionHeader(NitrogenIcons.Swap, "Transport") }
         item {
             SettingsCard {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -2440,7 +3348,7 @@ private fun SettingsScreen(
             }
         }
 
-        item { SectionHeader(Icons.Filled.Router, "MTU") }
+        item { SectionHeader(NitrogenIcons.Router, "MTU") }
         item {
             SettingsCard {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -2479,7 +3387,7 @@ private fun SettingsScreen(
             }
         }
 
-        item { SectionHeader(Icons.Filled.Shield, "Mode") }
+        item { SectionHeader(NitrogenIcons.Shield, "Mode") }
         item {
             SettingsCard {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -2503,7 +3411,11 @@ private fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
-                OutlinedButton(
+                PillButton(
+                    text = "Allow background running",
+                    icon = NitrogenIcons.Battery,
+                    kind = PillKind.Outlined,
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         try {
                             context.startActivity(
@@ -2516,15 +3428,13 @@ private fun SettingsScreen(
                         } catch (_: Exception) {
                         }
                     },
-                    shape = NitrogenPillShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                ) {
-                    Icon(Icons.Filled.BatterySaver, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Allow background (stop auto-disconnect)")
-                }
+                )
+                Text(
+                    "Stops the system from auto-disconnecting the tunnel " +
+                        "in the background.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
         }
 
@@ -2533,11 +3443,91 @@ private fun SettingsScreen(
                 profile = profile,
                 viewModel = viewModel,
                 onDisconnect = onDisconnect,
+                snackbarHostState = snackbarHostState,
             )
         }
         }
 
-        item { SectionHeader(Icons.Filled.Tune, "App") }
+        // Appearance: always available, locked profile or not.
+        item { SectionHeader(NitrogenIcons.Palette, "Appearance") }
+        item {
+            SettingsCard {
+                Text(
+                    "Theme",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    ThemeMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index,
+                                ThemeMode.entries.size,
+                            ),
+                            modifier = Modifier.height(46.dp),
+                        ) {
+                            Text(
+                                mode.name,
+                                maxLines = 1,
+                                softWrap = false,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Dynamic color",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (dynamicColor) {
+                                "Wallpaper colors, harmonized with the " +
+                                    "Shield N brand so the hero and logo " +
+                                    "never clash."
+                            } else {
+                                "Brand emerald/teal scheme (default)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = dynamicColor,
+                        onCheckedChange = onDynamicColorChange,
+                        thumbContent = if (dynamicColor) {
+                            {
+                                Icon(
+                                    NitrogenIcons.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    Text(
+                        "Dynamic color needs Android 12+; the brand " +
+                            "scheme is used on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item { SectionHeader(NitrogenIcons.Tune, "App") }
         item {
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2557,39 +3547,88 @@ private fun SettingsScreen(
                         )
                     }
                 }
-                Button(
+                PillButton(
+                    text = if (availableUpdate != null) {
+                        "Update v${availableUpdate.version} available"
+                    } else {
+                        "Check for updates"
+                    },
+                    icon = if (availableUpdate != null) {
+                        NitrogenIcons.Update
+                    } else {
+                        NitrogenIcons.Refresh
+                    },
+                    height = 56.dp,
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = onOpenUpdate,
-                    shape = NitrogenPillShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                 ) {
-                    Icon(Icons.Filled.SystemUpdate, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (availableUpdate != null) {
-                            "Update v${availableUpdate.version} available"
-                        } else {
-                            "Check for updates"
-                        },
-                        fontWeight = FontWeight.Bold,
-                    )
+                    MetaChip(NitrogenIcons.Info, "v${BuildConfig.VERSION_NAME}")
+                    MetaChip(NitrogenIcons.Bolt, BuildConfig.ABI)
+                    MetaChip(NitrogenIcons.Records, "36 record types")
                 }
-                HorizontalDivider()
-                Text(
-                    "About: DNS tunnel client for the VayDNS fork " +
-                        "(github.com/trigco/vaydns) with 36 record types on " +
-                        "one domain. DNSSEC: nitrogen.bond is signed (DS at " +
-                        "registrar, Cloudflare active); delegated tunnel " +
-                        "subdomains stay unsigned by design, so all record " +
-                        "types keep working through validating resolvers.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+                // About as scannable icon rows, not a text wall.
+                AboutRow(
+                    NitrogenIcons.Resolvers,
+                    "VayDNS engine",
+                    "DNS tunnel client for the VayDNS fork " +
+                        "(github.com/trigco/vaydns).",
+                )
+                AboutRow(
+                    NitrogenIcons.Records,
+                    "36 record types, one domain",
+                    "Selected types are probed in parallel across your " +
+                        "resolvers, favorites first.",
+                )
+                AboutRow(
+                    NitrogenIcons.Shield,
+                    "DNSSEC signed",
+                    "nitrogen.bond is signed (DS at registrar, Cloudflare " +
+                        "active).",
+                )
+                AboutRow(
+                    NitrogenIcons.Lock,
+                    "Tunnel subdomains unsigned",
+                    "Delegated subdomains stay unsigned by design, so all " +
+                        "record types keep working through validating " +
+                        "resolvers.",
                 )
             }
         }
     }
 
+}
+
+/** About entry as a real M3 ListItem (leading badge, headline, support). */
+@Composable
+private fun AboutRow(icon: ImageVector, title: String, body: String) {
+    ListItem(
+        headlineContent = {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        supportingContent = {
+            Text(
+                body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        leadingContent = { IconBadge(icon, size = 38.dp, shapeKey = title) },
+        colors = ListItemDefaults.colors(
+            containerColor = Color.Transparent,
+        ),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2609,12 +3648,21 @@ private fun ProfileFileCard(
     profile: TunnelProfile,
     viewModel: MainViewModel,
     onDisconnect: () -> Unit,
+    snackbarHostState: SnackbarHostState? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    // Mirror status into a real M3 Snackbar as well as the inline
+    // text (inline stays for persistence, snackbar for feedback).
+    LaunchedEffect(statusMessage) {
+        val message = statusMessage
+        if (message != null) {
+            snackbarHostState?.showSnackbar(message)
+        }
+    }
     var showExportDialog by remember { mutableStateOf(false) }
     var exportLocked by remember(profile.locked) { mutableStateOf(profile.locked) }
     var exportPassword by remember { mutableStateOf("") }
@@ -2745,7 +3793,7 @@ private fun ProfileFileCard(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(Icons.Filled.Share, "Profile file (.nit)")
+        SectionHeader(NitrogenIcons.Share, "Profile file (.nit)")
         SettingsCard {
             Text(
                 if (profile.locked) {
@@ -2761,46 +3809,111 @@ private fun ProfileFileCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+            // Expressive split button: Export main action + attached
+            // menu segment (plain/locked shortcuts), Import tonal.
+            var exportMenuOpen by remember { mutableStateOf(false) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = {
-                        exportLocked = profile.locked
-                        exportPassword = ""
-                        showExportDialog = true
-                    },
-                    shape = NitrogenPillShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1.15f),
                 ) {
-                    Icon(Icons.Filled.Share, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Export", fontWeight = FontWeight.Bold)
+                    PillButton(
+                        text = "Export .nit",
+                        icon = NitrogenIcons.Export,
+                        height = 54.dp,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            exportLocked = profile.locked
+                            exportPassword = ""
+                            showExportDialog = true
+                        },
+                    )
+                    Box {
+                        FilledTonalIconButton(
+                            onClick = { exportMenuOpen = true },
+                            shape = RoundedCornerShape(
+                                topStart = 10.dp, bottomStart = 10.dp,
+                                topEnd = 27.dp, bottomEnd = 27.dp,
+                            ),
+                            modifier = Modifier
+                                .width(44.dp)
+                                .height(54.dp),
+                        ) {
+                            Icon(
+                                NitrogenIcons.Share,
+                                contentDescription = "Export options",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = exportMenuOpen,
+                            onDismissRequest = { exportMenuOpen = false },
+                        ) {
+                            if (!profile.locked) {
+                                DropdownMenuItem(
+                                    text = { Text("Export plain") },
+                                    leadingIcon = {
+                                        Icon(
+                                            NitrogenIcons.Export,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        exportMenuOpen = false
+                                        exportLocked = false
+                                        exportPassword = ""
+                                        showExportDialog = true
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Export locked") },
+                                leadingIcon = {
+                                    Icon(
+                                        NitrogenIcons.Lock,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    exportMenuOpen = false
+                                    exportLocked = true
+                                    exportPassword = ""
+                                    showExportDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import .nit") },
+                                leadingIcon = {
+                                    Icon(
+                                        NitrogenIcons.Import,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    exportMenuOpen = false
+                                    importLauncher.launch(arrayOf("*/*"))
+                                },
+                            )
+                        }
+                    }
                 }
-                OutlinedButton(
+                PillButton(
+                    text = "Import .nit",
+                    icon = NitrogenIcons.Import,
+                    kind = PillKind.Tonal,
+                    height = 54.dp,
+                    modifier = Modifier.weight(1f),
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
-                    shape = NitrogenPillShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp),
-                ) {
-                    Icon(Icons.Filled.Download, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import .nit", fontWeight = FontWeight.Bold)
-                }
+                )
             }
             if (profile.locked) {
-                OutlinedButton(
+                PillButton(
+                    text = "Remove locked profile",
+                    icon = NitrogenIcons.Delete,
+                    kind = PillKind.Outlined,
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = { showRemoveConfirm = true },
-                    shape = NitrogenPillShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                ) {
-                    Icon(Icons.Filled.Delete, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Remove locked profile")
-                }
+                )
             }
             if (statusMessage != null) {
                 Text(
@@ -2815,6 +3928,7 @@ private fun ProfileFileCard(
     if (showExportDialog) {
         AlertDialog(
             onDismissRequest = { showExportDialog = false },
+            icon = { Icon(NitrogenIcons.Export, contentDescription = null) },
             title = { Text("Export profile (.nit)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2872,7 +3986,7 @@ private fun ProfileFileCard(
                             },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -2904,6 +4018,7 @@ private fun ProfileFileCard(
     if (pendingPasswordBytes != null) {
         AlertDialog(
             onDismissRequest = { pendingPasswordBytes = null },
+            icon = { Icon(NitrogenIcons.Lock, contentDescription = null) },
             title = { Text("Locked profile password") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2924,7 +4039,7 @@ private fun ProfileFileCard(
                         isError = passwordError != null,
                         supportingText = passwordError?.let { { Text(it) } },
                         visualTransformation = PasswordVisualTransformation(),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -2958,6 +4073,7 @@ private fun ProfileFileCard(
         val imported = pendingImport!!
         AlertDialog(
             onDismissRequest = { pendingImport = null },
+            icon = { Icon(NitrogenIcons.Import, contentDescription = null) },
             title = { Text("Replace current profile?") },
             text = {
                 Text(
@@ -2989,6 +4105,7 @@ private fun ProfileFileCard(
     if (showRemoveConfirm) {
         AlertDialog(
             onDismissRequest = { showRemoveConfirm = false },
+            icon = { Icon(NitrogenIcons.Delete, contentDescription = null) },
             title = { Text("Remove locked profile?") },
             text = {
                 Text(
@@ -3019,7 +4136,11 @@ private fun ProfileFileCard(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun LogsScreen(locked: Boolean = false) {
+private fun LogsScreen(
+    locked: Boolean = false,
+    snackbarHostState: SnackbarHostState? = null,
+) {
+    val logScope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val appLines by AppLog.lines.collectAsState()
@@ -3052,22 +4173,44 @@ private fun LogsScreen(locked: Boolean = false) {
                 title = "Logs",
                 subtitle = "Last ${AppLog.MAX_LINES} events · no secrets logged",
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
+            // Expressive floating toolbar: tonal pill container
+            // holding the log actions as one connected group.
+            Surface(
+                shape = RoundedCornerShape(30.dp),
+                color = colors.surfaceContainerHigh,
+                contentColor = colors.onSurface,
+                tonalElevation = 2.dp,
+                shadowElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(8.dp),
+            ) {
+                // Equal 52dp heights, single-line labels: "Copy logs"
+                // used to wrap to two lines and tower over Share.
+                PillButton(
+                    text = if (copied) "Copied" else "Copy logs",
+                    icon = if (copied) {
+                        NitrogenIcons.CheckCircle
+                    } else {
+                        NitrogenIcons.Copy
+                    },
+                    modifier = Modifier.weight(1.15f),
                     onClick = {
                         clipboard.setText(AnnotatedString(dumpAll()))
                         copied = true
+                        logScope.launch {
+                            snackbarHostState?.showSnackbar("Logs copied")
+                        }
                     },
-                    shape = NitrogenPillShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp),
-                ) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (copied) "Copied" else "Copy logs", fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
+                )
+                PillButton(
+                    text = "Share",
+                    icon = NitrogenIcons.Share,
+                    kind = PillKind.Tonal,
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -3078,25 +4221,24 @@ private fun LogsScreen(locked: Boolean = false) {
                             Intent.createChooser(intent, "Share logs"),
                         )
                     },
-                    shape = NitrogenPillShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp),
-                ) {
-                    Icon(Icons.Filled.Share, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Share", fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
+                )
+                FilledTonalIconButton(
                     onClick = {
                         AppLog.clear()
                         copied = false
+                        logScope.launch {
+                            snackbarHostState?.showSnackbar("Logs cleared")
+                        }
                     },
-                    shape = NitrogenPillShape,
-                    modifier = Modifier.height(52.dp),
+                    modifier = Modifier.size(52.dp),
                 ) {
-                    Icon(Icons.Filled.Delete, contentDescription = null)
+                    Icon(
+                        NitrogenIcons.Delete,
+                        contentDescription = "Clear logs",
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
+            }
             }
         }
         if (lines.isEmpty()) {
@@ -3141,19 +4283,7 @@ private fun LogsScreen(locked: Boolean = false) {
 private fun SectionHeader(icon: ImageVector, title: String) {
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(36.dp)
-                .background(colors.primaryContainer, RoundedCornerShape(14.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = colors.onPrimaryContainer,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        IconBadge(icon, size = 38.dp, shapeKey = title)
         Spacer(Modifier.width(12.dp))
         Text(
             title,
@@ -3165,11 +4295,15 @@ private fun SectionHeader(icon: ImageVector, title: String) {
 
 @Composable
 private fun SettingsCard(content: @Composable () -> Unit) {
-    Card(
+    OutlinedCard(
         Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.outlinedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
         ),
     ) {
         Column(
@@ -3205,35 +4339,77 @@ private sealed interface UpdateUiState {
 private fun UpdateSheet(
     initialInfo: UpdateInfo? = null,
     onDismiss: () -> Unit,
+    /** The cached offer turned out stale (already installed). */
+    onStaleOffer: () -> Unit = {},
+    /** Installer launched: parent clears the pill, re-checks on resume. */
+    onInstallLaunched: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Opened from the update pill: show the already-fetched update
-    // immediately instead of fetching again.
+    val colors = MaterialTheme.colorScheme
+    // Stale-offer guard: never present a cached offer without
+    // re-running isNewer against the installed build. A pill fetched
+    // before an install (same version now installed) opens as
+    // "up to date" and clears itself instead of offering itself again.
+    val initialIsFresh = initialInfo != null && Updater.isNewer(
+        initialInfo,
+        BuildConfig.VERSION_NAME,
+        BuildConfig.VERSION_CODE,
+    )
     var state by remember {
         mutableStateOf<UpdateUiState>(
-            if (initialInfo != null) {
-                UpdateUiState.Available(initialInfo)
-            } else {
-                UpdateUiState.Checking
+            when {
+                initialInfo == null -> UpdateUiState.Checking
+                initialIsFresh -> UpdateUiState.Available(initialInfo)
+                else -> UpdateUiState.UpToDate(initialInfo)
             },
         )
     }
     var retryKey by remember { mutableIntStateOf(0) }
 
+    LaunchedEffect(Unit) {
+        if (initialInfo != null && !initialIsFresh) onStaleOffer()
+    }
     LaunchedEffect(retryKey) {
-        if (retryKey == 0 && initialInfo != null) return@LaunchedEffect
+        if (retryKey == 0 && initialInfo != null) {
+            // Shown instantly from cache; silently re-validate against
+            // the channels and swap in fresher data (or clear a stale
+            // offer) — but never yank the sheet from under a download.
+            if (initialIsFresh) {
+                try {
+                    val fresh = Updater.checkLatest()
+                    if (state is UpdateUiState.Available) {
+                        when {
+                            fresh == null -> Unit // keep cached offer
+                            Updater.isNewer(
+                                fresh,
+                                BuildConfig.VERSION_NAME,
+                                BuildConfig.VERSION_CODE,
+                            ) -> state = UpdateUiState.Available(fresh)
+                            else -> {
+                                state = UpdateUiState.UpToDate(fresh)
+                                onStaleOffer()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Offline re-validation failure keeps the cached offer.
+                }
+            }
+            return@LaunchedEffect
+        }
         state = UpdateUiState.Checking
         state = try {
             val info = Updater.checkLatest()
             when {
-                // Nothing published yet: not an error.
                 info == null -> UpdateUiState.UpToDate(null)
                 Updater.isNewer(
                     info, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
-                ) ->
-                    UpdateUiState.Available(info)
-                else -> UpdateUiState.UpToDate(info)
+                ) -> UpdateUiState.Available(info)
+                else -> {
+                    onStaleOffer()
+                    UpdateUiState.UpToDate(info)
+                }
             }
         } catch (e: Exception) {
             UpdateUiState.Error(e.message ?: "Could not check for updates")
@@ -3244,246 +4420,567 @@ private fun UpdateSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        containerColor = colors.surfaceContainerLow,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                NitrogenLogoPremium(46.dp)
-                Spacer(Modifier.width(14.dp))
-                Column {
-                    Text(
-                        "App update",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
-                    Text(
-                        "Installed version ${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            when (val current = state) {
-                is UpdateUiState.Checking -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Text("Checking for updates…")
-                    }
-                }
-                is UpdateUiState.UpToDate -> {
-                    Text(
-                        if (current.info == null) {
-                            "No updates published yet — you're on the " +
-                                "latest build (${BuildConfig.VERSION_NAME})."
-                        } else {
-                            "You're up to date. Latest release is " +
-                                "${current.info.tagName}."
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Button(
-                        onClick = onDismiss,
-                        shape = NitrogenPillShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp),
-                    ) { Text("Done", fontWeight = FontWeight.Bold) }
-                }
-                is UpdateUiState.Error -> {
-                    Text(
-                        "Update check failed: ${current.message}",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            shape = NitrogenPillShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp),
-                        ) { Text("Close") }
-                        Button(
-                            onClick = { retryKey += 1 },
-                            shape = NitrogenPillShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp),
-                        ) { Text("Retry", fontWeight = FontWeight.Bold) }
-                    }
-                }
-                is UpdateUiState.Available -> {
-                    UpdateDetails(current.info)
-                    val asset = current.info.asset
-                    if (asset == null) {
-                        Text(
-                            "No installable APK for this device in this release.",
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    } else if (!Updater.canInstall(context)) {
-                        Text(
-                            "Allow Nitrogen Tunnel to install apps, then " +
-                                "come back and tap Download & Install.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Button(
-                            onClick = { Updater.openInstallPermissionSettings(context) },
-                            shape = NitrogenPillShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp),
-                        ) { Text("Allow installs", fontWeight = FontWeight.Bold) }
-                    }
-                    Button(
-                        onClick = {
-                            if (asset == null) return@Button
-                            scope.launch {
-                                state = UpdateUiState.Downloading(current.info, 0f)
-                                try {
-                                    val apk = Updater.download(context, asset) { progress ->
-                                        state = UpdateUiState.Downloading(
-                                            current.info,
-                                            progress,
-                                        )
-                                    }
-                                    if (Updater.signingCertMatches(context, apk) == false) {
-                                        AppLog.add(
-                                            "update",
-                                            "Downloaded v${current.info.version} " +
-                                                "(${current.info.channel} channel) but its " +
-                                                "signing key differs from the installed " +
-                                                "app; not launching installer",
-                                        )
-                                        state = UpdateUiState.CertMismatch(current.info)
+            AnimatedContent(
+                targetState = state,
+                transitionSpec = {
+                    (fadeIn(effectsSpring()) +
+                        slideInVertically(expressiveSpring()) { it / 10 } +
+                        scaleIn(expressiveSpring(), initialScale = 0.98f))
+                        .togetherWith(fadeOut(effectsSpring()))
+                },
+                // Key by state type: Downloading ticks must not
+                // re-run the entrance transition on every percent.
+                contentKey = { it::class },
+                label = "updateSheetState",
+            ) { current ->
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    when (current) {
+                        is UpdateUiState.Checking -> {
+                            UpdateHero(
+                                title = "Checking for updates",
+                                subtitle = "Installed version " +
+                                    BuildConfig.VERSION_NAME,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                MorphingLoadingIndicator(size = 46.dp)
+                                Text(
+                                    "Asking both update channels…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        is UpdateUiState.UpToDate -> {
+                            UpdateHero(
+                                title = "You're up to date",
+                                subtitle = "Installed version " +
+                                    BuildConfig.VERSION_NAME,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                IconBadge(
+                                    NitrogenIcons.CheckCircle,
+                                    size = 44.dp,
+                                )
+                                Text(
+                                    if (current.info == null) {
+                                        "No updates published yet — this is " +
+                                            "the latest build."
                                     } else {
-                                        AppLog.add(
-                                            "update",
-                                            "Downloaded v${current.info.version}, " +
-                                                "opening installer",
-                                        )
-                                        Updater.install(context, apk)
-                                        onDismiss()
-                                    }
-                                } catch (e: Exception) {
-                                    state = UpdateUiState.Error(
-                                        e.message ?: "Download failed",
+                                        "Latest release is " +
+                                            "${current.info.tagName}. " +
+                                            "Nothing newer to install."
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            PillButton(
+                                text = "Done",
+                                icon = NitrogenIcons.Check,
+                                height = 56.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onDismiss,
+                            )
+                        }
+                        is UpdateUiState.Error -> {
+                            UpdateHero(
+                                title = "Update check failed",
+                                subtitle = "Installed version " +
+                                    BuildConfig.VERSION_NAME,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                IconBadge(
+                                    NitrogenIcons.Error,
+                                    size = 44.dp,
+                                    container = colors.errorContainer,
+                                    content = colors.onErrorContainer,
+                                    accent = colors.errorContainer,
+                                )
+                                Text(
+                                    current.message,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                PillButton(
+                                    text = "Close",
+                                    kind = PillKind.Outlined,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onDismiss,
+                                )
+                                PillButton(
+                                    text = "Retry",
+                                    icon = NitrogenIcons.Refresh,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { retryKey += 1 },
+                                )
+                            }
+                        }
+                        is UpdateUiState.Available -> {
+                            UpdateDetails(current.info)
+                            val asset = current.info.asset
+                            if (asset == null) {
+                                Text(
+                                    "No installable APK for this device " +
+                                        "in this release.",
+                                    color = colors.error,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            } else if (!Updater.canInstall(context)) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(14.dp),
+                                ) {
+                                    IconBadge(
+                                        NitrogenIcons.Shield,
+                                        size = 44.dp,
+                                    )
+                                    Text(
+                                        "Allow Nitrogen Tunnel to install " +
+                                            "apps, then come back and tap " +
+                                            "Download & Install.",
+                                        style = MaterialTheme.typography
+                                            .bodyMedium,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
+                                PillButton(
+                                    text = "Allow installs",
+                                    icon = NitrogenIcons.Shield,
+                                    kind = PillKind.Tonal,
+                                    height = 54.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        Updater
+                                            .openInstallPermissionSettings(
+                                                context,
+                                            )
+                                    },
+                                )
                             }
-                        },
-                        enabled = asset != null,
-                        shape = NitrogenPillShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp),
-                    ) {
-                        Icon(Icons.Filled.Download, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Download & Install", fontWeight = FontWeight.Bold)
+                            PillButton(
+                                text = "Download & Install",
+                                icon = NitrogenIcons.Download,
+                                height = 58.dp,
+                                enabled = asset != null,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    if (asset == null) return@PillButton
+                                    scope.launch {
+                                        state = UpdateUiState.Downloading(
+                                            current.info,
+                                            0f,
+                                        )
+                                        try {
+                                            val apk = Updater.download(
+                                                context,
+                                                asset,
+                                            ) { progress ->
+                                                state =
+                                                    UpdateUiState.Downloading(
+                                                        current.info,
+                                                        progress,
+                                                    )
+                                            }
+                                            if (Updater.signingCertMatches(
+                                                    context,
+                                                    apk,
+                                                ) == false
+                                            ) {
+                                                AppLog.add(
+                                                    "update",
+                                                    "Downloaded " +
+                                                        "v${current.info.version} " +
+                                                        "(${current.info.channel} " +
+                                                        "channel) but its " +
+                                                        "signing key differs " +
+                                                        "from the installed " +
+                                                        "app; not launching " +
+                                                        "installer",
+                                                )
+                                                state = UpdateUiState
+                                                    .CertMismatch(current.info)
+                                            } else {
+                                                AppLog.add(
+                                                    "update",
+                                                    "Downloaded " +
+                                                        "v${current.info.version}, " +
+                                                        "opening installer",
+                                                )
+                                                Updater.install(context, apk)
+                                                onInstallLaunched()
+                                                onDismiss()
+                                            }
+                                        } catch (e: Exception) {
+                                            state = UpdateUiState.Error(
+                                                e.message
+                                                    ?: "Download failed",
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                            PillButton(
+                                text = "Later",
+                                kind = PillKind.Outlined,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onDismiss,
+                            )
+                        }
+                        is UpdateUiState.Downloading -> {
+                            UpdateDetails(current.info)
+                            val known = current.progress >= 0f
+                            val animatedProgress by animateFloatAsState(
+                                targetValue = if (known) {
+                                    current.progress.coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                },
+                                animationSpec = effectsSpring(),
+                                label = "downloadProgress",
+                            )
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (known) {
+                                        "${(animatedProgress * 100).toInt()}%"
+                                    } else {
+                                        "Downloading"
+                                    },
+                                    style = MaterialTheme.typography
+                                        .headlineMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    current.info.asset?.let { asset ->
+                                        if (asset.sizeBytes > 0 && known) {
+                                            "%.1f of %.1f MB".format(
+                                                animatedProgress *
+                                                    asset.sizeBytes /
+                                                    1024.0 / 1024.0,
+                                                asset.sizeBytes /
+                                                    1024.0 / 1024.0,
+                                            )
+                                        } else {
+                                            "Keep the app open"
+                                        }
+                                    } ?: "Keep the app open",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            if (known) {
+                                LinearProgressIndicator(
+                                    progress = { animatedProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(12.dp)
+                                        .clip(NitrogenPillShape),
+                                    color = colors.primary,
+                                    trackColor = colors.surfaceContainerHighest,
+                                    strokeCap = StrokeCap.Round,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(12.dp)
+                                        .clip(NitrogenPillShape),
+                                    color = colors.primary,
+                                    trackColor = colors.surfaceContainerHighest,
+                                    strokeCap = StrokeCap.Round,
+                                )
+                            }
+                            Text(
+                                "Downloading v${current.info.version} — " +
+                                    "the installer opens automatically " +
+                                    "when it finishes.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        is UpdateUiState.CertMismatch -> {
+                            UpdateDetails(current.info)
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                IconBadge(
+                                    NitrogenIcons.Error,
+                                    size = 44.dp,
+                                    container = colors.errorContainer,
+                                    content = colors.onErrorContainer,
+                                    accent = colors.errorContainer,
+                                )
+                                Text(
+                                    "This build is signed with a different " +
+                                        "key than the app on your phone " +
+                                        "(production vs CI channel), so " +
+                                        "Android cannot install it as an " +
+                                        "update. Uninstall the current app " +
+                                        "first, then install this build — " +
+                                        "or wait for an update on your " +
+                                        "installed channel.",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            PillButton(
+                                text = "Close",
+                                height = 56.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onDismiss,
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = NitrogenPillShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                    ) { Text("Later") }
-                }
-                is UpdateUiState.Downloading -> {
-                    UpdateDetails(current.info)
-                    if (current.progress >= 0f) {
-                        LinearProgressIndicator(
-                            progress = { current.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            "Downloading… ${(current.progress * 100).toInt()}%",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    } else {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(
-                            "Downloading…",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-                is UpdateUiState.CertMismatch -> {
-                    UpdateDetails(current.info)
-                    Text(
-                        "This build is signed with a different key than the " +
-                            "app installed on your phone (for example, a " +
-                            "production-signed install vs a CI debug build), " +
-                            "so Android cannot install it as an update. " +
-                            "Uninstall the current app first, then install " +
-                            "this build — or wait for an update on the same " +
-                            "channel as your installed app.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Button(
-                        onClick = onDismiss,
-                        shape = NitrogenPillShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp),
-                    ) { Text("Close", fontWeight = FontWeight.Bold) }
                 }
             }
         }
     }
 }
 
+/** Gradient hero for the updater sheet: logo, title, version line. */
+@Composable
+private fun UpdateHero(title: String, subtitle: String) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(HeroGradient),
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.16f),
+                            Color.Transparent,
+                        ),
+                        center = androidx.compose.ui.geometry.Offset(880f, -60f),
+                        radius = 500f,
+                    ),
+                ),
+        )
+        Row(
+            Modifier.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NitrogenLogoPremium(56.dp)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    // Emphasized headline for the updater hero.
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                NitrogenIcons.Update,
+                contentDescription = null,
+                tint = NitrogenBrand.Glow,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+}
+
+/** Manifest icon name -> glyph. Unknown names fall back to sparkles. */
+private fun whatsNewIcon(name: String): ImageVector = when (name.lowercase()) {
+    "speed" -> NitrogenIcons.Speed
+    "shield" -> NitrogenIcons.Shield
+    "palette" -> NitrogenIcons.Palette
+    "bug" -> NitrogenIcons.Bug
+    "update" -> NitrogenIcons.Update
+    "split" -> NitrogenIcons.Split
+    "lock" -> NitrogenIcons.Lock
+    "logs" -> NitrogenIcons.Logs
+    else -> NitrogenIcons.Sparkles // "sparkles" + unknown
+}
+
+/**
+ * Notes fallback for older manifests without a whatsNew array: split
+ * the plain notes into icon rows (bullet/line/sentence split, keyword
+ * icon, "Title — body" / "Title: body" split when present).
+ */
+private fun whatsNewFromNotes(notes: String): List<WhatsNewItem> {
+    val lines = notes.lines()
+        .map { it.trim().trimStart('-', '•', '*', ' ').trim() }
+        .filter { it.length > 3 }
+    val chunks = if (lines.size >= 2) {
+        lines
+    } else {
+        notes.split(Regex("(?<=[.!])\\s+"))
+            .map { it.trim() }
+            .filter { it.length > 3 }
+    }
+    return chunks.take(6).map { chunk ->
+        val lower = chunk.lowercase()
+        val icon = when {
+            "speed" in lower || "faster" in lower || "fast" in lower -> "speed"
+            "fix" in lower || "bug" in lower -> "bug"
+            "ui" in lower || "design" in lower || "material" in lower ||
+                "animation" in lower || "motion" in lower -> "palette"
+            "lock" in lower || "password" in lower -> "lock"
+            "log" in lower -> "logs"
+            "split" in lower || "arm" in lower -> "split"
+            "security" in lower || "shield" in lower ||
+                "dnssec" in lower -> "shield"
+            "update" in lower || "install" in lower -> "update"
+            else -> "sparkles"
+        }
+        val splitAt = listOf(" — ", " – ", ": ")
+            .map { chunk.indexOf(it) }
+            .firstOrNull { it in 4..60 }
+        if (splitAt != null) {
+            val sepLen = if (chunk[splitAt] == ':') 2 else 3
+            WhatsNewItem(
+                icon = icon,
+                title = chunk.substring(0, splitAt).trim(),
+                body = chunk.substring(splitAt + sepLen).trim()
+                    .replaceFirstChar { it.uppercase() },
+            )
+        } else {
+            WhatsNewItem(icon = icon, title = chunk, body = "")
+        }
+    }
+}
+
 @Composable
 private fun UpdateDetails(info: UpdateInfo) {
-    Text(
-        info.releaseName.ifBlank { info.tagName },
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.ExtraBold,
-    )
-    Text(
-        buildString {
-            append("New version ${info.version}")
-            append(" · ")
-            append(
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        UpdateHero(
+            title = info.releaseName.ifBlank {
+                "Nitrogen Tunnel ${info.version}"
+            },
+            subtitle = "New version ${info.version} · installed " +
+                BuildConfig.VERSION_NAME,
+        )
+        // Fact chips instead of one long wrapping metadata line.
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            MetaChip(
+                NitrogenIcons.Update,
+                "v${info.version}",
+            )
+            MetaChip(
+                NitrogenIcons.Refresh,
                 if (info.channel == Updater.CHANNEL_CI) {
                     "CI channel"
                 } else {
-                    "Production channel"
+                    "Production"
                 },
             )
             info.asset?.let { asset ->
-                append(" · ")
-                append(asset.name)
+                if (asset.abi.isNotBlank()) {
+                    MetaChip(NitrogenIcons.Bolt, asset.abi)
+                }
                 if (asset.sizeBytes > 0) {
-                    append(" · ")
-                    append("%.1f MB".format(asset.sizeBytes / 1024.0 / 1024.0))
+                    MetaChip(
+                        NitrogenIcons.Download,
+                        "%.1f MB".format(asset.sizeBytes / 1024.0 / 1024.0),
+                    )
                 }
             }
-        },
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    if (info.notes.isNotBlank()) {
-        Card(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
-        ) {
-            Text(
-                info.notes.trim(),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(16.dp),
-            )
+        }
+        // What's New: manifest items when published, notes-derived
+        // rows otherwise. Never a raw text wall.
+        val items = info.whatsNew.ifEmpty { whatsNewFromNotes(info.notes) }
+        if (items.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        NitrogenIcons.Sparkles,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "What's new",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                items.forEachIndexed { index, item ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .appear(index)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(colors.surfaceContainer)
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        IconBadge(whatsNewIcon(item.icon), size = 42.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (item.body.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    item.body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    if (index < items.lastIndex) {
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
         }
     }
 }

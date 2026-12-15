@@ -12,12 +12,13 @@ android {
         applicationId = "com.trigco.nitrogen"
         minSdk = 26
         targetSdk = 35
-        // Split-APK versioning: base code 19 for v0.8.8, per-ABI
+        // Split-APK versioning: base code 20 for v0.8.9, per-ABI
         // versionCode = base*10+digit (armeabi-v7a=1, arm64-v8a=2) so
-        // each ABI's APK updates over its own previous build. Next
-        // release: bump base to 20 (=> 201/202) and versionName.
+        // each ABI's APK updates over its own previous build
+        // (arm32=201, arm64=202). Next release: bump base to 21
+        // (=> 211/212) and versionName.
         // CI passes -Pabi=...; default is arm64-v8a.
-        val baseVersionCode = 19
+        val baseVersionCode = 20
         val abi = project.findProperty("abi") as String? ?: "arm64-v8a"
         val abiDigit = when (abi) {
             "armeabi-v7a" -> 1
@@ -27,7 +28,7 @@ android {
             )
         }
         versionCode = baseVersionCode * 10 + abiDigit
-        versionName = "0.8.8"
+        versionName = "0.8.9"
         buildConfigField("String", "ABI", "\"$abi\"")
         ndk {
             abiFilters += abi
