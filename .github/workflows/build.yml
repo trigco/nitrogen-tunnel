@@ -1,16 +1,16 @@
-name: Build APKs (debug-signed release, arm64+arm32)
+name: Build APKs (ci-signed release, arm64+arm32)
 
 # CI build: R8/shrunk split APKs (arm64-v8a + armeabi-v7a) signed
-# with the DEBUG key. The production keystore never enters CI, so
-# these APKs will not install over a production-signed build
-# (uninstall first). They DO install over previous debug-signed CI
-# builds: the debug keystore is cached (stable cert) and per-ABI
-# versionCodes increase each release (base*10+digit, see
-# app/build.gradle.kts).
+# with the stable custom CI key. The production keystore never
+# enters CI, so these APKs will not install over a
+# production-signed build (uninstall first). They DO install over
+# previous ci-signed CI builds: the signing cert is stable and
+# per-ABI versionCodes increase each release (base*10+digit, see
+# app/build.gradle.kts). A one-time uninstall is needed when
+# upgrading from a previous debug-signed build.
 #
 # Both ABIs build in ONE job on one runner so they are guaranteed
-# the same signing cert (parallel matrix jobs could each generate a
-# different debug keystore on first run).
+# the same signing cert.
 #
 # Publishes a prerelease tagged ci-latest holding both APKs plus
 # update.json (the in-app updater's manifest for this CI channel).
@@ -99,8 +99,8 @@ jobs:
           {
             echo "VERSION=$version"
             echo "BASE_VERSION_CODE=$base"
-            echo "ARM64_APK=nitrogen-tunnel-v$version-arm64-debug-signed.apk"
-            echo "ARM32_APK=nitrogen-tunnel-v$version-arm32-debug-signed.apk"
+            echo "ARM64_APK=nitrogen-tunnel-v$version-arm64-ci-signed.apk"
+            echo "ARM32_APK=nitrogen-tunnel-v$version-arm32-ci-signed.apk"
           } >> "$GITHUB_ENV"
           echo "Version $version, base code $base (arm32=$((base*10+1)), arm64=$((base*10+2)))"
 
@@ -112,12 +112,6 @@ jobs:
           export PATH="$HOME/go/bin:$JAVA_HOME/bin:$PATH"
           command -v javac
           mkdir -p app/libs
-
-      - name: Cache debug keystore
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: nitrogen-debug-keystore-v1
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -197,17 +191,19 @@ jobs:
           manifest = {
               "version": version,
               "notes": (
-                  f"Nitrogen Tunnel v{version} — debug-signed CI channel "
+                  f"Nitrogen Tunnel v{version} — ci-signed CI channel "
                   "build (arm64 + arm32 split APKs). Installs over previous "
-                  "debug-signed CI builds; will not install over a "
-                  "production-signed build (uninstall first)."
+                  "ci-signed CI builds; a one-time uninstall is needed "
+                  "from a debug-signed build, and it will not install "
+                  "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "logs", "title": "Organized logs", "body": "Logs are now grouped and color-coded with Tunnel, Engine and Error filters."},
-                  {"icon": "palette", "title": "Dynamic color by default", "body": "Android 12+ now uses harmonized dynamic color automatically, including the home hero."},
-                  {"icon": "sparkles", "title": "Cleaner home & navigation", "body": "Fixed connect ring borders, bottom navigation spacing and truncated labels."},
-                  {"icon": "bug", "title": "Records screen fixed", "body": "Compact header, no overlapping tiles, and segmented labels that fit."},
-                  {"icon": "shield", "title": "Clearer selected states", "body": "Stronger tonal separation between accent, chips and pills."},
+                  {"icon": "update", "title": "Updater sheet fixed + auto on open", "body": "The update sheet now opens automatically and displays correctly."},
+                  {"icon": "palette", "title": "13 color presets", "body": "Choose from 13 color presets to personalize the app theme."},
+                  {"icon": "shield", "title": "Stable custom signing key (one-time uninstall)", "body": "CI builds now use a stable custom signing key, so a one-time uninstall is needed when upgrading from the previous build."},
+                  {"icon": "speed", "title": "Robi resolvers + fetch local DNS", "body": "Added Robi resolvers and an option to fetch your local DNS."},
+                  {"icon": "sparkles", "title": "Expressive segmented + tinted cards", "body": "Segmented controls and tinted cards now use a more expressive style."},
+                  {"icon": "bug", "title": "Network band tool in Settings Tools", "body": "A new network band tool is available under Settings Tools."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
@@ -223,7 +219,7 @@ jobs:
       - name: Upload APK + update.json artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: nitrogen-tunnel-v${{ env.VERSION }}-debug-signed
+          name: nitrogen-tunnel-v${{ env.VERSION }}-ci-signed
           path: |
             ${{ env.ARM64_APK }}
             ${{ env.ARM32_APK }}
@@ -242,6 +238,6 @@ jobs:
             "$ARM64_APK" "$ARM32_APK" update.json \
             --prerelease \
             --target "$GITHUB_SHA" \
-            --title "Nitrogen Tunnel v$VERSION (CI, debug-signed)" \
-            --notes "Debug-signed CI channel build of Nitrogen Tunnel v$VERSION: arm64-v8a and armeabi-v7a split APKs plus update.json for the in-app updater. Installs over previous debug-signed CI builds; will not install over a production-signed build (uninstall first)."
+            --title "Nitrogen Tunnel v$VERSION (CI, ci-signed)" \
+            --notes "ci-signed CI channel build of Nitrogen Tunnel v$VERSION: arm64-v8a and armeabi-v7a split APKs plus update.json for the in-app updater. Installs over previous ci-signed CI builds; a one-time uninstall is needed from a debug-signed build, and it will not install over a production-signed build (uninstall first)."
           gh release view ci-latest
