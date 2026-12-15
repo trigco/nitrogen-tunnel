@@ -1,8 +1,19 @@
-name: Build APK (debug-signed release)
+name: Build APKs (debug-signed release, arm64+arm32)
 
-# CI build: R8/shrunk arm64 release APK signed with the DEBUG key.
-# The production keystore never enters CI, so this APK will not
-# install over a production-signed build (uninstall first).
+# CI build: R8/shrunk split APKs (arm64-v8a + armeabi-v7a) signed
+# with the DEBUG key. The production keystore never enters CI, so
+# these APKs will not install over a production-signed build
+# (uninstall first). They DO install over previous debug-signed CI
+# builds: the debug keystore is cached (stable cert) and per-ABI
+# versionCodes increase each release (base*10+digit, see
+# app/build.gradle.kts).
+#
+# Both ABIs build in ONE job on one runner so they are guaranteed
+# the same signing cert (parallel matrix jobs could each generate a
+# different debug keystore on first run).
+#
+# Publishes a prerelease tagged ci-latest holding both APKs plus
+# update.json (the in-app updater's manifest for this CI channel).
 # It does not touch latest.json or any production update channel.
 
 on:
@@ -11,11 +22,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -75,22 +86,32 @@ jobs:
           done
           ls -lh "$fontdir"
 
-      - name: Build Go core AAR (gomobile, android/arm64)
+      - name: Derive version from build.gradle.kts
+        run: |
+          set -euo pipefail
+          gradle_file=app/build.gradle.kts
+          version=$(grep -oE 'versionName = "[^"]+"' "$gradle_file" | head -1 | cut -d'"' -f2)
+          base=$(grep -oE 'baseVersionCode = [0-9]+' "$gradle_file" | head -1 | grep -oE '[0-9]+$')
+          if [ -z "$version" ] || [ -z "$base" ]; then
+            echo "Could not parse versionName/baseVersionCode from $gradle_file" >&2
+            exit 1
+          fi
+          {
+            echo "VERSION=$version"
+            echo "BASE_VERSION_CODE=$base"
+            echo "ARM64_APK=nitrogen-tunnel-v$version-arm64-debug-signed.apk"
+            echo "ARM32_APK=nitrogen-tunnel-v$version-arm32-debug-signed.apk"
+          } >> "$GITHUB_ENV"
+          echo "Version $version, base code $base (arm32=$((base*10+1)), arm64=$((base*10+2)))"
+
+      - name: Install gomobile
         run: |
           set -euo pipefail
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
           export PATH="$HOME/go/bin:$JAVA_HOME/bin:$PATH"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           command -v javac
           mkdir -p app/libs
-          cd vaydns
-          gomobile bind -target=android/arm64 -androidapi 26 \
-            -ldflags "-s -w" \
-            -o ../app/libs/vaydns.aar ./mobile
-          cd ..
-          rm -f app/libs/*-sources.jar
-          ls -lh app/libs/
 
       - name: Cache debug keystore
         uses: actions/cache@v4
@@ -103,25 +124,117 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build release APK (debug-signed, arm64)
+      - name: Build arm64 APK (gomobile android/arm64, -Pabi=arm64-v8a)
         run: |
           set -euo pipefail
+          export PATH="$HOME/go/bin:$JAVA_HOME/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          rm -f app/libs/vaydns.aar app/libs/*-sources.jar
+          (cd vaydns && gomobile bind -target=android/arm64 -androidapi 26 \
+            -ldflags "-s -w" \
+            -o ../app/libs/vaydns.aar ./mobile)
+          rm -f app/libs/*-sources.jar
+          ls -lh app/libs/
           gradle assembleRelease --no-daemon -Pabi=arm64-v8a
-          ls -lh app/build/outputs/apk/release/
+          cp app/build/outputs/apk/release/app-release.apk "$ARM64_APK"
+          ls -lh "$ARM64_APK"
+          stat -c 'APK size bytes: %s' "$ARM64_APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$ARM64_APK" | head -5
 
-      - name: Rename, verify signature, report size
+      - name: Build arm32 APK (gomobile android/arm, -Pabi=armeabi-v7a)
         run: |
           set -euo pipefail
-          src=app/build/outputs/apk/release/app-release.apk
-          dst=nitrogen-tunnel-v0.8.7-arm64-debug-signed.apk
-          cp "$src" "$dst"
-          ls -lh "$dst"
-          stat -c 'APK size bytes: %s' "$dst"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$dst" | head -5
+          export PATH="$HOME/go/bin:$JAVA_HOME/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          rm -f app/libs/vaydns.aar app/libs/*-sources.jar
+          (cd vaydns && gomobile bind -target=android/arm -androidapi 26 \
+            -ldflags "-s -w" \
+            -o ../app/libs/vaydns.aar ./mobile)
+          rm -f app/libs/*-sources.jar
+          ls -lh app/libs/
+          gradle clean assembleRelease --no-daemon -Pabi=armeabi-v7a
+          cp app/build/outputs/apk/release/app-release.apk "$ARM32_APK"
+          ls -lh "$ARM32_APK"
+          stat -c 'APK size bytes: %s' "$ARM32_APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$ARM32_APK" | head -5
 
-      - name: Upload APK artifact
+      - name: Verify both APKs share the same signing certificate
+        run: |
+          set -euo pipefail
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          cert64=$("$signer" verify --print-certs "$ARM64_APK" | grep -i 'SHA-256 digest' | head -1)
+          cert32=$("$signer" verify --print-certs "$ARM32_APK" | grep -i 'SHA-256 digest' | head -1)
+          echo "arm64: $cert64"
+          echo "arm32: $cert32"
+          if [ -z "$cert64" ] || [ "$cert64" != "$cert32" ]; then
+            echo "Signing certificates differ between ABIs!" >&2
+            exit 1
+          fi
+
+      - name: Generate update.json
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os
+
+          version = os.environ["VERSION"]
+          base = int(os.environ["BASE_VERSION_CODE"])
+          repo = os.environ["REPO"]
+
+          def asset(name, version_code):
+              with open(name, "rb") as f:
+                  data = f.read()
+              return {
+                  "name": name,
+                  "url": f"https://github.com/{repo}/releases/download/ci-latest/{name}",
+                  "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "versionCode": version_code,
+              }
+
+          manifest = {
+              "version": version,
+              "notes": (
+                  f"Nitrogen Tunnel v{version} — debug-signed CI channel "
+                  "build (arm64 + arm32 split APKs). Installs over previous "
+                  "debug-signed CI builds; will not install over a "
+                  "production-signed build (uninstall first)."
+              ),
+              "assets": {
+                  "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
+                  "armeabi-v7a": asset(os.environ["ARM32_APK"], base * 10 + 1),
+              },
+          }
+          with open("update.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload APK + update.json artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: nitrogen-tunnel-v0.8.7-arm64-debug-signed
-          path: nitrogen-tunnel-v0.8.7-arm64-debug-signed.apk
+          name: nitrogen-tunnel-v${{ env.VERSION }}-debug-signed
+          path: |
+            ${{ env.ARM64_APK }}
+            ${{ env.ARM32_APK }}
+            update.json
           if-no-files-found: error
+
+      - name: Publish ci-latest prerelease
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release delete ci-latest --yes --cleanup-tag || true
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/ci-latest" || true
+          gh release create ci-latest \
+            "$ARM64_APK" "$ARM32_APK" update.json \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Nitrogen Tunnel v$VERSION (CI, debug-signed)" \
+            --notes "Debug-signed CI channel build of Nitrogen Tunnel v$VERSION: arm64-v8a and armeabi-v7a split APKs plus update.json for the in-app updater. Installs over previous debug-signed CI builds; will not install over a production-signed build (uninstall first)."
+          gh release view ci-latest
