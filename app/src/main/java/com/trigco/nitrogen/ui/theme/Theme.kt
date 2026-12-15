@@ -14,7 +14,11 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ColorScheme
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
@@ -219,6 +223,7 @@ object ThemePrefs {
     private const val PREFS = "nitrogen_ui"
     private const val KEY_MODE = "theme_mode"
     private const val KEY_DYNAMIC = "dynamic_color"
+    private const val KEY_PRESET = "color_preset"
 
     fun loadMode(context: Context): ThemeMode {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -250,6 +255,31 @@ object ThemePrefs {
             .edit()
             .putString(KEY_MODE, mode.name)
             .putBoolean(KEY_DYNAMIC, dynamicColor)
+            .apply()
+    }
+
+    /**
+     * Color preset choice. Migration: no preset key yet -> the old
+     * dynamic-color boolean decides (on = Dynamic wallpaper, off =
+     * Nitrogen Emerald brand), preserving the v0.8.10 default
+     * (dynamic on Android 12+).
+     */
+    fun loadPreset(context: Context): ColorPreset {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PRESET, null)
+        return ColorPreset.entries.firstOrNull { it.name == raw }
+            ?: if (loadDynamic(context)) {
+                ColorPreset.Dynamic
+            } else {
+                ColorPreset.NitrogenEmerald
+            }
+    }
+
+    fun savePreset(context: Context, preset: ColorPreset) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PRESET, preset.name)
+            .putBoolean(KEY_DYNAMIC, preset == ColorPreset.Dynamic)
             .apply()
     }
 }
@@ -292,10 +322,57 @@ private fun ColorScheme.harmonizedToBrand(): ColorScheme = copy(
     surfaceTint = surfaceTint.harmonizedToBrand(),
 )
 
+/**
+ * Whole-scheme color morph: every role animates to the new preset
+ * on a soft spring, so picking a preset sweeps the entire app
+ * (hero, chips, nav, sheets, snackbars) through the new palette
+ * instead of snapping. First composition starts at the target
+ * (animateColorAsState initial = target), so no launch animation.
+ */
+@Composable
+private fun ColorScheme.animated(): ColorScheme {
+    val spec = spring<Color>(
+        dampingRatio = 0.85f,
+        stiffness = Spring.StiffnessLow,
+    )
+    @Composable
+    fun role(target: Color): Color =
+        animateColorAsState(target, spec, label = "presetMorph").value
+    return copy(
+        primary = role(primary), onPrimary = role(onPrimary),
+        primaryContainer = role(primaryContainer),
+        onPrimaryContainer = role(onPrimaryContainer),
+        secondary = role(secondary), onSecondary = role(onSecondary),
+        secondaryContainer = role(secondaryContainer),
+        onSecondaryContainer = role(onSecondaryContainer),
+        tertiary = role(tertiary), onTertiary = role(onTertiary),
+        tertiaryContainer = role(tertiaryContainer),
+        onTertiaryContainer = role(onTertiaryContainer),
+        error = role(error), onError = role(onError),
+        errorContainer = role(errorContainer),
+        onErrorContainer = role(onErrorContainer),
+        background = role(background), onBackground = role(onBackground),
+        surface = role(surface), onSurface = role(onSurface),
+        surfaceVariant = role(surfaceVariant),
+        onSurfaceVariant = role(onSurfaceVariant),
+        surfaceContainerLowest = role(surfaceContainerLowest),
+        surfaceContainerLow = role(surfaceContainerLow),
+        surfaceContainer = role(surfaceContainer),
+        surfaceContainerHigh = role(surfaceContainerHigh),
+        surfaceContainerHighest = role(surfaceContainerHighest),
+        surfaceDim = role(surfaceDim), surfaceBright = role(surfaceBright),
+        surfaceTint = role(surfaceTint),
+        outline = role(outline), outlineVariant = role(outlineVariant),
+        inverseSurface = role(inverseSurface),
+        inverseOnSurface = role(inverseOnSurface),
+        inversePrimary = role(inversePrimary), scrim = role(scrim),
+    )
+}
+
 @Composable
 fun NitrogenTheme(
     mode: ThemeMode = ThemeMode.System,
-    dynamicColor: Boolean = true,
+    preset: ColorPreset = ColorPreset.Dynamic,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (mode) {
@@ -304,8 +381,8 @@ fun NitrogenTheme(
         ThemeMode.Dark -> true
     }
     val context = LocalContext.current
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+    val targetScheme = presetScheme(preset, darkTheme) ?: when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
             (if (darkTheme) {
                 dynamicDarkColorScheme(context)
             } else {
@@ -314,6 +391,7 @@ fun NitrogenTheme(
         darkTheme -> NitrogenDark
         else -> NitrogenLight
     }
+    val colorScheme = targetScheme.animated()
     // Keep system-bar icons readable when the user forces Light/Dark
     // against the system setting (edge-to-edge draws behind them).
     val view = LocalView.current

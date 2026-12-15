@@ -38,6 +38,16 @@ object AppLog {
         _lines.value = emptyList()
     }
 
+    /**
+     * Undo a clear: put [snapshot] back in front of any lines logged
+     * since the clear, keeping the ring bound.
+     */
+    @Synchronized
+    fun restore(snapshot: List<String>) {
+        if (snapshot.isEmpty()) return
+        _lines.value = (snapshot + _lines.value).takeLast(MAX_LINES)
+    }
+
     fun dump(): String = _lines.value.joinToString("\n")
 }
 

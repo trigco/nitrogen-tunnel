@@ -17,6 +17,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.theme.NitrogenTheme
 import com.trigco.nitrogen.ui.theme.ThemeMode
+import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.ThemePrefs
 
 class MainActivity : ComponentActivity() {
@@ -63,21 +64,24 @@ class MainActivity : ComponentActivity() {
         // Saved appearance (Brand/Dynamic + Light/Dark/System) read
         // synchronously so the first frame already uses it.
         val initialMode = ThemePrefs.loadMode(this)
-        val initialDynamic = ThemePrefs.loadDynamic(this)
+        val initialPreset = ThemePrefs.loadPreset(this)
         setContent {
             var themeMode by remember { mutableStateOf(initialMode) }
-            var dynamicColor by remember { mutableStateOf(initialDynamic) }
-            NitrogenTheme(mode = themeMode, dynamicColor = dynamicColor) {
+            var colorPreset by remember { mutableStateOf(initialPreset) }
+            NitrogenTheme(mode = themeMode, preset = colorPreset) {
                 NitrogenApp(
                     themeMode = themeMode,
-                    dynamicColor = dynamicColor,
+                    colorPreset = colorPreset,
                     onThemeModeChange = { mode: ThemeMode ->
                         themeMode = mode
-                        ThemePrefs.save(this, mode, dynamicColor)
+                        ThemePrefs.save(
+                            this, mode,
+                            colorPreset == ColorPreset.Dynamic,
+                        )
                     },
-                    onDynamicColorChange = { dynamic: Boolean ->
-                        dynamicColor = dynamic
-                        ThemePrefs.save(this, themeMode, dynamic)
+                    onColorPresetChange = { preset: ColorPreset ->
+                        colorPreset = preset
+                        ThemePrefs.savePreset(this, preset)
                     },
                 )
             }

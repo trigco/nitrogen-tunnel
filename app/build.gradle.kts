@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -12,13 +14,13 @@ android {
         applicationId = "com.trigco.nitrogen"
         minSdk = 26
         targetSdk = 35
-        // Split-APK versioning: base code 21 for v0.8.10, per-ABI
+        // Split-APK versioning: base code 22 for v0.8.11, per-ABI
         // versionCode = base*10+digit (armeabi-v7a=1, arm64-v8a=2) so
         // each ABI's APK updates over its own previous build
-        // (arm32=211, arm64=212). Next release: bump base to 22
-        // (=> 221/222) and versionName.
+        // (arm32=221, arm64=222). Next release: bump base to 23
+        // (=> 231/232) and versionName.
         // CI passes -Pabi=...; default is arm64-v8a.
-        val baseVersionCode = 21
+        val baseVersionCode = 22
         val abi = project.findProperty("abi") as String? ?: "arm64-v8a"
         val abiDigit = when (abi) {
             "armeabi-v7a" -> 1
@@ -28,7 +30,7 @@ android {
             )
         }
         versionCode = baseVersionCode * 10 + abiDigit
-        versionName = "0.8.10"
+        versionName = "0.8.11"
         buildConfigField("String", "ABI", "\"$abi\"")
         ndk {
             abiFilters += abi
@@ -44,6 +46,33 @@ android {
         ?.let { rootProject.file(it) }
         ?.takeIf { it.exists() }
     signingConfigs {
+        // Dedicated CI signing key (v0.8.11, owner-approved): committed
+        // at repo root so the CI certificate is stable forever — the
+        // old cached debug keystore could rotate on cache eviction and
+        // break in-app updates. CI-only key, password below is not a
+        // real secret (like the Android debug password); it is NOT the
+        // production keystore, which never enters git or CI.
+        create("ci") {
+            // The GitHub connector cannot push binary files, so the
+            // keystore also lives in git as ci-signing.keystore.b64
+            // (same bytes, base64 text). Materialize it here when the
+            // binary is absent (fresh CI checkout); a real
+            // ci-signing.keystore, when present, takes precedence.
+            val ciKeystore = rootProject.file("ci-signing.keystore")
+            if (!ciKeystore.exists()) {
+                val b64 = rootProject.file("ci-signing.keystore.b64")
+                if (b64.exists()) {
+                    ciKeystore.writeBytes(
+                        Base64.getMimeDecoder()
+                            .decode(b64.readText()),
+                    )
+                }
+            }
+            storeFile = ciKeystore
+            storePassword = "nitrogen-ci"
+            keyAlias = "nitrogen-ci"
+            keyPassword = "nitrogen-ci"
+        }
         if (nitrogenKeystore != null) {
             create("nitrogen") {
                 storeFile = nitrogenKeystore
@@ -64,10 +93,12 @@ android {
             if (nitrogenKeystore != null) {
                 signingConfig = signingConfigs.getByName("nitrogen")
             } else {
-                // No production keystore (e.g. CI): sign release with the
-                // debug key so the APK is installable for testing. This
-                // build will NOT install over a production-signed build.
-                signingConfig = signingConfigs.getByName("debug")
+                // No production keystore (CI / local verification): sign
+                // release with the committed CI key. Installs over
+                // previous ci-signed builds forever (stable cert); will
+                // NOT install over production- or debug-signed builds
+                // (one-time uninstall when switching channels).
+                signingConfig = signingConfigs.getByName("ci")
             }
             isMinifyEnabled = true
             isShrinkResources = true

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.trigco.nitrogen.model.ResolverEntry
+import com.trigco.nitrogen.model.Resolvers
 import com.trigco.nitrogen.model.TunnelProfile
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -54,7 +55,10 @@ class ProfileStore(context: Context) {
             domain = prefs[Keys.domain] ?: defaults.domain,
             publicKey = prefs[Keys.publicKey] ?: defaults.publicKey,
             resolver = prefs[Keys.resolver] ?: defaults.resolver,
-            resolvers = decodeResolvers(prefs[Keys.resolversJson]) ?: defaults.resolvers,
+            resolvers = Resolvers.mergeBuiltIns(
+                decodeResolvers(prefs[Keys.resolversJson])
+                    ?: defaults.resolvers,
+            ),
             selectedResolvers = prefs[Keys.selectedResolvers] ?: defaults.selectedResolvers,
             transport = enumOrDefault(prefs[Keys.transport], defaults.transport),
             mode = enumOrDefault(prefs[Keys.mode], defaults.mode),
@@ -97,7 +101,8 @@ class ProfileStore(context: Context) {
                 JSONObject()
                     .put("name", entry.name)
                     .put("address", entry.address)
-                    .put("custom", entry.custom),
+                    .put("custom", entry.custom)
+                    .put("group", entry.group),
             )
         }
         return array.toString()
@@ -115,6 +120,7 @@ class ProfileStore(context: Context) {
                             name = obj.optString("name"),
                             address = obj.optString("address"),
                             custom = obj.optBoolean("custom", false),
+                            group = obj.optString("group"),
                         ),
                     )
                 }

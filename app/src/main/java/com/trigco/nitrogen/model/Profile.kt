@@ -9,6 +9,8 @@ data class ResolverEntry(
     val address: String,
     /** True for user-added resolvers (deletable); false for built-in presets. */
     val custom: Boolean = false,
+    /** Built-in group label (e.g. "Robi"); empty for public/custom. */
+    val group: String = "",
 )
 
 data class TunnelProfile(
@@ -80,16 +82,59 @@ const val MTU_MAX = 1400
 val MTU_OPTIONS = listOf(MTU_AUTO, 512, 1000, 1232, 1400)
 
 object Resolvers {
-    val presets = listOf(
-        "8.8.8.8" to "Google",
-        "8.8.4.4" to "Google secondary",
-        "1.1.1.1" to "Cloudflare",
-        "1.0.0.1" to "Cloudflare secondary",
-        "9.9.9.9" to "Quad9",
-        "208.67.222.222" to "OpenDNS",
-        "94.140.14.14" to "AdGuard",
+    /**
+     * Built-in resolvers grouped for easy extension: add a group (or
+     * an entry to one) here and it appears in the Resolvers tab,
+     * selectable in the rotation and primary-able like any other.
+     * Order is display order. Addresses are the identity — saved
+     * selections reference addresses, so never reuse an address for
+     * a different resolver.
+     */
+    val groups: List<Pair<String, List<Pair<String, String>>>> = listOf(
+        "Public" to listOf(
+            "8.8.8.8" to "Google",
+            "8.8.4.4" to "Google secondary",
+            "1.1.1.1" to "Cloudflare",
+            "1.0.0.1" to "Cloudflare secondary",
+            "9.9.9.9" to "Quad9",
+            "208.67.222.222" to "OpenDNS",
+            "94.140.14.14" to "AdGuard",
+        ),
+        // Robi (BD carrier) resolvers, owner-supplied 2026-12-15.
+        // Local/carrier resolvers go through the same striping and
+        // no-data failover logic as any selected resolver.
+        "Robi" to listOf(
+            "58.145.191.174" to "Robi1",
+            "58.145.184.102" to "Robi2",
+            "103.25.250.54" to "Robi3",
+        ),
     )
 
-    val presetEntries: List<ResolverEntry> =
-        presets.map { (address, name) -> ResolverEntry(name = name, address = address) }
+    val presets: List<Pair<String, String>> =
+        groups.flatMap { (_, entries) -> entries }
+
+    val presetEntries: List<ResolverEntry> = groups.flatMap { (group, entries) ->
+        entries.map { (address, name) ->
+            ResolverEntry(
+                name = name,
+                address = address,
+                group = if (group == "Public") "" else group,
+            )
+        }
+    }
+
+    /**
+     * Merge current built-ins into a saved/imported resolver list:
+     * built-ins always present (new ones like Robi appear for
+     * existing installs), user customs preserved after them, a saved
+     * custom duplicating a built-in address collapses into the
+     * built-in. Selection (by address) is untouched.
+     */
+    fun mergeBuiltIns(saved: List<ResolverEntry>): List<ResolverEntry> {
+        val builtInAddresses = presetEntries.map { it.address }.toSet()
+        val customs = saved.filter {
+            it.custom && it.address !in builtInAddresses
+        }.distinctBy { it.address }
+        return presetEntries + customs
+    }
 }

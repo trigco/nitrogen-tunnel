@@ -12,9 +12,13 @@
 app/libs/*.aar
 gradle/wrapper/gradle-wrapper.jar
 
-# Signing secrets: never commit
+# Signing secrets: never commit (production keystore stays out).
 *.keystore
 *.jks
+# Exception, owner-approved 2026-12-15: dedicated CI-only signing key
+# (public repo, password in build.gradle.kts, NOT the production key)
+# so CI cert never rotates when the debug-keystore cache is evicted.
+!ci-signing.keystore
 keystore.properties
 
 # Generated logo source artwork (processed assets are committed)

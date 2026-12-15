@@ -338,6 +338,7 @@ object ProfileNit {
                     "name" to entry.name,
                     "address" to entry.address,
                     "custom" to entry.custom,
+                    "group" to entry.group,
                 )
             },
             "selectedResolvers" to profile.selectedResolvers.toList(),
@@ -377,6 +378,7 @@ object ProfileNit {
                         ?.takeIf { it.isNotEmpty() } ?: address,
                     address = address,
                     custom = entry["custom"] as? Boolean ?: false,
+                    group = (entry["group"] as? String)?.trim().orEmpty(),
                 )
             }
             ?.distinctBy { it.address.lowercase() }
@@ -405,6 +407,9 @@ object ProfileNit {
             domain = domain,
             publicKey = publicKey.lowercase(),
             resolver = resolver,
+            // Keep the imported list exactly as authored (locked
+            // profiles included); built-ins merge in on next load
+            // via ProfileStore.
             resolvers = resolvers.ifEmpty {
                 listOf(ResolverEntry(name = resolver, address = resolver, custom = true))
             },

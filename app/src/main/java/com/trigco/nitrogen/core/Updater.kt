@@ -69,7 +69,7 @@ data class UpdateInfo(
  *    so production APKs are served from the CDN.
  *  - **ci**: the rolling `ci-latest` GitHub Release of
  *    trigco/nitrogen-tunnel, which publishes an `update.json` manifest
- *    with one debug-signed APK per ABI (arm64-v8a / armeabi-v7a), each
+ *    with one ci-signed APK per ABI (arm64-v8a / armeabi-v7a), each
  *    with its own per-ABI versionCode and SHA-256.
  *
  * [checkLatest] queries BOTH channels and offers whichever is newer
@@ -264,7 +264,7 @@ object Updater {
      * {"version":"0.8.9","notes":"...",
      *  "whatsNew":[{"icon":"sparkles","title":"...","body":"..."}],
      *  "assets":{
-     *   "arm64-v8a":{"name":"...-arm64-debug-signed.apk","url":"https://...",
+     *   "arm64-v8a":{"name":"...-arm64-ci-signed.apk","url":"https://...",
      *     "size":123,"sha256":"...","versionCode":192},
      *   "armeabi-v7a":{...,"versionCode":191}}}
      *
