@@ -1,23 +1,25 @@
-name: Build APK
+name: Build APK (debug-signed release)
+
+# CI build: R8/shrunk arm64 release APK signed with the DEBUG key.
+# The production keystore never enters CI, so this APK will not
+# install over a production-signed build (uninstall first).
+# It does not touch latest.json or any production update channel.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - abi: arm64-v8a
-            gomobile_target: android/arm64
-            artifact: nitrogen-tunnel-arm64-apk
-          - abi: armeabi-v7a
-            gomobile_target: android/arm
-            artifact: nitrogen-tunnel-arm32-apk
     steps:
       - name: Checkout app
         uses: actions/checkout@v4
@@ -28,38 +30,98 @@ jobs:
           repository: trigco/vaydns
           path: vaydns
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-
-      - name: Build Go core AAR (gomobile, ${{ matrix.abi }})
-        run: |
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
-          export PATH="$HOME/go/bin:$PATH"
-          mkdir -p app/libs
-          cd vaydns
-          gomobile bind -target=${{ matrix.gomobile_target }} -androidapi 26 \
-            -o ../app/libs/vaydns.aar ./mobile
-          ls -lh ../app/libs/
-
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Go 1.26.3
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.3"
+          cache-dependency-path: vaydns/go.sum
+
+      - name: Set up Android SDK + NDK r27c
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;27.2.12479018
+
+      - name: Ensure Plus Jakarta Sans fonts
+        run: |
+          set -euo pipefail
+          fontdir=app/src/main/res/font
+          mkdir -p "$fontdir"
+          if [ -f "$fontdir/plus_jakarta_sans_regular.ttf" ]; then
+            echo "Fonts already in repo, skipping download."
+            ls -lh "$fontdir"
+            exit 0
+          fi
+          css=$(curl -fsSL -A "Mozilla/5.0" \
+            "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap")
+          echo "$css"
+          mapfile -t urls < <(echo "$css" | grep -oE 'https://[^)]+\.ttf')
+          names=(regular medium semibold bold extrabold)
+          if [ "${#urls[@]}" -ne 5 ]; then
+            echo "Expected 5 font URLs, got ${#urls[@]}" >&2
+            exit 1
+          fi
+          for i in 0 1 2 3 4; do
+            curl -fsSL "${urls[$i]}" -o "$fontdir/plus_jakarta_sans_${names[$i]}.ttf"
+          done
+          ls -lh "$fontdir"
+
+      - name: Build Go core AAR (gomobile, android/arm64)
+        run: |
+          set -euo pipefail
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$HOME/go/bin:$JAVA_HOME/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          command -v javac
+          mkdir -p app/libs
+          cd vaydns
+          gomobile bind -target=android/arm64 -androidapi 26 \
+            -ldflags "-s -w" \
+            -o ../app/libs/vaydns.aar ./mobile
+          cd ..
+          rm -f app/libs/*-sources.jar
+          ls -lh app/libs/
+
+      - name: Cache debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: nitrogen-debug-keystore-v1
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      - name: Build debug APK (${{ matrix.abi }})
+      - name: Build release APK (debug-signed, arm64)
         run: |
-          gradle wrapper --gradle-version 8.9
-          ./gradlew assembleDebug --no-daemon -Pabi=${{ matrix.abi }}
-          ls -lh app/build/outputs/apk/debug/
+          set -euo pipefail
+          gradle assembleRelease --no-daemon -Pabi=arm64-v8a
+          ls -lh app/build/outputs/apk/release/
 
-      - name: Upload APK
+      - name: Rename, verify signature, report size
+        run: |
+          set -euo pipefail
+          src=app/build/outputs/apk/release/app-release.apk
+          dst=nitrogen-tunnel-v0.8.7-arm64-debug-signed.apk
+          cp "$src" "$dst"
+          ls -lh "$dst"
+          stat -c 'APK size bytes: %s' "$dst"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$dst" | head -5
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: nitrogen-tunnel-v0.8.7-arm64-debug-signed
+          path: nitrogen-tunnel-v0.8.7-arm64-debug-signed.apk
+          if-no-files-found: error
