@@ -138,7 +138,7 @@ Server public key (client config, safe to share):
 |---|---|---|
 | GitHub `trigco/vaydns` | Fork of `net2share/vaydns` (CC0), 36 record types merged to main (PR #1) | Engine + server + gomobile bridge |
 | GitHub `trigco/nitrogen-tunnel` | Android app (Kotlin + Compose + M3) | Public |
-| `Mygod/slipstream-rust` (upstream, deprecated) | Slipstream QUIC engine, Apache-2.0 | Our fork/clone carries local tuning commits |
+| GitHub `trigco/slipstream-rust` | Fork of `Mygod/slipstream-rust` (upstream deprecated, Apache-2.0) | Our tuning commits pushed 2026-12-15 (`4151977`): asymmetric MTU patch + poll window tuning |
 
 ⚠️ **GitHub copies are incomplete.** Snapshot pushes are text-only: binaries (gomobile AAR, gradle-wrapper.jar, TTF fonts, logo WebP/PNG) are **not** on GitHub, and CI builds are debug builds without bundled assets. **CI is not the delivery route.** The owner's local checkouts + VPS build are the source of truth. A new developer needs the full local trees (including `app/libs/vaydns.aar`, fonts, logo assets) from the owner.
 
@@ -326,7 +326,7 @@ Public key:        66202ea88608386a234708d20d3d265ac54598b4e1131d87131028036b54f
 Exit IPv4:         139.99.74.121
 Exit IPv6:         2402:1f00:8002:100::b6b
 Updater manifest:  https://apk.nitrogen.bond/latest.json
-GitHub:            trigco/vaydns , trigco/nitrogen-tunnel
+GitHub:            trigco/vaydns , trigco/nitrogen-tunnel , trigco/slipstream-rust
 Current version:   v0.8.3 (versionCode 14), ~6.1 MB arm64
 VPS benchmarks:    VayDNS TXT ~690 KB/s · Slipstream TXT ~293 KB/s (tuning in progress)
 Owner device:      1 pipe ≈ 3 Mbps · 4×4 pipes ≈ 3 Mbps total (aggregation = open problem)
