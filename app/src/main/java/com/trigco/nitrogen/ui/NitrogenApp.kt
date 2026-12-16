@@ -46,6 +46,12 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.net.Uri
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle as TextSpanStyle
+import androidx.compose.ui.text.style.TextDecoration
 import java.io.ByteArrayInputStream
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
@@ -2021,6 +2027,20 @@ internal fun noteHtmlWithBanglaFont(note: String): String {
     }
 }
 
+
+/** Open a note link in the external app; sandbox stays closed. */
+internal fun openNoteLink(ctx: android.content.Context, url: String): Boolean {
+    val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase() ?: return false
+    if (scheme !in setOf("http","https","tg","mailto","tel","sms","whatsapp")) return false
+    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { ctx.startActivity(intent); true }.getOrDefault(false)
+}
+
+private val NOTE_URL_REGEX = Regex(
+    """(?i)\b((?:https?://|tg://|mailto:|tel:)[^\s<>"']+|www\.[^\s<>"']+|t\.me/[^\s<>"']+)"""
+)
+
 /**
  * Sandboxed note renderer: HTML/CSS/JS, no bridge, no network/file.
  *
@@ -2040,11 +2060,40 @@ private fun ProfileNoteView(
     if (note.isBlank()) return
     val isHtml = note.contains("<") && note.contains(">")
     if (!isHtml) {
-        Text(
-            banglaAnnotated(note),
-            style = MaterialTheme.typography.bodyMedium,
+        val ctx = LocalContext.current
+        val linkColor = MaterialTheme.colorScheme.primary
+        val annotated = remember(note, linkColor) {
+            val base = banglaAnnotated(note)
+            buildAnnotatedString {
+                append(base)
+                // re-apply bangla spans lost by append(AnnotatedString) is
+                // preserved; add link annotations on top
+                NOTE_URL_REGEX.findAll(note).forEach { m ->
+                    val raw = m.value.trimEnd('.', ',', ')', ']', '!')
+                    val href = when {
+                        raw.startsWith("www.", true) -> "https://$raw"
+                        raw.startsWith("t.me/", true) -> "https://$raw"
+                        else -> raw
+                    }
+                    addStyle(
+                        TextSpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                        m.range.first, m.range.first + raw.length,
+                    )
+                    addStringAnnotation("URL", href, m.range.first, m.range.first + raw.length)
+                }
+            }
+        }
+        @Suppress("DEPRECATION")
+        ClickableText(
+            annotated,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+            ),
             modifier = modifier,
-        )
+        ) { offset ->
+            annotated.getStringAnnotations("URL", offset, offset)
+                .firstOrNull()?.let { openNoteLink(ctx, it.item) }
+        }
         return
     }
     val html = remember(note) { noteHtmlWithBanglaFont(note) }
@@ -2069,6 +2118,8 @@ private fun ProfileNoteView(
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
                 settings.textZoom = 100
+                settings.setSupportMultipleWindows(true)
+                settings.javaScriptCanOpenWindowsAutomatically = false
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
                 overScrollMode = android.view.View.OVER_SCROLL_NEVER
@@ -2148,7 +2199,23 @@ private fun ProfileNoteView(
                     }
                     override fun shouldOverrideUrlLoading(
                         view: WebView?, request: WebResourceRequest?,
-                    ): Boolean = true
+                    ): Boolean {
+                        val url = request?.url?.toString().orEmpty()
+                        if (url == "about:blank") return false
+                        openNoteLink(ctx, url)
+                        return true
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onCreateWindow(
+                        view: WebView?, isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: android.os.Message?,
+                    ): Boolean {
+                        val href = view?.hitTestResult?.extra
+                        if (!href.isNullOrBlank()) openNoteLink(ctx, href)
+                        return false
+                    }
                 }
                 tag = html
                 loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
