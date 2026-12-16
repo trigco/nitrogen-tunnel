@@ -198,8 +198,9 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "bug", "title": "Manual MTU fixed 1500 added", "body": "You can now choose a fixed MTU of 1500 manually."},
-                  {"icon": "speed", "title": "Faster video start", "body": "Videos now start playing faster."},
+                  {"icon": "bug", "title": "Auto MTU fixed", "body": "Automatic MTU selection now works correctly."},
+                  {"icon": "speed", "title": "Speed restored", "body": "Connection speed has been restored."},
+                  {"icon": "sparkles", "title": "Custom MTU buffer cache clean", "body": "Custom MTU buffer and cache handling has been cleaned up."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
