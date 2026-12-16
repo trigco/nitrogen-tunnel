@@ -981,6 +981,30 @@ fun NitrogenApp(
         }
     }
 
+    fun startVpnInternal() {
+        val intent = Intent(context, NitrogenVpnService::class.java).apply {
+            putExtra(NitrogenVpnService.EXTRA_DOMAIN, profile.domain)
+            putExtra(NitrogenVpnService.EXTRA_PUBLIC_KEY, profile.publicKey)
+            putExtra(NitrogenVpnService.EXTRA_RESOLVER, profile.resolver)
+            // All selected resolvers, primary first, for failover.
+            putExtra(
+                NitrogenVpnService.EXTRA_RESOLVERS,
+                profile.activeResolvers().joinToString(",") { it.address },
+            )
+            putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
+            putExtra(NitrogenVpnService.EXTRA_MTU, profile.mtu)
+            putExtra(NitrogenVpnService.EXTRA_LOCKED, profile.locked)
+            putExtra(
+                NitrogenVpnService.EXTRA_RECORD_TYPES,
+                RecordTypes.orderedForConnect(
+                    profile.recordTypes,
+                    profile.favoriteRecordTypes,
+                ).joinToString(",")
+            )
+        }
+        ContextCompat.startForegroundService(context, intent)
+    }
+
     fun startVpn() {
         // Server-locked: revalidate with key service at most daily;
         // revoked/expired refuses connect. Offline within the
@@ -1007,29 +1031,6 @@ fun NitrogenApp(
         startVpnInternal()
     }
 
-    fun startVpnInternal() {
-        val intent = Intent(context, NitrogenVpnService::class.java).apply {
-            putExtra(NitrogenVpnService.EXTRA_DOMAIN, profile.domain)
-            putExtra(NitrogenVpnService.EXTRA_PUBLIC_KEY, profile.publicKey)
-            putExtra(NitrogenVpnService.EXTRA_RESOLVER, profile.resolver)
-            // All selected resolvers, primary first, for failover.
-            putExtra(
-                NitrogenVpnService.EXTRA_RESOLVERS,
-                profile.activeResolvers().joinToString(",") { it.address },
-            )
-            putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
-            putExtra(NitrogenVpnService.EXTRA_MTU, profile.mtu)
-            putExtra(NitrogenVpnService.EXTRA_LOCKED, profile.locked)
-            putExtra(
-                NitrogenVpnService.EXTRA_RECORD_TYPES,
-                RecordTypes.orderedForConnect(
-                    profile.recordTypes,
-                    profile.favoriteRecordTypes,
-                ).joinToString(",")
-            )
-        }
-        ContextCompat.startForegroundService(context, intent)
-    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1542,6 +1543,7 @@ object PendingNitImport {
     var bytes by mutableStateOf<ByteArray?>(null)
 }
 
+@Composable
 private fun ScreenHeader(title: String, subtitle: String) {
     Row(
         Modifier.fillMaxWidth(),
@@ -3530,7 +3532,7 @@ private fun ResolversScreen(
                     }
                 }
                 Text(
-                    Long-press and drag to reorder. Tap to make primary; checkbox keeps " +
+                    "Long-press and drag to reorder. Tap to make primary; checkbox keeps " +
                         "it in the failover rotation if the primary fails.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
