@@ -198,10 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "update", "title": "Import sheet on Home", "body": "Importing now opens in a sheet right on Home."},
-                  {"icon": "shield", "title": "Open .nit from any app", "body": "You can now open .nit files from any app."},
-                  {"icon": "sparkles", "title": "Custom export file name", "body": "Exports can now use a custom file name."},
-                  {"icon": "speed", "title": "Faster import", "body": "Importing profiles is now faster."},
+                  {"icon": "bug", "title": "Custom-named .nit imports", "body": ".nit files with custom names now import correctly."},
+                  {"icon": "update", "title": "Reliable first-tap import", "body": "Importing now works reliably on the first tap."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
