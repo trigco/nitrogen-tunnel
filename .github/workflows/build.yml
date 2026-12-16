@@ -198,10 +198,9 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "speed", "title": "Quick Settings tile", "body": "Toggle the connection right from a Quick Settings tile."},
-                  {"icon": "sparkles", "title": "Premium notification", "body": "The connection notification now has a premium new design."},
-                  {"icon": "shield", "title": "Launcher shortcuts", "body": "Long-press the app icon for handy launcher shortcuts."},
-                  {"icon": "bug", "title": "Hotspot share", "body": "Hotspot sharing has been fixed for a more reliable connection."},
+                  {"icon": "update", "title": "Open .nit files anywhere", "body": "You can now open .nit files from anywhere."},
+                  {"icon": "palette", "title": "Dark by default, light fixed", "body": "Dark theme is now the default and the light theme has been fixed."},
+                  {"icon": "speed", "title": "Tile and notification fixed", "body": "The Quick Settings tile and connection notification have been fixed."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
