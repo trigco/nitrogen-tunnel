@@ -59,7 +59,7 @@ import com.trigco.nitrogen.R
  * 85.5, dark 3/9/13.5/19/25) so the hierarchy reads at a glance.
  * All 48 roles are set explicitly, including the 12 *Fixed roles
  * (previously unset, so they fell back to the M3 baseline purple).
- * Every on*/container/surface/inverse/fixed pair is script-verified
+ * Every on-color/container/surface/inverse/fixed pair is script-verified
  * WCAG AA across brand + all 12 preset schemes, light and dark
  * (worst pair 4.77:1; outline >= 4.13:1).
  *
