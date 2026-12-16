@@ -198,7 +198,9 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "sparkles", "title": "Note links open", "body": "Links in profile notes can now be opened with a tap."},
+                  {"icon": "shield", "title": "Multiple profiles", "body": "You can now keep multiple profiles and use the one you need."},
+                  {"icon": "split", "title": "Import adds not replaces", "body": "Importing a profile now adds it alongside your existing profiles instead of replacing them."},
+                  {"icon": "sparkles", "title": "Quick switcher", "body": "Switch between your profiles quickly with the new quick switcher."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
