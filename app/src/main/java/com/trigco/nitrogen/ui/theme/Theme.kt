@@ -121,18 +121,6 @@ private val NitrogenDark = darkColorScheme(
     inverseOnSurface = Color(0xFF2B322D),
     inversePrimary = Color(0xFF006D44),
     scrim = Color(0xFF000000),
-    primaryFixed = Color(0xFF57E692),
-    primaryFixedDim = Color(0xFF3BCD76),
-    onPrimaryFixed = Color(0xFF023320),
-    onPrimaryFixedVariant = Color(0xFF024B2F),
-    secondaryFixed = Color(0xFF56E3B7),
-    secondaryFixedDim = Color(0xFF3AC99C),
-    onSecondaryFixed = Color(0xFF16302A),
-    onSecondaryFixedVariant = Color(0xFF24483F),
-    tertiaryFixed = Color(0xFF57DEE5),
-    tertiaryFixedDim = Color(0xFF3BC4CC),
-    onTertiaryFixed = Color(0xFF023133),
-    onTertiaryFixedVariant = Color(0xFF02494C),
 )
 
 private val NitrogenLight = lightColorScheme(
@@ -172,18 +160,6 @@ private val NitrogenLight = lightColorScheme(
     inverseOnSurface = Color(0xFFECF3EB),
     inversePrimary = Color(0xFF7FD9A6),
     scrim = Color(0xFF000000),
-    primaryFixed = Color(0xFF57E692),
-    primaryFixedDim = Color(0xFF3BCD76),
-    onPrimaryFixed = Color(0xFF023320),
-    onPrimaryFixedVariant = Color(0xFF024B2F),
-    secondaryFixed = Color(0xFF56E3B7),
-    secondaryFixedDim = Color(0xFF3AC99C),
-    onSecondaryFixed = Color(0xFF16302A),
-    onSecondaryFixedVariant = Color(0xFF24483F),
-    tertiaryFixed = Color(0xFF57DEE5),
-    tertiaryFixedDim = Color(0xFF3BC4CC),
-    onTertiaryFixed = Color(0xFF023133),
-    onTertiaryFixedVariant = Color(0xFF02494C),
 )
 
 /**
@@ -459,18 +435,6 @@ private fun ColorScheme.harmonizedToBrand(): ColorScheme = copy(
     onTertiaryContainer = onTertiaryContainer.harmonizedToBrand(),
     inversePrimary = inversePrimary.harmonizedToBrand(),
     surfaceTint = surfaceTint.harmonizedToBrand(),
-    primaryFixed = primaryFixed.harmonizedToBrand(),
-    primaryFixedDim = primaryFixedDim.harmonizedToBrand(),
-    onPrimaryFixed = onPrimaryFixed.harmonizedToBrand(),
-    onPrimaryFixedVariant = onPrimaryFixedVariant.harmonizedToBrand(),
-    secondaryFixed = secondaryFixed.harmonizedToBrand(),
-    secondaryFixedDim = secondaryFixedDim.harmonizedToBrand(),
-    onSecondaryFixed = onSecondaryFixed.harmonizedToBrand(),
-    onSecondaryFixedVariant = onSecondaryFixedVariant.harmonizedToBrand(),
-    tertiaryFixed = tertiaryFixed.harmonizedToBrand(),
-    tertiaryFixedDim = tertiaryFixedDim.harmonizedToBrand(),
-    onTertiaryFixed = onTertiaryFixed.harmonizedToBrand(),
-    onTertiaryFixedVariant = onTertiaryFixedVariant.harmonizedToBrand(),
 )
 
 /** WCAG contrast ratio between two opaque colors. */
@@ -556,12 +520,6 @@ private fun ColorScheme.vividExpressive(dark: Boolean): ColorScheme {
         secondaryContainer = container(secondaryContainer),
         tertiaryContainer = container(tertiaryContainer),
         errorContainer = container(errorContainer),
-        primaryFixed = fixed(primaryFixed),
-        primaryFixedDim = fixed(primaryFixedDim),
-        secondaryFixed = fixed(secondaryFixed),
-        secondaryFixedDim = fixed(secondaryFixedDim),
-        tertiaryFixed = fixed(tertiaryFixed),
-        tertiaryFixedDim = fixed(tertiaryFixedDim),
         surface = surf,
         background = background.saturated(1.35f, cap = 0.35f),
         surfaceVariant = surfaceVariant.saturated(1.6f, cap = 0.5f),
@@ -593,9 +551,6 @@ private fun ColorScheme.vividExpressive(dark: Boolean): ColorScheme {
     fix({ it.background }, { it.onBackground }) { b, o -> copy(background = b, onBackground = o) }
     fix({ it.surfaceVariant }, { it.onSurfaceVariant }) { b, o -> copy(surfaceVariant = b, onSurfaceVariant = o) }
     fix({ it.inverseSurface }, { it.inverseOnSurface }) { b, o -> copy(inverseSurface = b, inverseOnSurface = o) }
-    fix({ it.primaryFixed }, { it.onPrimaryFixed }) { b, o -> copy(primaryFixed = b, onPrimaryFixed = o) }
-    fix({ it.secondaryFixed }, { it.onSecondaryFixed }) { b, o -> copy(secondaryFixed = b, onSecondaryFixed = o) }
-    fix({ it.tertiaryFixed }, { it.onTertiaryFixed }) { b, o -> copy(tertiaryFixed = b, onTertiaryFixed = o) }
     // onSurface must also read on the highest container step.
     val (_, onHighest) = ensurePair(
         scheme.surfaceContainerHighest, scheme.onSurface,
@@ -649,18 +604,6 @@ private fun ColorScheme.animated(): ColorScheme {
         inverseSurface = role(inverseSurface),
         inverseOnSurface = role(inverseOnSurface),
         inversePrimary = role(inversePrimary), scrim = role(scrim),
-        primaryFixed = role(primaryFixed),
-        primaryFixedDim = role(primaryFixedDim),
-        onPrimaryFixed = role(onPrimaryFixed),
-        onPrimaryFixedVariant = role(onPrimaryFixedVariant),
-        secondaryFixed = role(secondaryFixed),
-        secondaryFixedDim = role(secondaryFixedDim),
-        onSecondaryFixed = role(onSecondaryFixed),
-        onSecondaryFixedVariant = role(onSecondaryFixedVariant),
-        tertiaryFixed = role(tertiaryFixed),
-        tertiaryFixedDim = role(tertiaryFixedDim),
-        onTertiaryFixed = role(onTertiaryFixed),
-        onTertiaryFixedVariant = role(onTertiaryFixedVariant),
     )
 }
 

@@ -674,7 +674,6 @@ private fun HotspotCard(content: @Composable () -> Unit) {
             containerColor = colors.surfaceContainer,
             contentColor = colors.onSurface,
         ),
-        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f)),
         elevation = CardDefaults.elevatedCardElevation(
             defaultElevation = 2.dp,
         ),
