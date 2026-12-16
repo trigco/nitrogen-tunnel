@@ -97,6 +97,7 @@ class NitrogenVpnService : VpnService() {
         val recordTypes: List<String>,
         /** 0 = adaptive MTU in the engine; else fixed cap. */
         val mtu: Int = 0,
+        val bufferSizeKb: Int = 0,
         /** Locked .nit profile: hide resolver/record/transport everywhere. */
         val locked: Boolean = false,
     ) {
@@ -118,6 +119,7 @@ class NitrogenVpnService : VpnService() {
             put("transport", transport)
             put("recordTypes", JSONArray(recordTypes))
             put("mtu", mtu)
+            put("bufferSizeKB", bufferSizeKb)
             put("socksAddr", "127.0.0.1:1080")
             // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)
@@ -130,6 +132,7 @@ class NitrogenVpnService : VpnService() {
             put("transport", transport)
             put("recordTypes", JSONArray(recordTypes))
             put("mtu", mtu)
+            put("bufferSizeKB", bufferSizeKb)
             put("locked", locked)
         }.toString()
     }
@@ -543,6 +546,7 @@ class NitrogenVpnService : VpnService() {
             recordTypes = (intent.getStringExtra(EXTRA_RECORD_TYPES) ?: "TXT")
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() },
             mtu = intent.getIntExtra(EXTRA_MTU, 0),
+            bufferSizeKb = intent.getIntExtra(EXTRA_BUFFER, 0),
             locked = intent.getBooleanExtra(EXTRA_LOCKED, false),
         )
     }
@@ -574,6 +578,7 @@ class NitrogenVpnService : VpnService() {
                 transport = obj.optString("transport", "udp"),
                 recordTypes = stringList("recordTypes").ifEmpty { listOf("TXT") },
                 mtu = obj.optInt("mtu", 0),
+                bufferSizeKb = obj.optInt("bufferSizeKB", 0),
                 locked = obj.optBoolean("locked", false),
             )
         } catch (_: Exception) {
@@ -895,6 +900,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_TRANSPORT = "transport"
         const val EXTRA_RECORD_TYPES = "recordTypes"
         const val EXTRA_MTU = "mtu"
+        const val EXTRA_BUFFER = "bufferSizeKb"
         const val EXTRA_LOCKED = "locked"
         private const val NOTIFICATION_ID = 1
         private const val PREFS = "nitrogen_vpn_service"

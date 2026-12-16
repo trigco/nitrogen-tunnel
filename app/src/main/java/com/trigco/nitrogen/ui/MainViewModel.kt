@@ -328,7 +328,11 @@ class MainViewModel(
 
     /** MTU cap: 0 = Auto (engine adapts per resolver), else fixed. */
     fun setMtu(mtu: Int) = update {
-        it.copy(mtu = if (mtu in MTU_OPTIONS) mtu else 0)
+        it.copy(mtu = if (mtu == 0 || mtu in 512..1500) mtu else 0)
+    }
+
+    fun setBufferSizeKb(kb: Int) = update {
+        it.copy(bufferSizeKb = if (kb in listOf(0, 1024, 2048, 4096, 8192, 16384)) kb else 0)
     }
 
     fun setDomain(domain: String) = update {

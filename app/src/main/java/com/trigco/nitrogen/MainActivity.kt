@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.trigco.nitrogen.core.AppActions
+import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.PendingNitImport
@@ -180,6 +181,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Leftover update APKs (~7MB each) must not pile up in cache.
+        Thread { Updater.cleanupUpdateCache(applicationContext) }.start()
         handleNitIntent(intent)
         handleAppActionIntent(intent)
         val splashScreen = installSplashScreen()

@@ -157,6 +157,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -221,6 +222,7 @@ import com.trigco.nitrogen.core.WhatsNewItem
 import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.model.Carrier
 import com.trigco.nitrogen.model.MTU_AUTO
+import com.trigco.nitrogen.model.BUFFER_OPTIONS
 import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.DnsRecordType
 import com.trigco.nitrogen.model.RecordTypes
@@ -3286,9 +3288,36 @@ private fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(profiles, key = { it.id }) { entry ->
+                                // Hero chips need explicit colors: the
+                                // default unselected label (onSurface)
+                                // vanishes on the rich hero gradient in
+                                // light/dynamic schemes (dark-on-dark).
                                 FilterChip(
                                     selected = entry.id == activeProfileId,
                                     onClick = { onSwitchProfile(entry.id) },
+                                    colors = FilterChipDefaults
+                                        .filterChipColors(
+                                            containerColor = onHero
+                                                .copy(alpha = 0.16f),
+                                            labelColor = onHero,
+                                            iconColor = onHero,
+                                            selectedContainerColor =
+                                                colors.primary,
+                                            selectedLabelColor =
+                                                colors.onPrimary,
+                                            selectedLeadingIconColor =
+                                                colors.onPrimary,
+                                        ),
+                                    border = FilterChipDefaults
+                                        .filterChipBorder(
+                                            enabled = true,
+                                            selected =
+                                                entry.id == activeProfileId,
+                                            borderColor = onHero
+                                                .copy(alpha = 0.5f),
+                                            selectedBorderColor =
+                                                colors.primary,
+                                        ),
                                     label = {
                                         Text(
                                             entry.name,
@@ -3313,6 +3342,20 @@ private fun HomeScreen(
                                 FilterChip(
                                     selected = false,
                                     onClick = onOpenProfiles,
+                                    colors = FilterChipDefaults
+                                        .filterChipColors(
+                                            containerColor = onHero
+                                                .copy(alpha = 0.16f),
+                                            labelColor = onHero,
+                                            iconColor = onHero,
+                                        ),
+                                    border = FilterChipDefaults
+                                        .filterChipBorder(
+                                            enabled = true,
+                                            selected = false,
+                                            borderColor = onHero
+                                                .copy(alpha = 0.5f),
+                                        ),
                                     label = { Text("Manage") },
                                     leadingIcon = {
                                         Icon(
@@ -6486,26 +6529,93 @@ private fun SettingsScreen(
         item { SectionHeader(NitrogenIcons.Router, "MTU") }
         item {
             SettingsCard {
+                val isCustomMtu = profile.mtu !in MTU_OPTIONS
+                var customMtuText by remember(profile.mtu) {
+                    mutableStateOf(if (isCustomMtu) profile.mtu.toString() else "")
+                }
+                var showCustom by remember(profile.mtu) { mutableStateOf(isCustomMtu) }
                 ExpressiveSegmented(
                     options = MTU_OPTIONS.map {
                         if (it == MTU_AUTO) "Auto" else it.toString()
+                    } + "Custom",
+                    selectedIndex = if (showCustom) MTU_OPTIONS.size
+                        else MTU_OPTIONS.indexOf(profile.mtu).coerceAtLeast(0),
+                    onSelect = {
+                        if (it == MTU_OPTIONS.size) {
+                            showCustom = true
+                        } else {
+                            showCustom = false
+                            viewModel.setMtu(MTU_OPTIONS[it])
+                        }
                     },
-                    selectedIndex = MTU_OPTIONS.indexOf(profile.mtu),
-                    onSelect = { viewModel.setMtu(MTU_OPTIONS[it]) },
                 )
+                if (showCustom) {
+                    val parsed = customMtuText.toIntOrNull()
+                    val valid = parsed != null && parsed in 512..1500
+                    OutlinedTextField(
+                        value = customMtuText,
+                        onValueChange = { customMtuText = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text("Custom MTU (512-1500)") },
+                        placeholder = { Text("e.g. 1280") },
+                        isError = customMtuText.isNotEmpty() && !valid,
+                        supportingText = {
+                            Text(
+                                if (valid) "Cap $parsed — a resolver that fails " +
+                                    "at this size steps down automatically."
+                                else "Enter 512 to 1500.",
+                            )
+                        },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (valid) viewModel.setMtu(parsed!!) },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PillButton(
+                        text = "Apply custom MTU",
+                        icon = NitrogenIcons.Check,
+                        kind = PillKind.Filled,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { if (valid) viewModel.setMtu(parsed!!) },
+                    )
+                }
                 Text(
                     if (profile.mtu == MTU_AUTO) {
-                        "Auto: the engine adapts the MTU per session and " +
-                            "resolver, trying 1400, 1232, 1000, then 512 " +
-                            "until one works. Recommended — some resolvers " +
-                            "only pass small (512) answers, others handle " +
-                            "1000 or 1400."
+                        "Auto: per resolver, trying 1400, 1232, 1000, " +
+                            "then 512, and remembering what worked for " +
+                            "each resolver. Recommended."
                     } else {
-                        "Fixed cap ${profile.mtu} for every session. " +
-                            "Lower values (512/1000) help on restrictive " +
-                            "resolvers; higher values are faster when the " +
-                            "resolver allows them. Applies on next connect."
+                        "Cap ${profile.mtu}: if a resolver/record will " +
+                            "not connect at this size it steps down " +
+                            "automatically and remembers. Applies on " +
+                            "next connect."
                     },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+
+        item { SectionHeader(NitrogenIcons.Speed, "Buffer size") }
+        item {
+            SettingsCard {
+                ExpressiveSegmented(
+                    options = BUFFER_OPTIONS.map {
+                        if (it == 0) "Auto" else "${it / 1024} MB"
+                    },
+                    selectedIndex = BUFFER_OPTIONS.indexOf(profile.bufferSizeKb)
+                        .coerceAtLeast(0),
+                    onSelect = { viewModel.setBufferSizeKb(BUFFER_OPTIONS[it]) },
+                )
+                Text(
+                    "Bigger buffer = smoother video/downloads on " +
+                        "high-latency resolvers, uses more RAM. Auto " +
+                        "is 1 MB. Applies on next connect.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -7201,10 +7311,64 @@ private fun SettingsScreen(
                     "Selected types are probed in parallel across your " +
                         "resolvers, favorites first.",
                 )
+                HorizontalDivider(color = colors.outlineVariant)
+                CacheRow()
             }
         }
     }
 
+}
+
+/**
+ * App cache size + clear (v0.8.27): in-app update APKs used to
+ * accumulate in cache; they are now auto-cleaned, and this row
+ * shows what remains and lets the owner clear it manually.
+ */
+@Composable
+private fun CacheRow() {
+    val context = LocalContext.current
+    var cacheBytes by remember { mutableLongStateOf(-1L) }
+    var cleared by remember { mutableStateOf(false) }
+    LaunchedEffect(cleared) {
+        cacheBytes = withContext(Dispatchers.IO) {
+            com.trigco.nitrogen.core.Updater.cacheSizeBytes(context)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconBadge(NitrogenIcons.Tune, size = 38.dp, shapeKey = "cache")
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "App cache",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            Text(
+                when {
+                    cleared -> "Cleared"
+                    cacheBytes < 0 -> "Calculating…"
+                    cacheBytes < 1_000_000 ->
+                        "${cacheBytes / 1_000} KB"
+                    else -> "%.1f MB".format(cacheBytes / 1_000_000.0)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        PillButton(
+            text = "Clear",
+            icon = NitrogenIcons.Tune,
+            kind = PillKind.Tonal,
+            height = 44.dp,
+            onClick = {
+                Thread {
+                    com.trigco.nitrogen.core.Updater.clearCache(context)
+                }.start()
+                cleared = true
+            },
+        )
+    }
 }
 
 /**

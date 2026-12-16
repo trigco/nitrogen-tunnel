@@ -131,6 +131,7 @@ class GoTunnelEngine : TunnelEngine {
             // truncated / empty-responses / error-responses) come
             // back in the connected status message.
             put("mtu", profile.mtu)
+            put("bufferSizeKB", profile.bufferSizeKb)
             put("socksAddr", "127.0.0.1:1080")
             // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)

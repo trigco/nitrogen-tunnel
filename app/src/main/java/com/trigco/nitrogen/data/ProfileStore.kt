@@ -46,6 +46,7 @@ class ProfileStore(context: Context) {
         val transport = stringPreferencesKey("transport")
         val mode = stringPreferencesKey("mode")
         val mtu = intPreferencesKey("mtu")
+        val bufferSizeKb = intPreferencesKey("buffer_size_kb")
         // Absent on pre-locked installs -> defaults false (migration-safe).
         val locked = booleanPreferencesKey("locked")
         val note = stringPreferencesKey("note")
@@ -90,6 +91,7 @@ class ProfileStore(context: Context) {
             favoriteRecordTypes = decodeTypeSet(prefs[Keys.favoriteRecordTypes])
                 ?: defaults.favoriteRecordTypes,
             mtu = prefs[Keys.mtu] ?: defaults.mtu,
+            bufferSizeKb = prefs[Keys.bufferSizeKb] ?: 0,
             locked = prefs[Keys.locked] ?: false,
             note = prefs[Keys.note] ?: "",
             expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
@@ -122,6 +124,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.transport] = profile.transport.name
             prefs[Keys.mode] = profile.mode.name
             prefs[Keys.mtu] = profile.mtu
+            prefs[Keys.bufferSizeKb] = profile.bufferSizeKb
             prefs[Keys.locked] = profile.locked
             prefs[Keys.note] = profile.note
             prefs[Keys.expiresAt] = profile.expiresAtEpochMs
@@ -174,6 +177,7 @@ class ProfileStore(context: Context) {
             favoriteRecordTypes = decodeTypeSet(prefs[Keys.favoriteRecordTypes])
                 ?: defaults.favoriteRecordTypes,
             mtu = prefs[Keys.mtu] ?: defaults.mtu,
+            bufferSizeKb = prefs[Keys.bufferSizeKb] ?: 0,
             locked = prefs[Keys.locked] ?: false,
             note = prefs[Keys.note] ?: "",
             expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
@@ -206,6 +210,7 @@ class ProfileStore(context: Context) {
             .put("recordTypes", JSONArray(profile.recordTypes.toList()))
             .put("favoriteRecordTypes", JSONArray(profile.favoriteRecordTypes.toList()))
             .put("mtu", profile.mtu)
+            .put("bufferSizeKb", profile.bufferSizeKb)
             .put("locked", profile.locked)
             .put("note", profile.note)
             .put("expiresAt", profile.expiresAtEpochMs)
@@ -252,6 +257,7 @@ class ProfileStore(context: Context) {
             recordTypes = stringSet("recordTypes").ifEmpty { defaults.recordTypes },
             favoriteRecordTypes = stringSet("favoriteRecordTypes"),
             mtu = obj.optInt("mtu", defaults.mtu),
+            bufferSizeKb = obj.optInt("bufferSizeKb", 0),
             locked = obj.optBoolean("locked", false),
             note = obj.optString("note"),
             expiresAtEpochMs = obj.optLong("expiresAt", 0L),

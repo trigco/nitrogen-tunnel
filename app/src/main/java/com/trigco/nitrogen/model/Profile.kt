@@ -71,6 +71,8 @@ data class TunnelProfile(
      * "192.168.1.1:53:0B/s(no-data q=340 empty=210 trunc=12 ...)".
      */
     val mtu: Int = MTU_AUTO,
+    /** smux/KCP buffer KB; 0 = Auto (4 MB). See BUFFER_OPTIONS. */
+    val bufferSizeKb: Int = 0,
     /**
      * True for a profile imported from a locked `.nit` file: every
      * field above stays hidden in the UI, nothing is editable, and
@@ -138,6 +140,11 @@ data class TunnelProfile(
 const val MTU_AUTO = 0
 const val MTU_MAX = 1500
 val MTU_OPTIONS = listOf(MTU_AUTO, 512, 1000, 1232, 1400, 1500)
+const val MTU_MIN = 512
+/** Custom MTU is any value in 512..1500 (TUN stays clamped 1280+). */
+fun isValidMtu(mtu: Int): Boolean = mtu == MTU_AUTO || mtu in MTU_MIN..MTU_MAX
+/** Buffer presets KB; 0 = Auto. Bigger helps video/high-RTT, uses RAM. */
+val BUFFER_OPTIONS = listOf(0, 1024, 2048, 4096, 8192, 16384)
 
 object Resolvers {
     /**

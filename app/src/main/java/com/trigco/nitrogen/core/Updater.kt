@@ -424,6 +424,10 @@ object Updater {
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // Every version downloads under a new filename; without
+        // pruning, each in-app update left another ~7MB APK in
+        // cache forever (owner report). Keep only this download.
+        dir.listFiles()?.forEach { it.delete() }
         val target = File(dir, asset.name.ifBlank { "nitrogen-tunnel-update.apk" })
         val connection = (URL(asset.downloadUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
@@ -467,6 +471,44 @@ object Updater {
             connection.disconnect()
         }
         target
+    }
+
+    /**
+     * Deletes downloaded update APKs from cacheDir/updates. Called
+     * on app start: a leftover APK is either already installed
+     * (this build) or stale, and each one is ~7MB of cache the
+     * owner noticed growing with every in-app update.
+     */
+    fun cleanupUpdateCache(context: Context) {
+        try {
+            File(context.cacheDir, "updates").listFiles()
+                ?.forEach { it.delete() }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Total app cache size in bytes (for Settings display). */
+    fun cacheSizeBytes(context: Context): Long =
+        dirSize(context.cacheDir) + dirSize(context.codeCacheDir)
+
+    /** Clears the whole app cache; returns bytes freed. */
+    fun clearCache(context: Context): Long {
+        val before = cacheSizeBytes(context)
+        try {
+            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            context.codeCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        } catch (_: Exception) {
+        }
+        return (before - cacheSizeBytes(context)).coerceAtLeast(0)
+    }
+
+    private fun dirSize(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0
+        return try {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } catch (_: Exception) {
+            0
+        }
     }
 
     /** Lowercase hex SHA-256 of [bytes]. */

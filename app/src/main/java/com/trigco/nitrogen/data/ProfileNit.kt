@@ -1,6 +1,5 @@
 package com.trigco.nitrogen.data
 
-import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.Transport
@@ -771,6 +770,7 @@ object ProfileNit {
             "recordTypes" to profile.recordTypes.toList(),
             "favoriteRecordTypes" to profile.favoriteRecordTypes.toList(),
             "mtu" to profile.mtu,
+            "bufferSizeKb" to profile.bufferSizeKb,
             "note" to profile.note,
             "expiresAtEpochMs" to profile.expiresAtEpochMs,
             "boundHwid" to profile.boundHwid,
@@ -850,7 +850,9 @@ object ProfileNit {
                 .map { it.uppercase() }
                 .filter { it in knownTypes }
                 .toCollection(LinkedHashSet()),
-            mtu = if (mtu in MTU_OPTIONS) mtu else 0,
+            mtu = if (mtu == 0 || mtu in 512..1500) mtu else 0,
+            bufferSizeKb = ((obj["bufferSizeKb"] as? Number)?.toInt() ?: 0)
+                .takeIf { it in listOf(0, 1024, 2048, 4096, 8192, 16384) } ?: 0,
             note = str("note"),
             expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
             boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
