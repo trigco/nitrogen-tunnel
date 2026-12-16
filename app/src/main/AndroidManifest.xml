@@ -32,7 +32,13 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
-            <!-- .nit profile open-with (v0.8.12) -->
+            <!-- .nit profile open-with (v0.8.17): SEPARATE filters.
+                 One combined filter (mime+host+pathPattern) never
+                 matched Telegram/content-provider URIs, whose path
+                 has no .nit extension. Each filter below matches a
+                 different sender style; MainActivity sniffs the
+                 file magic so generic octet-stream matches that are
+                 not .nit profiles are ignored. -->
             <intent-filter android:label="Nitrogen profile">
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.EDIT" />
@@ -41,11 +47,35 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="application/vnd.nitrogen.profile" />
+            </intent-filter>
+            <intent-filter android:label="Nitrogen profile">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
                 <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter android:label="Nitrogen profile">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
                 <data android:host="*" />
                 <data android:pathPattern=".*\.nit" />
                 <data android:pathPattern=".*\..*\.nit" />
-                <data android:pathPattern=".*\..*\..*\.nit" />
+                <data android:pathPattern=".*\.NIT" />
+                <data android:pathPattern=".*%2[Ee]nit" />
+            </intent-filter>
+            <intent-filter android:label="Nitrogen profile">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.nitrogen.profile" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
         <service

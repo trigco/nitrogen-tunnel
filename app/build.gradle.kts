@@ -20,7 +20,7 @@ android {
         // (arm32=271, arm64=272). Next release: bump base to 28
         // (=> 281/282) and versionName.
         // CI passes -Pabi=...; default is arm64-v8a.
-        val baseVersionCode = 27
+        val baseVersionCode = 28
         val abi = project.findProperty("abi") as String? ?: "arm64-v8a"
         val abiDigit = when (abi) {
             "armeabi-v7a" -> 1
@@ -30,7 +30,7 @@ android {
             )
         }
         versionCode = baseVersionCode * 10 + abiDigit
-        versionName = "0.8.16"
+        versionName = "0.8.17"
         buildConfigField("String", "ABI", "\"$abi\"")
         ndk {
             abiFilters += abi

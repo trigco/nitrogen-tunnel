@@ -21,6 +21,9 @@ import com.trigco.nitrogen.core.AppActions
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.PendingNitImport
+import android.net.Uri
+import android.os.Build
+import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.ui.theme.NitrogenTheme
 import com.trigco.nitrogen.ui.theme.ThemeMode
 import com.trigco.nitrogen.ui.theme.ColorPreset
@@ -47,15 +50,29 @@ class MainActivity : ComponentActivity() {
         PendingAppAction.post(action)
     }
     private fun handleNitIntent(intent: Intent?) {
-        val uri = intent?.data ?: return
-        if (intent.action != Intent.ACTION_VIEW &&
-            intent.action != Intent.ACTION_EDIT) return
+        if (intent == null) return
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data
+            Intent.ACTION_SEND ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            else -> null
+        }
+        uri ?: return
         Thread {
             try {
                 val bytes = contentResolver.openInputStream(uri)?.use {
                     it.readBytes()
                 } ?: return@Thread
-                if (bytes.size <= 1024 * 1024) {
+                // Broad octet-stream filter: only accept real .nit
+                // files (magic/JSON sniff), ignore everything else.
+                if (bytes.size <= 1024 * 1024 &&
+                    ProfileNit.isNitBytes(bytes)
+                ) {
                     runOnUiThread { PendingNitImport.bytes = bytes }
                 }
             } catch (_: Exception) { }

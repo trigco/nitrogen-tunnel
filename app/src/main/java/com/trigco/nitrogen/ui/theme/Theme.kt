@@ -261,8 +261,10 @@ object ThemePrefs {
     fun loadMode(context: Context): ThemeMode {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_MODE, null)
+        // Default appearance is Dark (owner direction v0.8.17):
+        // only an explicitly persisted Settings choice overrides it.
         return ThemeMode.entries.firstOrNull { it.name == raw }
-            ?: ThemeMode.System
+            ?: ThemeMode.Dark
     }
 
     /**
@@ -404,7 +406,7 @@ private fun ColorScheme.animated(): ColorScheme {
 
 @Composable
 fun NitrogenTheme(
-    mode: ThemeMode = ThemeMode.System,
+    mode: ThemeMode = ThemeMode.Dark,
     preset: ColorPreset = ColorPreset.Dynamic,
     content: @Composable () -> Unit,
 ) {

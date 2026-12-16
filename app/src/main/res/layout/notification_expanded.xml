@@ -43,7 +43,8 @@
                 android:maxLines="1"
                 android:text="Nitrogen Tunnel"
                 android:textSize="16sp"
-                android:textStyle="bold" />
+                android:textStyle="bold"
+            android:textColor="@color/notif_text" />
 
             <TextView
                 android:id="@+id/notif_expanded_details"
@@ -83,7 +84,8 @@
             android:maxLines="1"
             android:text="↓ —"
             android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textColor="@color/notif_text" />
 
         <TextView
             android:id="@+id/notif_expanded_up"
@@ -95,7 +97,8 @@
             android:maxLines="1"
             android:text="↑ —"
             android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textColor="@color/notif_text" />
     </LinearLayout>
 
     <ProgressBar
@@ -125,7 +128,8 @@
             android:paddingBottom="10dp"
             android:text="Disconnect"
             android:textSize="14sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textColor="@color/notif_text" />
 
         <TextView
             android:id="@+id/notif_expanded_open"
@@ -139,6 +143,7 @@
             android:paddingBottom="10dp"
             android:text="Open"
             android:textSize="14sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textColor="@color/notif_text" />
     </LinearLayout>
 </LinearLayout>

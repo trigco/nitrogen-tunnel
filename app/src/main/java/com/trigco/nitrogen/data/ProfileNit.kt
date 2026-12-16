@@ -119,7 +119,8 @@ object ProfileNit {
         val kind: Kind, val note: String, val expiresAtEpochMs: Long,
         val profileId: String = "", val boundHwid: String = "",
     )
-    fun peekMeta(bytes: ByteArray): Meta {
+    fun peekMeta(rawBytes: ByteArray): Meta {
+        val bytes = normalize(rawBytes)
         if (isBinary(bytes)) {
             val b = parseBinary(bytes)
             return Meta(b.kind, b.note, b.expiresAtEpochMs, b.profileId, b.boundHwid)
@@ -134,7 +135,8 @@ object ProfileNit {
     enum class Kind { PLAIN, LOCKED_APPKEY, LOCKED_PASSWORD, LOCKED_SERVER }
 
     /** Header info readable without decrypting (for import prompts). */
-    fun peekKind(bytes: ByteArray): Kind {
+    fun peekKind(rawBytes: ByteArray): Kind {
+        val bytes = normalize(rawBytes)
         if (isBinary(bytes)) return parseBinary(bytes).kind
         val header = parseHeader(bytes)
         return when (header.str("kind")) {
@@ -215,6 +217,7 @@ object ProfileNit {
         password: String? = null,
         deviceHwid: String = "",
     ): TunnelProfile {
+        val bytes = normalize(bytes)
         if (isBinary(bytes)) return decodeBinary(bytes, password, deviceHwid)
         val header = parseHeader(bytes)
         val version = (header["formatVersion"] as? Number)?.toInt() ?: 1
@@ -329,8 +332,9 @@ object ProfileNit {
 
     /** Decrypt a server-locked file with the key fetched from the server. */
     fun decodeServer(
-        bytes: ByteArray, key: ByteArray, deviceHwid: String = "",
+        rawBytes: ByteArray, key: ByteArray, deviceHwid: String = "",
     ): TunnelProfile {
+        val bytes = normalize(rawBytes)
         if (isBinary(bytes)) {
             val b = parseBinary(bytes)
             if (b.kind != Kind.LOCKED_SERVER) {
@@ -384,6 +388,60 @@ object ProfileNit {
         val salt: ByteArray, val iv: ByteArray,
         val prefix: ByteArray, val ciphertext: ByteArray,
     )
+
+    /** True if bytes look like a .nit profile (binary v4 magic or
+     *  legacy JSON). Used to ignore generic octet-stream files
+     *  that arrive through the broad Open-With intent filter. */
+    fun isNitBytes(bytes: ByteArray): Boolean {
+        val b = normalize(bytes)
+        return isBinary(b) ||
+            b.decodeToString().trimStart().startsWith("{") &&
+            b.decodeToString().contains("\"nitrogen-profile\"")
+    }
+
+    /**
+     * Tolerate transfer mangling (v0.8.17 owner bug: exported file
+     * rejected as invalid): BOM/whitespace/null padding around the
+     * file, or junk bytes prepended before the binary magic by a
+     * content provider, are stripped before parsing.
+     */
+    internal fun normalize(bytes: ByteArray): ByteArray {
+        var start = 0
+        // Find binary magic within the first 64 bytes.
+        val limit = minOf(bytes.size - BINARY_MAGIC.size, 64)
+        for (i in 0..maxOf(limit, 0)) {
+            if (BINARY_MAGIC.indices.all { bytes[i + it] == BINARY_MAGIC[it] }) {
+                start = i
+                break
+            }
+        }
+        if (start == 0) {
+            while (start < bytes.size &&
+                (bytes[start] == 0.toByte() ||
+                    bytes[start].toInt().toChar().isWhitespace() ||
+                    bytes[start] == 0xEF.toByte() ||
+                    bytes[start] == 0xBB.toByte() ||
+                    bytes[start] == 0xBF.toByte())
+            ) start++
+            // JSON with junk before the opening brace.
+            if (start < bytes.size && bytes[start] != '{'.code.toByte()) {
+                val brace = bytes.indexOf('{'.code.toByte())
+                if (brace in 1..64) start = brace
+            }
+        }
+        // Binary: never trim the tail (ciphertext may end in a
+        // whitespace/null byte). Only JSON gets trailing trim.
+        if (isBinary(bytes.copyOfRange(start, bytes.size))) {
+            return bytes.copyOfRange(start, bytes.size)
+        }
+        var end = bytes.size
+        while (end > start &&
+            (bytes[end - 1] == 0.toByte() ||
+                bytes[end - 1].toInt().toChar().isWhitespace())
+        ) end--
+        return if (start == 0 && end == bytes.size) bytes
+        else bytes.copyOfRange(start, end)
+    }
 
     private fun isBinary(bytes: ByteArray): Boolean =
         bytes.size > BINARY_MAGIC.size &&

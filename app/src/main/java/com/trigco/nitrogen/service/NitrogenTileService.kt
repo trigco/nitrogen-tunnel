@@ -71,7 +71,7 @@ class NitrogenTileService : TileService() {
         scope.launch {
             val profile = TunnelController.loadProfile(this@NitrogenTileService)
             // Immediate feedback while guards/revalidation run.
-            updateTile(profile, busy = !TunnelController.isAnyActive())
+            updateTile(profile, optimistic = if (TunnelController.isAnyActive()) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE)
             val outcome = TunnelController.toggle(
                 this@NitrogenTileService, profileOverride = profile,
             )
@@ -102,7 +102,7 @@ class NitrogenTileService : TileService() {
         }
     }
 
-    private fun updateTile(profile: TunnelProfile, busy: Boolean = false) {
+    private fun updateTile(profile: TunnelProfile, optimistic: Int? = null) {
         val tile = qsTile ?: return
         val vpnStatus = NitrogenVpnService.status.value
         val socksStatus = GoTunnelEngine.sharedStatus.value
@@ -112,9 +112,11 @@ class NitrogenTileService : TileService() {
             else -> TunnelController.statusFor(profile)
         }
         val connected = status.state == TunnelState.CONNECTED
-        val connecting = status.state == TunnelState.CONNECTING || busy
+        val connecting = status.state == TunnelState.CONNECTING ||
+            (optimistic == Tile.STATE_ACTIVE && !connected)
 
         tile.state = when {
+            optimistic != null -> optimistic
             connected || connecting -> Tile.STATE_ACTIVE
             // No profile still gets INACTIVE (not UNAVAILABLE): the
             // tap must stay live so it can open the wizard.
@@ -157,6 +159,13 @@ class NitrogenTileService : TileService() {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = subtitle
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            tile.stateDescription = when {
+                connected -> "Connected"
+                connecting -> "Connecting"
+                else -> "Off"
+            }
         }
         tile.contentDescription = when {
             connected -> "Nitrogen Tunnel connected, $subtitle. Tap to disconnect."

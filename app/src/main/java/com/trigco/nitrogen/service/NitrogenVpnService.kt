@@ -692,14 +692,12 @@ class NitrogenVpnService : VpnService() {
 
         // Preset colors (Dynamic -> emerald fallback), dark/light
         // from the saved theme mode, system night mode for System.
-        val dark = when (ThemePrefs.loadMode(this)) {
-            ThemeMode.Dark -> true
-            ThemeMode.Light -> false
-            ThemeMode.System ->
-                (resources.configuration.uiMode and
-                    Configuration.UI_MODE_NIGHT_MASK) ==
-                    Configuration.UI_MODE_NIGHT_YES
-        }
+        // Notification surface follows the SYSTEM shade, not the
+        // app theme: app-dark + system-light gave light text on a
+        // light shade (owner screenshot). System night decides.
+        val dark = (resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         val scheme = presetScheme(ThemePrefs.loadPreset(this), dark)
             ?: presetScheme(ColorPreset.NitrogenEmerald, dark)!!
 
@@ -848,7 +846,6 @@ class NitrogenVpnService : VpnService() {
             .setContentText(collapsedDetails)
             .setCustomContentView(collapsed)
             .setCustomBigContentView(expanded)
-            .setStyle(Notification.DecoratedCustomViewStyle())
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -873,20 +870,6 @@ class NitrogenVpnService : VpnService() {
                     setUsesChronometer(false)
                 }
             }
-            .addAction(
-                Notification.Action.Builder(
-                    R.drawable.ic_action_disconnect,
-                    "Disconnect",
-                    stopIntent,
-                ).build(),
-            )
-            .addAction(
-                Notification.Action.Builder(
-                    R.drawable.ic_action_open,
-                    "Open",
-                    openIntent,
-                ).build(),
-            )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(
                 Notification.FOREGROUND_SERVICE_IMMEDIATE,

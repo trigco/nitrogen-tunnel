@@ -38,7 +38,8 @@
             android:maxLines="1"
             android:text="Nitrogen Tunnel"
             android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:textColor="@color/notif_text" />
 
         <TextView
             android:id="@+id/notif_collapsed_details"
@@ -72,5 +73,6 @@
         android:paddingBottom="8dp"
         android:text="Disconnect"
         android:textSize="13sp"
-        android:textStyle="bold" />
+        android:textStyle="bold"
+            android:textColor="@color/notif_text" />
 </LinearLayout>

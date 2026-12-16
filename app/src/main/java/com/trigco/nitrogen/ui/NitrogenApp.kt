@@ -167,6 +167,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -256,8 +257,8 @@ private fun heroBrush(active: Boolean): Brush {
     if (!active) {
         return Brush.linearGradient(
             colors = listOf(
-                colors.surfaceContainerHigh,
-                colors.secondaryContainer,
+                lerp(colors.primaryContainer, colors.surfaceContainerHigh, 0.35f),
+                lerp(colors.tertiaryContainer, colors.secondaryContainer, 0.4f),
             ),
         )
     }
@@ -290,6 +291,32 @@ private fun heroBrush(active: Boolean): Brush {
         )
     }
     return Brush.linearGradient(colors = stops)
+}
+
+/**
+ * Contrast-safe hero foreground (v0.8.17): owner light-theme
+ * screenshots showed white hero text on a light hero. Pick the
+ * candidate role with the best WCAG contrast against the hero
+ * stops actually painted, instead of trusting one role pairing
+ * across dynamic/preset/animated schemes.
+ */
+@Composable
+private fun heroForeground(): Color {
+    val colors = MaterialTheme.colorScheme
+    val stops = listOf(
+        colors.primaryContainer, colors.tertiaryContainer,
+        colors.surfaceContainerHigh, colors.secondaryContainer,
+    )
+    fun contrast(a: Color, b: Color): Double {
+        val la = a.luminance().toDouble() + 0.05
+        val lb = b.luminance().toDouble() + 0.05
+        return maxOf(la, lb) / minOf(la, lb)
+    }
+    return listOf(
+        colors.onPrimaryContainer, colors.onSurface,
+        colors.inverseOnSurface, colors.onSecondaryContainer,
+    ).maxByOrNull { fg -> stops.minOf { contrast(fg, it) } }
+        ?: colors.onSurface
 }
 
 /**
@@ -1130,7 +1157,7 @@ private fun NitrogenSnackbarHost(hostState: SnackbarHostState) {
 @Composable
 fun NitrogenApp(
     viewModel: MainViewModel = viewModel(),
-    themeMode: ThemeMode = ThemeMode.System,
+    themeMode: ThemeMode = ThemeMode.Dark,
     colorPreset: ColorPreset = ColorPreset.Dynamic,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onColorPresetChange: (ColorPreset) -> Unit = {},
@@ -2125,7 +2152,7 @@ private fun HomeScreen(
             // ---- Scheme-role hero (dynamic-aware) ------------------
             // onHero is the single foreground role for everything
             // inside the hero; muted text is its alpha step.
-            val onHero = colors.onPrimaryContainer
+            val onHero = heroForeground()
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -2617,12 +2644,12 @@ private fun DiagSessionRow(
 ) {
     val healthy = pipe?.healthy ?: true
     val colors = MaterialTheme.colorScheme
-    val onHero = colors.onPrimaryContainer
+    val onHero = heroForeground()
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(onHero.copy(alpha = 0.08f))
+            .background(onHero.copy(alpha = 0.14f))
             .border(
                 1.dp,
                 onHero.copy(alpha = 0.20f),
@@ -2698,12 +2725,12 @@ private fun DiagSessionRow(
 @Composable
 private fun SessionRow(session: SessionInfo) {
     val colors = MaterialTheme.colorScheme
-    val onHero = colors.onPrimaryContainer
+    val onHero = heroForeground()
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(onHero.copy(alpha = 0.08f))
+            .background(onHero.copy(alpha = 0.14f))
             .border(
                 1.dp,
                 onHero.copy(alpha = 0.20f),
@@ -3109,14 +3136,14 @@ private fun HeroStat(
     icon: ImageVector? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val onHero = colors.onPrimaryContainer
+    val onHero = heroForeground()
     val statShape = RoundedCornerShape(
         LocalPresetPersonality.current.cardRadius(18.dp),
     )
     Box(
         modifier
             .clip(statShape)
-            .background(onHero.copy(alpha = 0.08f))
+            .background(onHero.copy(alpha = 0.14f))
             .border(1.dp, onHero.copy(alpha = 0.20f), statShape)
             .padding(horizontal = 10.dp, vertical = 11.dp),
     ) {
@@ -4048,7 +4075,7 @@ private fun ResolversScreen(
                 // Primary banner: exactly which resolver the next
                 // connect will use first. Scheme-role hero, same
                 // as Home (dynamic-aware, no hardcoded greens).
-                val onHero = colors.onPrimaryContainer
+                val onHero = heroForeground()
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -4944,7 +4971,7 @@ private fun SettingsScreen(
     availableUpdate: UpdateInfo? = null,
     onOpenUpdate: () -> Unit = {},
     onDisconnect: () -> Unit = {},
-    themeMode: ThemeMode = ThemeMode.System,
+    themeMode: ThemeMode = ThemeMode.Dark,
     colorPreset: ColorPreset = ColorPreset.Dynamic,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onColorPresetChange: (ColorPreset) -> Unit = {},
@@ -6210,10 +6237,10 @@ handleImportBytes(bytes)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.weight(1.15f),
+                    modifier = Modifier.weight(1.3f),
                 ) {
                     PillButton(
-                        text = "Export .nit",
+                        text = "Export",
                         icon = NitrogenIcons.Export,
                         height = 54.dp,
                         enabled = profile.isConfigured,
@@ -6953,7 +6980,7 @@ private fun LogsScreen(
                     } else {
                         NitrogenIcons.Copy
                     },
-                    modifier = Modifier.weight(1.15f),
+                    modifier = Modifier.weight(1.3f),
                     onClick = {
                         clipboard.setText(AnnotatedString(dumpAll()))
                         copied = true
@@ -7745,13 +7772,19 @@ private fun WizardWelcome(
         }
     }
     if (error != null) {
-        Text(
-            error,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold,
-            color = colors.error,
-            modifier = Modifier.appear(0),
-        )
+        Surface(
+            shape = RoundedCornerShape(personality.cardRadius(20.dp)),
+            color = colors.errorContainer,
+            contentColor = colors.onErrorContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                error,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
     }
     WizardChoiceCard(
         icon = NitrogenIcons.Import,

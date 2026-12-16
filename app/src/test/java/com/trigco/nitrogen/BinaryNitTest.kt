@@ -264,3 +264,61 @@ class BinaryNitTest {
         const val LEGACY_V3_SERVER = """{"format": "nitrogen-profile", "formatVersion": 3, "kind": "locked-server", "cipher": "AES-256-GCM", "profileId": "np_legacytest12345", "salt": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", "note": "", "expiresAtEpochMs": 0, "iv": "AAECAwQFBgcICQoL", "ciphertext": "PCC4eqiA4CGvDfLs0IoBT6/041udGjYSGl3H8zMMeNNsYMKZgaN99hCGU8/48kpUhzor6CP0mfhe9kt4eYKUj5FdpxuysEcAfTXLD47ub4lZ66gDFwIyCZyc/60Zkdjsqpk4h8UgqXv/fV/TKRRAHtsGA8qCpET7b9N1v+eVAWLNN3LkjvXzfTDPcI8F+GDgRJGQWlln9jj/fdIsgfCHj/7yvC/LuKMRwA+42POi59/5vK9R+IlJnl3x+OlJ64/RP27pj36puaQVbLWH1jK8qMMZihlIcJjLU7Pnmm1q/J8vRrfbg0RRQCEo1H7QYw9zksibTbMIp505U0Uup74283W/geDyqDwcTf0nQ+cPFii3266oorGj+SFhT30oht8obnG6HMO1q2SwBmF4Xs308cXmeTgo4qBl8UV4RPJeKputwQZa7hNa0/i9VwIwp2hAqSr7pvJ78W1rmVpEoZMthylGi7z2FQaOUMDHS9rGQBK0gE+JfbPWcUXw6PhSmy7UsYo="}"""
     }
 }
+
+/** v0.8.17: Open-With magic sniffing. */
+class NitSniffTest {
+    @Test fun binaryMagicAccepted() {
+        val bytes = ProfileNit.encode(locked = true, profile = 
+            TunnelProfile(domain = "v.example.bond", publicKey = "a".repeat(64)),
+        )
+        assertTrue(ProfileNit.isNitBytes(bytes))
+    }
+    @Test fun legacyJsonAccepted() {
+        assertTrue(ProfileNit.isNitBytes(
+            """{"format":"nitrogen-profile"}""".encodeToByteArray()))
+    }
+    @Test fun genericFilesRejected() {
+        assertFalse(ProfileNit.isNitBytes("hello".encodeToByteArray()))
+        assertFalse(ProfileNit.isNitBytes("""{"x":1}""".encodeToByteArray()))
+        assertFalse(ProfileNit.isNitBytes(ByteArray(0)))
+    }
+}
+
+/** v0.8.17: all export kinds round-trip through import decode,
+ *  incl. transfer-mangled files. */
+class NitRoundTripTest {
+    private val profile = TunnelProfile(
+        domain = "v.example.bond", publicKey = "a".repeat(64),
+        resolver = "8.8.8.8",
+        resolvers = listOf(ResolverEntry("Google", "8.8.8.8")),
+        selectedResolvers = setOf("8.8.8.8"),
+        recordTypes = setOf("TXT"),
+    )
+    @Test fun plainHtmlNote() {
+        val bytes = ProfileNit.encode(profile, locked = false,
+            note = "<b>hi</b> \"quoted\" \\ path")
+        assertEquals("v.example.bond", ProfileNit.decode(bytes).domain)
+    }
+    @Test fun lockedAppKey() {
+        val bytes = ProfileNit.encode(profile, locked = true)
+        assertTrue(ProfileNit.decode(bytes).locked)
+    }
+    @Test fun lockedPassword() {
+        val bytes = ProfileNit.encode(profile, locked = true, password = "pw1234")
+        assertTrue(ProfileNit.decode(bytes, password = "pw1234").locked)
+    }
+    @Test fun serverLocked() {
+        val key = ByteArray(32) { it.toByte() }
+        val bytes = ProfileNit.encodeServer(profile, "np_test", key)
+        assertTrue(ProfileNit.decodeServer(bytes, key).locked)
+    }
+    @Test fun mangledTransfers() {
+        val locked = ProfileNit.encode(profile, locked = true)
+        val prefixed = byteArrayOf(0, 1, 2) + locked
+        assertTrue(ProfileNit.decode(prefixed).locked)
+        val plain = ProfileNit.encode(profile, locked = false)
+        val padded = "\uFEFF\n".encodeToByteArray() + plain +
+            "\n\u0000".encodeToByteArray()
+        assertEquals("v.example.bond", ProfileNit.decode(padded).domain)
+    }
+}

@@ -11,4 +11,5 @@
     <color name="brand_green">#00A86B</color>
     <color name="brand_mint">#3ED6A5</color>
     <color name="brand_glow">#8FF0CE</color>
+    <color name="notif_text">#FF161D19</color>
 </resources>
