@@ -277,7 +277,27 @@ class MainViewModel(
     /** Removes a locked profile and restores the unlocked defaults. */
     fun resetToDefaultProfile() = importProfile(TunnelProfile())
 
+    /** Drag reorder resolvers; order persists and drives rotation. */
+    fun reorderResolvers(fromAddress: String, toAddress: String) = update { profile ->
+        val list = profile.resolvers.toMutableList()
+        val from = list.indexOfFirst { it.address == fromAddress }
+        val to = list.indexOfFirst { it.address == toAddress }
+        if (from < 0 || to < 0 || from == to) profile else {
+            val item = list.removeAt(from); list.add(to, item)
+            profile.copy(resolvers = list)
+        }
+    }
+
     fun toggleConnection() {
+        if (_profile.value.isExpired() &&
+            status.value.state != TunnelState.CONNECTED &&
+            status.value.state != TunnelState.CONNECTING
+        ) {
+            com.trigco.nitrogen.core.AppLog.add(
+                "profile", "Connect refused: profile expired",
+            )
+            return
+        }
         viewModelScope.launch {
             when (status.value.state) {
                 TunnelState.CONNECTED, TunnelState.CONNECTING -> engine.stop()

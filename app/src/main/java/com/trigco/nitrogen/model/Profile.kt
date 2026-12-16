@@ -62,7 +62,14 @@ data class TunnelProfile(
      * load unchanged.
      */
     val locked: Boolean = false,
+    /** Exporter note shown to importer (plain or HTML). */
+    val note: String = "",
+    /** Expiry epoch ms; 0 = never. Expired profiles refuse connect. */
+    val expiresAtEpochMs: Long = 0,
 ) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiresAtEpochMs > 0 && nowMs > expiresAtEpochMs
+
     /** MTU for the Android TUN interface: Auto uses the max, 1400. */
     fun effectiveTunMtu(): Int = if (mtu == MTU_AUTO) MTU_MAX else mtu
 
@@ -131,10 +138,14 @@ object Resolvers {
      * built-in. Selection (by address) is untouched.
      */
     fun mergeBuiltIns(saved: List<ResolverEntry>): List<ResolverEntry> {
-        val builtInAddresses = presetEntries.map { it.address }.toSet()
-        val customs = saved.filter {
-            it.custom && it.address !in builtInAddresses
-        }.distinctBy { it.address }
-        return presetEntries + customs
+        // Preserve user drag order: saved order wins, built-in
+        // metadata refreshes, missing built-ins append at end.
+        val byAddress = presetEntries.associateBy { it.address }
+        val seen = mutableSetOf<String>()
+        val ordered = saved.mapNotNull { entry ->
+            if (!seen.add(entry.address)) return@mapNotNull null
+            byAddress[entry.address] ?: entry.takeIf { it.custom }
+        }
+        return ordered + presetEntries.filter { it.address !in seen }
     }
 }

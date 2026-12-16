@@ -146,6 +146,37 @@ class ProfileNitTest {
     }
 
     @Test
+    fun noteAndExpiryRoundTripLocked() {
+        val expiry = System.currentTimeMillis() + 86_400_000L
+        val bytes = ProfileNit.encode(
+            profile, locked = true,
+            note = "<b>Hello</b>", expiresAtEpochMs = expiry,
+        )
+        val meta = ProfileNit.peekMeta(bytes)
+        assertEquals("<b>Hello</b>", meta.note)
+        assertEquals(expiry, meta.expiresAtEpochMs)
+        val decoded = ProfileNit.decode(bytes)
+        assertTrue(decoded.locked)
+        assertEquals("<b>Hello</b>", decoded.note)
+        assertEquals(expiry, decoded.expiresAtEpochMs)
+        assertFalse(bytes.toString(Charsets.UTF_8).contains("v.example.bond"))
+    }
+
+    @Test
+    fun expiredProfileRefusedWithNote() {
+        val bytes = ProfileNit.encode(
+            profile, locked = false, note = "bye",
+            expiresAtEpochMs = System.currentTimeMillis() - 1000,
+        )
+        try {
+            ProfileNit.decode(bytes)
+            fail("expected ExpiredException")
+        } catch (e: ProfileNit.ExpiredException) {
+            assertEquals("bye", e.note)
+        }
+    }
+
+    @Test
     fun garbageRejected() {
         try {
             ProfileNit.decode("hello".toByteArray())

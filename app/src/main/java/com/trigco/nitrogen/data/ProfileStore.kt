@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -43,6 +44,8 @@ class ProfileStore(context: Context) {
         val mtu = intPreferencesKey("mtu")
         // Absent on pre-locked installs -> defaults false (migration-safe).
         val locked = booleanPreferencesKey("locked")
+        val note = stringPreferencesKey("note")
+        val expiresAt = longPreferencesKey("expires_at")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
@@ -68,6 +71,8 @@ class ProfileStore(context: Context) {
                 ?: defaults.favoriteRecordTypes,
             mtu = prefs[Keys.mtu] ?: defaults.mtu,
             locked = prefs[Keys.locked] ?: false,
+            note = prefs[Keys.note] ?: "",
+            expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
         )
     }
 
@@ -85,6 +90,8 @@ class ProfileStore(context: Context) {
             prefs[Keys.mode] = profile.mode.name
             prefs[Keys.mtu] = profile.mtu
             prefs[Keys.locked] = profile.locked
+            prefs[Keys.note] = profile.note
+            prefs[Keys.expiresAt] = profile.expiresAtEpochMs
         }
     }
 

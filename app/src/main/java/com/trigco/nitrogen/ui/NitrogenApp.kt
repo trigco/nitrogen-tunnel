@@ -33,6 +33,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.viewinterop.AndroidView
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +49,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -101,6 +114,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.TextButton as M3TextButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -875,6 +892,9 @@ fun NitrogenApp(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var tab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(PendingNitImport.bytes) {
+        if (PendingNitImport.bytes != null) tab = 3
+    }
     val profile by viewModel.profile.collectAsState()
     val socksStatus by viewModel.status.collectAsState()
     val vpnStatus by NitrogenVpnService.status.collectAsState()
@@ -1398,6 +1418,102 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
  * the header to one row on every tab.
  */
 @Composable
+/** Sandboxed note renderer: HTML/CSS/JS, no bridge, no network/file. */
+@Composable
+private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
+    if (note.isBlank()) return
+    val isHtml = note.contains("<") && note.contains(">")
+    if (!isHtml) {
+        Text(note, style = MaterialTheme.typography.bodyMedium, modifier = modifier)
+        return
+    }
+    AndroidView(
+        modifier = modifier.fillMaxWidth().heightIn(min = 80.dp, max = 320.dp),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.domStorageEnabled = false
+                settings.safeBrowsingEnabled = true
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?, request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString().orEmpty()
+                        return if (url.startsWith("data:") || url == "about:blank") null
+                        else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?, request: WebResourceRequest?,
+                    ): Boolean = true
+                }
+                loadDataWithBaseURL("about:blank", note, "text/html", "utf-8", null)
+            }
+        },
+        update = { it.loadDataWithBaseURL("about:blank", note, "text/html", "utf-8", null) },
+    )
+}
+
+fun formatExpiry(ms: Long): String =
+    java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH)
+        .format(java.util.Date(ms))
+
+/** Adaptive vector provider mark (drawn, no raster images). */
+@Composable
+private fun ResolverProviderIcon(name: String, group: String, modifier: Modifier = Modifier) {
+    val lower = name.lowercase()
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width; val h = size.height
+            when {
+                "google" in lower -> {
+                    val colors = listOf(Color(0xFF4285F4), Color(0xFFEA4335), Color(0xFFFBBC05), Color(0xFF34A853))
+                    colors.forEachIndexed { i, c ->
+                        drawArc(c, startAngle = -40f + i * 90f, sweepAngle = 80f,
+                            useCenter = false, topLeft = Offset(w*0.18f, h*0.18f),
+                            size = Size(w*0.64f, h*0.64f), style = DrawStroke(width = w*0.16f))
+                    }
+                    drawRect(Color(0xFF4285F4), Offset(w*0.5f, h*0.44f), Size(w*0.34f, h*0.14f))
+                }
+                "cloudflare" in lower -> {
+                    drawCircle(Color(0xFFF6821F), w*0.26f, Offset(w*0.42f, h*0.58f))
+                    drawCircle(Color(0xFFFBAD41), w*0.20f, Offset(w*0.64f, h*0.52f))
+                    drawRect(Color(0xFFF6821F), Offset(w*0.2f, h*0.56f), Size(w*0.62f, h*0.2f))
+                }
+                "quad9" in lower -> {
+                    drawCircle(Color(0xFF6C3FA0), w*0.3f, Offset(w*0.5f, h*0.42f), style = DrawStroke(width = w*0.15f))
+                    drawLine(Color(0xFF6C3FA0), Offset(w*0.68f, h*0.6f), Offset(w*0.68f, h*0.86f), strokeWidth = w*0.15f)
+                }
+                "opendns" in lower -> {
+                    drawCircle(Color(0xFF0B6FA4), w*0.32f, Offset(w*0.5f, h*0.5f), style = DrawStroke(width = w*0.13f))
+                    drawCircle(Color(0xFF39B54A), w*0.13f, Offset(w*0.5f, h*0.5f))
+                }
+                "adguard" in lower -> {
+                    drawCircle(Color(0xFF67B279), w*0.34f, Offset(w*0.5f, h*0.5f))
+                    drawLine(Color.White, Offset(w*0.36f, h*0.52f), Offset(w*0.47f, h*0.64f), strokeWidth = w*0.1f)
+                    drawLine(Color.White, Offset(w*0.47f, h*0.64f), Offset(w*0.66f, h*0.38f), strokeWidth = w*0.1f)
+                }
+                group == "Robi" || "robi" in lower -> {
+                    drawCircle(Color(0xFFE4002B), w*0.34f, Offset(w*0.5f, h*0.5f))
+                    drawArc(Color.White, -30f, 240f, false, Offset(w*0.3f,h*0.3f), Size(w*0.4f,h*0.4f), style = DrawStroke(width = w*0.1f))
+                }
+                else -> {
+                    drawCircle(Color(0xFF5B8DEF), w*0.34f, Offset(w*0.5f, h*0.5f), style = DrawStroke(width = w*0.09f))
+                    drawLine(Color(0xFF5B8DEF), Offset(w*0.16f, h*0.5f), Offset(w*0.84f, h*0.5f), strokeWidth = w*0.07f)
+                    drawArc(Color(0xFF5B8DEF), -90f, 180f, false, Offset(w*0.34f,h*0.16f), Size(w*0.32f,h*0.68f), style = DrawStroke(width = w*0.07f))
+                    drawArc(Color(0xFF5B8DEF), 90f, 180f, false, Offset(w*0.34f,h*0.16f), Size(w*0.32f,h*0.68f), style = DrawStroke(width = w*0.07f))
+                }
+            }
+        }
+    }
+}
+
+/** .nit bytes arriving via open-with intent, consumed in Settings. */
+object PendingNitImport {
+    var bytes by mutableStateOf<ByteArray?>(null)
+}
+
 private fun ScreenHeader(title: String, subtitle: String) {
     Row(
         Modifier.fillMaxWidth(),
@@ -2661,7 +2777,8 @@ private fun SelectorGroupHeader(title: String, subtitle: String, count: Int) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp),
+            .background(colors.secondaryContainer.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -2704,12 +2821,25 @@ private fun RecordsScreen(
     onClear: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(query) {
+    var category by remember { mutableIntStateOf(0) } // 0 Best 1 Text 2 Raw 3 Others
+    val categoryFiltered = remember(category, favorites) {
+        when (category) {
+            1 -> RecordTypes.all.filter { it.carrier == Carrier.TEXT }
+            2 -> RecordTypes.all.filter { it.carrier == Carrier.RAW }
+            3 -> RecordTypes.all.filter {
+                it.carrier != Carrier.TEXT && it.carrier != Carrier.RAW
+            }
+            else -> RecordTypes.all.filter {
+                it.recommended || it.name in favorites
+            }
+        }
+    }
+    val filtered = remember(query, categoryFiltered) {
         val q = query.trim()
         if (q.isEmpty()) {
-            RecordTypes.all
+            categoryFiltered
         } else {
-            RecordTypes.all.filter {
+            categoryFiltered.filter {
                 it.name.contains(q, ignoreCase = true) ||
                     carrierShortLabel(it.carrier).contains(q, ignoreCase = true) ||
                     recordDescription(it).contains(q, ignoreCase = true) ||
@@ -2806,6 +2936,21 @@ private fun RecordsScreen(
                 selectedIndex = groupSelected,
                 onSelect = { groupOptions[it].second() },
                 icons = listOf(NitrogenIcons.Star, null, null),
+            )
+            ExpressiveSegmented(
+                options = listOf("Recommended", "Text", "Raw", "Others"),
+                selectedIndex = category,
+                onSelect = { category = it },
+            )
+            Text(
+                when (category) {
+                    1 -> "Text (TXT) — biggest payloads, fastest when allowed."
+                    2 -> "Raw binary — large payloads, sometimes filtered."
+                    3 -> "Others — name/address carriers, stealthier, slower."
+                    else -> "Recommended — best types for most networks. Start here."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
             )
         }
 
@@ -3357,7 +3502,7 @@ private fun ResolversScreen(
                     }
                 }
                 Text(
-                    "Tap a resolver to make it primary. The checkbox keeps " +
+                    Long-press and drag to reorder. Tap to make primary; checkbox keeps " +
                         "it in the failover rotation if the primary fails.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
@@ -3405,12 +3550,36 @@ private fun ResolversScreen(
             val isSelected = entry.address in profile.selectedResolvers
             val isPrimary = entry.address == profile.resolver
             val rowInteraction = remember { MutableInteractionSource() }
+            var dragOffset by remember(entry.address) { mutableStateOf(0f) }
             Card(
                 onClick = { viewModel.setPrimaryResolver(entry.address) },
                 interactionSource = rowInteraction,
                 modifier = Modifier
                     .fillMaxWidth()
                     .appear(index)
+                    .zIndex(if (dragOffset != 0f) 1f else 0f)
+                    .offset(y = with(androidx.compose.ui.platform.LocalDensity.current) { dragOffset.toDp() })
+                    .pointerInput(entry.address, filteredResolvers) {
+                        detectDragGesturesAfterLongPress(
+                            onDragEnd = {
+                                val steps = (dragOffset / 260f).toInt()
+                                if (steps != 0) {
+                                    val target = (index + steps).coerceIn(
+                                        0, filteredResolvers.lastIndex,
+                                    )
+                                    viewModel.reorderResolvers(
+                                        entry.address,
+                                        filteredResolvers[target].address,
+                                    )
+                                }
+                                dragOffset = 0f
+                            },
+                            onDragCancel = { dragOffset = 0f },
+                        ) { change, drag ->
+                            change.consume()
+                            dragOffset += drag.y
+                        }
+                    }
                     .pressScale(rowInteraction),
                 shape = RoundedCornerShape(if (isPrimary) 28.dp else 24.dp),
                 colors = CardDefaults.cardColors(
@@ -3476,24 +3645,13 @@ private fun ResolversScreen(
                         Modifier
                             .size(46.dp)
                             .background(
-                                when {
-                                    isPrimary -> colors.primary
-                                    isSelected -> colors.tertiaryContainer
-                                    else -> colors.secondaryContainer
-                                },
+                                colors.surfaceContainerHighest,
                                 badgeShapeFor(entry.name).shape(46.dp),
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            entry.name.firstOrNull()?.uppercase() ?: "?",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = when {
-                                isPrimary -> colors.onPrimary
-                                isSelected -> colors.onTertiaryContainer
-                                else -> colors.onSecondaryContainer
-                            },
+                        ResolverProviderIcon(
+                            entry.name, entry.group, Modifier.size(30.dp),
                         )
                     }
                     Spacer(Modifier.width(14.dp))
@@ -3576,7 +3734,7 @@ private fun ResolversScreen(
                                 viewModel.setPrimaryResolver(entry.address)
                             },
                             shape = NitrogenPillShape,
-                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.height(38.dp),
                         ) {
                             Icon(
@@ -4235,7 +4393,8 @@ private fun SettingsScreen(
                     ThemeMode.Dark -> true
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val cardWidth = (maxWidth - 20.dp) / 3
+                    val columns = if (maxWidth > 560.dp) 3 else 2
+                    val cardWidth = (maxWidth - 10.dp * (columns - 1)) / columns
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -4467,7 +4626,7 @@ private fun SettingsScreen(
                                 shadowElevation = if (selected) 5.dp else 1.dp,
                                 modifier = Modifier
                                     .width(
-                                        if (index == 0) fullWidth else cardWidth,
+    fullWidth,
                                     )
                                     .graphicsLayer {
                                         scaleX = cardScale
@@ -4792,8 +4951,7 @@ private fun SettingsScreen(
                 AboutRow(
                     NitrogenIcons.Resolvers,
                     "VayDNS engine",
-                    "DNS tunnel client for the VayDNS fork " +
-                        "(github.com/trigco/vaydns).",
+                    "DNS tunnel client powered by the VayDNS engine.",
                 )
                 AboutRow(
                     NitrogenIcons.Records,
@@ -4860,6 +5018,7 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
  * Optional password (advanced) derives the key via PBKDF2; import
  * then prompts for it and a wrong password is rejected.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProfileFileCard(
     profile: TunnelProfile,
@@ -4894,6 +5053,28 @@ private fun ProfileFileCard(
     var passwordError by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<TunnelProfile?>(null) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
+    var exportNote by remember { mutableStateOf("") }
+    var exportExpiryDays by remember { mutableIntStateOf(0) }
+    var exportCustomExpiry by remember { mutableStateOf<Long?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var expiredNote by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    fun handleImportBytes(bytes: ByteArray) {
+        try {
+            pendingImport = ProfileNit.decode(bytes)
+        } catch (_: ProfileNit.PasswordRequiredException) {
+            pendingPasswordBytes = bytes; importPassword = ""; passwordError = null
+        } catch (e: ProfileNit.ExpiredException) {
+            expiredNote = e.note to e.expiresAtEpochMs
+        } catch (e: Exception) {
+            statusMessage = e.message ?: "Import failed."
+            AppLog.add("profile", "Import failed: ${e.message}")
+        }
+    }
+    LaunchedEffect(PendingNitImport.bytes) {
+        val bytes = PendingNitImport.bytes ?: return@LaunchedEffect
+        PendingNitImport.bytes = null
+        handleImportBytes(bytes)
+    }
 
     fun exportFileName(locked: Boolean): String = if (locked) {
         "nitrogen-locked-profile.nit"
@@ -4905,10 +5086,14 @@ private fun ProfileFileCard(
     }
 
     fun buildExport(): Pair<ByteArray, String>? = try {
+        val expiryMs = exportCustomExpiry ?: if (exportExpiryDays > 0)
+            System.currentTimeMillis() + exportExpiryDays * 86_400_000L else 0L
         val bytes = ProfileNit.encode(
             profile = profile,
             locked = exportLocked,
-            password = exportPassword.ifEmpty { null },
+            password = exportPassword.takeIf { exportLocked && it.isNotEmpty() },
+            note = exportNote,
+            expiresAtEpochMs = expiryMs,
         )
         bytes to exportFileName(exportLocked)
     } catch (e: Exception) {
@@ -4917,7 +5102,7 @@ private fun ProfileFileCard(
     }
 
     val saveLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
+        ActivityResultContracts.CreateDocument("application/vnd.nitrogen.profile"),
     ) { uri ->
         val pending = pendingSave
         pendingSave = null
@@ -4951,7 +5136,7 @@ private fun ProfileFileCard(
                     file,
                 )
                 val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/octet-stream"
+                    type = "application/vnd.nitrogen.profile"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     putExtra(Intent.EXTRA_SUBJECT, fileName)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -4999,13 +5184,7 @@ private fun ProfileFileCard(
                         data
                     } ?: throw IllegalStateException("Could not open file")
                 }
-                try {
-                    pendingImport = ProfileNit.decode(bytes)
-                } catch (_: ProfileNit.PasswordRequiredException) {
-                    pendingPasswordBytes = bytes
-                    importPassword = ""
-                    passwordError = null
-                }
+handleImportBytes(bytes)
             } catch (e: Exception) {
                 statusMessage = e.message ?: "Import failed."
                 AppLog.add("profile", "Import failed: ${e.message}")
@@ -5127,6 +5306,15 @@ private fun ProfileFileCard(
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
                 )
             }
+            if (profile.expiresAtEpochMs > 0) {
+                Text(
+                    if (profile.isExpired()) "Profile expired ${formatExpiry(profile.expiresAtEpochMs)} — connect is refused."
+                    else "Profile expires ${formatExpiry(profile.expiresAtEpochMs)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold, color = colors.primary,
+                )
+            }
+            ProfileNoteView(profile.note)
             if (profile.locked) {
                 PillButton(
                     text = "Remove locked profile",
@@ -5215,7 +5403,42 @@ private fun ProfileFileCard(
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Text(
+                            "Password = strong protection. Without a " +
+                                "password, locked only hides settings " +
+                                "from casual view.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
                     }
+                    OutlinedTextField(
+                        value = exportNote,
+                        onValueChange = { exportNote = it },
+                        label = { Text("Note for receiver (optional)") },
+                        placeholder = { Text("Text, or HTML/CSS/JS — renders on import") },
+                        minLines = 2, maxLines = 5,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("Expiry", fontWeight = FontWeight.Bold)
+                    ExpressiveSegmented(
+                        options = listOf("Never", "1 day", "7 days", "30 days"),
+                        selectedIndex = when (exportExpiryDays) {
+                            1 -> 1; 7 -> 2; 30 -> 3; else -> 0
+                        },
+                        onSelect = {
+                            exportCustomExpiry = null
+                            exportExpiryDays = listOf(0, 1, 7, 30)[it]
+                        },
+                    )
+                    PillButton(
+                        text = exportCustomExpiry?.let {
+                            "Expires ${formatExpiry(it)}"
+                        } ?: "Custom expiry date",
+                        icon = NitrogenIcons.Info, kind = PillKind.Outlined,
+                        height = 44.dp, modifier = Modifier.fillMaxWidth(),
+                        onClick = { showDatePicker = true },
+                    )
                 }
             },
             confirmButton = {
@@ -5250,6 +5473,47 @@ private fun ProfileFileCard(
         )
     }
 
+    if (showDatePicker) {
+        val dateState = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                M3TextButton(onClick = {
+                    exportCustomExpiry = dateState.selectedDateMillis
+                    showDatePicker = false
+                }) { Text("Set expiry") }
+            },
+            dismissButton = {
+                M3TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            },
+        ) { DatePicker(state = dateState) }
+    }
+    if (expiredNote != null) {
+        AlertDialog(
+            onDismissRequest = { expiredNote = null },
+            shape = RoundedCornerShape(32.dp),
+            containerColor = colors.surfaceContainerHigh,
+            icon = { IconBadge(NitrogenIcons.Info, size = 44.dp) },
+            title = { Text("Profile expired") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "This profile expired on " +
+                            formatExpiry(expiredNote!!.second) +
+                            " and cannot be imported or used to connect.",
+                    )
+                    ProfileNoteView(expiredNote!!.first)
+                }
+            },
+            confirmButton = {
+                PillButton(text = "OK", icon = NitrogenIcons.Check, height = 48.dp,
+                    onClick = { expiredNote = null })
+            },
+        )
+    }
     if (pendingPasswordBytes != null) {
         AlertDialog(
             onDismissRequest = { pendingPasswordBytes = null },
@@ -5289,6 +5553,9 @@ private fun ProfileFileCard(
                         pendingPasswordBytes = null
                         importPassword = ""
                         pendingImport = imported
+                    } catch (e: ProfileNit.ExpiredException) {
+                        pendingPasswordBytes = null
+                        expiredNote = e.note to e.expiresAtEpochMs
                     } catch (_: ProfileNit.WrongPasswordException) {
                         passwordError = "Wrong password. Try again."
                         AppLog.add("profile", "Locked import: wrong password")
@@ -5316,6 +5583,10 @@ private fun ProfileFileCard(
             icon = { IconBadge(NitrogenIcons.Import, size = 44.dp) },
             title = { Text("Replace current profile?") },
             text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                 Text(
                     if (imported.locked) {
                         "Import this locked profile? It replaces your " +
@@ -5327,6 +5598,14 @@ private fun ProfileFileCard(
                             "disconnects if connected."
                     },
                 )
+                if (imported.expiresAtEpochMs > 0) {
+                    Text(
+                        "Expires ${formatExpiry(imported.expiresAtEpochMs)}",
+                        fontWeight = FontWeight.Bold, color = colors.primary,
+                    )
+                }
+                ProfileNoteView(imported.note)
+                }
             },
             confirmButton = {
                 PillButton(

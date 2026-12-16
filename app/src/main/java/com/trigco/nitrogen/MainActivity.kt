@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.content.Intent
 import android.os.Bundle
 import android.view.animation.PathInterpolator
 import androidx.activity.ComponentActivity
@@ -15,13 +16,35 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.trigco.nitrogen.ui.NitrogenApp
+import com.trigco.nitrogen.ui.PendingNitImport
 import com.trigco.nitrogen.ui.theme.NitrogenTheme
 import com.trigco.nitrogen.ui.theme.ThemeMode
 import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.ThemePrefs
 
 class MainActivity : ComponentActivity() {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNitIntent(intent)
+    }
+    private fun handleNitIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (intent.action != Intent.ACTION_VIEW &&
+            intent.action != Intent.ACTION_EDIT) return
+        Thread {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use {
+                    it.readBytes()
+                } ?: return@Thread
+                if (bytes.size <= 1024 * 1024) {
+                    runOnUiThread { PendingNitImport.bytes = bytes }
+                }
+            } catch (_: Exception) { }
+        }.start()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
+        handleNitIntent(intent)
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         // Soft M3 splash exit (owner: previous exit felt hard/jarring):

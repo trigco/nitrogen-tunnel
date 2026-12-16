@@ -93,7 +93,10 @@ object Updater {
     )
 
     private const val CDN_LATEST_URL = "https://apk.nitrogen.bond/latest.json"
-    private const val CI_UPDATE_URL =
+    // Own-domain mirror primary (GitHub hidden from users);
+    // silent fallback below if mirror stale/unreachable.
+    private const val CI_UPDATE_URL = "https://apk.nitrogen.bond/ci-update.json"
+    private const val CI_FALLBACK_URL =
         "https://github.com/trigco/nitrogen-tunnel/releases/download/" +
             "ci-latest/update.json"
     private const val CI_RELEASE_URL =
@@ -111,7 +114,12 @@ object Updater {
         coroutineScope {
             val production = async { fetchChannel(CDN_LATEST_URL) { parseCdnJson(it) } }
             val ci = async {
-                fetchChannel(CI_UPDATE_URL) { parseCiUpdateJson(it, supportedAbis) }
+                val primary = fetchChannel(CI_UPDATE_URL) {
+                    parseCiUpdateJson(it, supportedAbis)
+                }
+                if (primary.info != null) primary else fetchChannel(
+                    CI_FALLBACK_URL,
+                ) { parseCiUpdateJson(it, supportedAbis) }
             }
             val results = listOf(production.await(), ci.await())
             val infos = results.mapNotNull { it.info }

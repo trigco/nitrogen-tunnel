@@ -52,15 +52,16 @@ import javax.crypto.spec.SecretKeySpec
  */
 object ProfileNit {
     const val FORMAT = "nitrogen-profile"
-    const val FORMAT_VERSION = 1
-    const val MAX_FILE_BYTES = 256 * 1024
+    const val FORMAT_VERSION = 2
+    const val MIN_FORMAT_VERSION = 1
+    const val MAX_FILE_BYTES = 1024 * 1024
 
     private const val KIND_PLAIN = "plain"
     private const val KIND_LOCKED_APPKEY = "locked-appkey"
     private const val KIND_LOCKED_PASSWORD = "locked-password"
 
-    private const val PBKDF2_ITERATIONS = 210_000
-    private const val SALT_BYTES = 16
+    private const val PBKDF2_ITERATIONS = 600_000
+    private const val SALT_BYTES = 32
     private const val IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
 
@@ -74,6 +75,16 @@ object ProfileNit {
     class WrongPasswordException :
         Exception("Wrong password for this locked profile.")
 
+    class ExpiredException(val note: String, val expiresAtEpochMs: Long) :
+        Exception("This profile expired on " +
+            java.time.Instant.ofEpochMilli(expiresAtEpochMs).toString() + ".")
+    data class Meta(val kind: Kind, val note: String, val expiresAtEpochMs: Long)
+    fun peekMeta(bytes: ByteArray): Meta {
+        val h = parseHeader(bytes)
+        return Meta(peekKind(bytes), h.str("note").orEmpty(),
+            (h["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L)
+    }
+
     enum class Kind { PLAIN, LOCKED_APPKEY, LOCKED_PASSWORD }
 
     /** Header info readable without decrypting (for import prompts). */
@@ -85,6 +96,12 @@ object ProfileNit {
             KIND_LOCKED_PASSWORD -> Kind.LOCKED_PASSWORD
             else -> throw NitException("Unknown .nit profile kind.")
         }
+        val result = decoded.copy(
+            note = note.ifEmpty { decoded.note },
+            expiresAtEpochMs = if (expiry > 0) expiry else decoded.expiresAtEpochMs,
+        )
+        if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
+        return result
     }
 
     /**
@@ -98,19 +115,24 @@ object ProfileNit {
         profile: TunnelProfile,
         locked: Boolean,
         password: String? = null,
+        note: String = profile.note,
+        expiresAtEpochMs: Long = profile.expiresAtEpochMs,
     ): ByteArray {
+        val effective = profile.copy(note = note, expiresAtEpochMs = expiresAtEpochMs)
         if (!locked && profile.locked) {
             throw NitException(
                 "A locked profile cannot be exported unlocked.",
             )
         }
-        val payload = profileToJson(profile)
+        val payload = profileToJson(effective)
         if (!locked) {
             return NitJson.write(
                 linkedMapOf(
                     "format" to FORMAT,
                     "formatVersion" to FORMAT_VERSION,
                     "kind" to KIND_PLAIN,
+                    "note" to note,
+                    "expiresAtEpochMs" to expiresAtEpochMs,
                     "profile" to payload,
                 ),
                 pretty = true,
@@ -119,8 +141,10 @@ object ProfileNit {
         val plainBytes = NitJson.write(payload).toByteArray(Charsets.UTF_8)
         val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
         return if (password.isNullOrEmpty()) {
+            val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
             val ciphertext = aesGcmEncrypt(
-                appKey(), iv, aad(KIND_LOCKED_APPKEY), plainBytes,
+                appKey(salt, PBKDF2_ITERATIONS), iv,
+                aad(KIND_LOCKED_APPKEY, note, expiresAtEpochMs), plainBytes,
             )
             NitJson.write(
                 linkedMapOf(
@@ -128,6 +152,11 @@ object ProfileNit {
                     "formatVersion" to FORMAT_VERSION,
                     "kind" to KIND_LOCKED_APPKEY,
                     "cipher" to "AES-256-GCM",
+                    "kdf" to "PBKDF2WithHmacSHA256",
+                    "kdfIterations" to PBKDF2_ITERATIONS,
+                    "salt" to b64(salt),
+                    "note" to note,
+                    "expiresAtEpochMs" to expiresAtEpochMs,
                     "iv" to b64(iv),
                     "ciphertext" to b64(ciphertext),
                 ),
@@ -139,7 +168,7 @@ object ProfileNit {
             }
             val key = passwordKey(password, salt, PBKDF2_ITERATIONS)
             val ciphertext = aesGcmEncrypt(
-                key, iv, aad(KIND_LOCKED_PASSWORD), plainBytes,
+                key, iv, aad(KIND_LOCKED_PASSWORD, note, expiresAtEpochMs), plainBytes,
             )
             NitJson.write(
                 linkedMapOf(
@@ -150,6 +179,8 @@ object ProfileNit {
                     "kdf" to "PBKDF2WithHmacSHA256",
                     "kdfIterations" to PBKDF2_ITERATIONS,
                     "salt" to b64(salt),
+                    "note" to note,
+                    "expiresAtEpochMs" to expiresAtEpochMs,
                     "iv" to b64(iv),
                     "ciphertext" to b64(ciphertext),
                 ),
@@ -168,14 +199,24 @@ object ProfileNit {
      */
     fun decode(bytes: ByteArray, password: String? = null): TunnelProfile {
         val header = parseHeader(bytes)
-        return when (val kind = header.str("kind")) {
+        val version = (header["formatVersion"] as? Number)?.toInt() ?: 1
+        val note = header.str("note").orEmpty()
+        val expiry = (header["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L
+        val decoded = when (val kind = header.str("kind")) {
             KIND_PLAIN -> {
                 val profileObj = header["profile"] as? Map<*, *>
                     ?: throw NitException("Plain .nit file has no profile.")
                 profileFromJson(profileObj).copy(locked = false)
             }
             KIND_LOCKED_APPKEY -> {
-                val plain = decryptLocked(header, kind, appKey())
+                val key = if (version >= 2) {
+                    val salt = header.b64Field("salt")
+                    val iter = (header["kdfIterations"] as? Number)?.toInt()
+                        ?.takeIf { it in 10_000..2_000_000 }
+                        ?: throw NitException("Invalid KDF parameters in .nit file.")
+                    appKey(salt, iter)
+                } else appKeyV1()
+                val plain = decryptLocked(header, kind, key, version, note, expiry)
                 lockedProfile(plain)
             }
             KIND_LOCKED_PASSWORD -> {
@@ -186,7 +227,7 @@ object ProfileNit {
                     ?: throw NitException("Invalid KDF parameters in .nit file.")
                 val key = passwordKey(password, salt, iterations)
                 val plain = try {
-                    decryptLocked(header, kind, key)
+                    decryptLocked(header, kind, key, version, note, expiry)
                 } catch (_: AEADBadTagException) {
                     throw WrongPasswordException()
                 }
@@ -194,6 +235,12 @@ object ProfileNit {
             }
             else -> throw NitException("Unknown .nit profile kind.")
         }
+        val result = decoded.copy(
+            note = note.ifEmpty { decoded.note },
+            expiresAtEpochMs = if (expiry > 0) expiry else decoded.expiresAtEpochMs,
+        )
+        if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
+        return result
     }
 
     // ---- internals ---------------------------------------------------
@@ -213,12 +260,15 @@ object ProfileNit {
         header: Map<String, Any?>,
         kind: String,
         key: SecretKeySpec,
+        version: Int = FORMAT_VERSION,
+        note: String = "",
+        expiry: Long = 0,
     ): ByteArray {
         val iv = header.b64Field("iv")
         val ciphertext = header.b64Field("ciphertext")
         if (iv.size != IV_BYTES) throw NitException("Invalid IV in .nit file.")
         return try {
-            aesGcmDecrypt(key, iv, aad(kind), ciphertext)
+            aesGcmDecrypt(key, iv, aad(kind, note, expiry, version), ciphertext)
         } catch (e: AEADBadTagException) {
             // Re-thrown raw for the password path (wrong password);
             // the app-key path converts it in decode's caller below.
@@ -246,7 +296,7 @@ object ProfileNit {
             throw NitException("Not a Nitrogen profile (.nit) file.")
         }
         val version = (header["formatVersion"] as? Number)?.toInt()
-        if (version != FORMAT_VERSION) {
+        if (version == null || version !in MIN_FORMAT_VERSION..FORMAT_VERSION) {
             throw NitException(
                 "Unsupported .nit format version: ${version ?: "?"}. " +
                     "Update Nitrogen Tunnel and try again.",
@@ -255,15 +305,16 @@ object ProfileNit {
         return header
     }
 
-    private fun aad(kind: String): ByteArray =
-        "$FORMAT|$FORMAT_VERSION|$kind".toByteArray(Charsets.UTF_8)
+    private fun aad(kind: String, note: String = "", expiry: Long = 0, version: Int = FORMAT_VERSION): ByteArray =
+        if (version >= 2) "$FORMAT|$version|$kind|$expiry|${note.length}|$note".toByteArray(Charsets.UTF_8)
+        else "$FORMAT|$version|$kind".toByteArray(Charsets.UTF_8)
 
     /**
      * App-derived key for locked-appkey files. Info-hiding only —
      * anyone with the APK can derive the same key. Split into parts
      * so the literal does not sit in the binary as one string.
      */
-    private fun appKey(): SecretKeySpec {
+    private fun appKeyV1(): SecretKeySpec {
         val material = listOf(
             "com.trigco.nitrogen", "nit", "locked", "profile", "v1",
             "7f3a9c51", "e2b84d06", "a91f5c73", "3d6e08b2",
@@ -271,6 +322,24 @@ object ProfileNit {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(material.toByteArray(Charsets.UTF_8))
         return SecretKeySpec(digest, "AES")
+    }
+    // v2: split fragments, each XOR-obfuscated with different mask,
+    // combined then PBKDF2-HMAC-SHA256 600k with per-file salt.
+    // Still app-derived: raises extraction cost, not unbreakable.
+    private fun appKey(salt: ByteArray, iterations: Int): SecretKeySpec {
+        val frags = listOf(
+            intArrayOf(0x2e,0x41,0x19,0x77,0x03,0x5c,0x68,0x2a),
+            intArrayOf(0x51,0x0d,0x6e,0x22,0x49,0x1f,0x34,0x60),
+            intArrayOf(0x08,0x73,0x2b,0x55,0x16,0x4d,0x09,0x3e),
+            intArrayOf(0x64,0x1a,0x47,0x0c,0x7d,0x28,0x53,0x11),
+        )
+        val masks = intArrayOf(0x5a,0xa5,0x3c,0xc3)
+        val material = StringBuilder("nitrogen|locked|v2|")
+        frags.forEachIndexed { i, f ->
+            f.forEach { material.append((it xor masks[i]).toChar()) }
+            material.append('|')
+        }
+        return passwordKey(material.toString(), salt, iterations)
     }
 
     private fun passwordKey(
@@ -347,6 +416,8 @@ object ProfileNit {
             "recordTypes" to profile.recordTypes.toList(),
             "favoriteRecordTypes" to profile.favoriteRecordTypes.toList(),
             "mtu" to profile.mtu,
+            "note" to profile.note,
+            "expiresAtEpochMs" to profile.expiresAtEpochMs,
         )
 
     private fun profileFromJson(obj: Map<*, *>): TunnelProfile {
@@ -424,6 +495,8 @@ object ProfileNit {
                 .filter { it in knownTypes }
                 .toCollection(LinkedHashSet()),
             mtu = if (mtu in MTU_OPTIONS) mtu else 0,
+            note = str("note"),
+            expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
         )
     }
 }
