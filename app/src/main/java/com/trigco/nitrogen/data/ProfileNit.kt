@@ -52,13 +52,14 @@ import javax.crypto.spec.SecretKeySpec
  */
 object ProfileNit {
     const val FORMAT = "nitrogen-profile"
-    const val FORMAT_VERSION = 2
+    const val FORMAT_VERSION = 3
     const val MIN_FORMAT_VERSION = 1
     const val MAX_FILE_BYTES = 1024 * 1024
 
     private const val KIND_PLAIN = "plain"
     private const val KIND_LOCKED_APPKEY = "locked-appkey"
     private const val KIND_LOCKED_PASSWORD = "locked-password"
+    private const val KIND_LOCKED_SERVER = "locked-server"
 
     private const val PBKDF2_ITERATIONS = 600_000
     private const val SALT_BYTES = 32
@@ -75,17 +76,20 @@ object ProfileNit {
     class WrongPasswordException :
         Exception("Wrong password for this locked profile.")
 
+    class ServerKeyRequiredException(val profileId: String, val note: String, val expiresAtEpochMs: Long) :
+        Exception("This profile is server-locked. Internet is needed to fetch its key.")
     class ExpiredException(val note: String, val expiresAtEpochMs: Long) :
         Exception("This profile expired on " +
             java.time.Instant.ofEpochMilli(expiresAtEpochMs).toString() + ".")
-    data class Meta(val kind: Kind, val note: String, val expiresAtEpochMs: Long)
+    data class Meta(val kind: Kind, val note: String, val expiresAtEpochMs: Long, val profileId: String = "")
     fun peekMeta(bytes: ByteArray): Meta {
         val h = parseHeader(bytes)
         return Meta(peekKind(bytes), h.str("note").orEmpty(),
-            (h["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L)
+            (h["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
+            h.str("profileId").orEmpty())
     }
 
-    enum class Kind { PLAIN, LOCKED_APPKEY, LOCKED_PASSWORD }
+    enum class Kind { PLAIN, LOCKED_APPKEY, LOCKED_PASSWORD, LOCKED_SERVER }
 
     /** Header info readable without decrypting (for import prompts). */
     fun peekKind(bytes: ByteArray): Kind {
@@ -94,14 +98,9 @@ object ProfileNit {
             KIND_PLAIN -> Kind.PLAIN
             KIND_LOCKED_APPKEY -> Kind.LOCKED_APPKEY
             KIND_LOCKED_PASSWORD -> Kind.LOCKED_PASSWORD
+            KIND_LOCKED_SERVER -> Kind.LOCKED_SERVER
             else -> throw NitException("Unknown .nit profile kind.")
         }
-        val result = decoded.copy(
-            note = note.ifEmpty { decoded.note },
-            expiresAtEpochMs = if (expiry > 0) expiry else decoded.expiresAtEpochMs,
-        )
-        if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
-        return result
     }
 
     /**
@@ -233,12 +232,64 @@ object ProfileNit {
                 }
                 lockedProfile(plain)
             }
+            KIND_LOCKED_SERVER -> throw ServerKeyRequiredException(
+                header.str("profileId").orEmpty(), note, expiry)
             else -> throw NitException("Unknown .nit profile kind.")
         }
         val result = decoded.copy(
             note = note.ifEmpty { decoded.note },
             expiresAtEpochMs = if (expiry > 0) expiry else decoded.expiresAtEpochMs,
         )
+        if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
+        return result
+    }
+
+    /**
+     * Server-locked export: [key] is a fresh random 256-bit key that
+     * the caller uploads to the key service; the file itself holds
+     * only [profileId] + ciphertext + note/expiry, no key material.
+     */
+    fun encodeServer(
+        profile: TunnelProfile, profileId: String, key: ByteArray,
+        note: String = profile.note,
+        expiresAtEpochMs: Long = profile.expiresAtEpochMs,
+    ): ByteArray {
+        require(key.size == 32) { "server key must be 32 bytes" }
+        val effective = profile.copy(note = note, expiresAtEpochMs = expiresAtEpochMs)
+        val plainBytes = NitJson.write(profileToJson(effective)).toByteArray(Charsets.UTF_8)
+        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
+        val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
+        val ciphertext = aesGcmEncrypt(
+            SecretKeySpec(key, "AES"), iv,
+            aad(KIND_LOCKED_SERVER, note, expiresAtEpochMs) +
+                "|$profileId".toByteArray(Charsets.UTF_8), plainBytes)
+        return NitJson.write(linkedMapOf(
+            "format" to FORMAT, "formatVersion" to FORMAT_VERSION,
+            "kind" to KIND_LOCKED_SERVER, "cipher" to "AES-256-GCM",
+            "profileId" to profileId, "salt" to b64(salt),
+            "note" to note, "expiresAtEpochMs" to expiresAtEpochMs,
+            "iv" to b64(iv), "ciphertext" to b64(ciphertext),
+        ), pretty = true).toByteArray(Charsets.UTF_8)
+    }
+
+    /** Decrypt a server-locked file with the key fetched from the server. */
+    fun decodeServer(bytes: ByteArray, key: ByteArray): TunnelProfile {
+        val header = parseHeader(bytes)
+        if (header.str("kind") != KIND_LOCKED_SERVER)
+            throw NitException("Not a server-locked profile.")
+        val note = header.str("note").orEmpty()
+        val expiry = (header["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L
+        val profileId = header.str("profileId").orEmpty()
+        val iv = header.b64Field("iv"); val ct = header.b64Field("ciphertext")
+        val plain = try {
+            aesGcmDecrypt(SecretKeySpec(key, "AES"), iv,
+                aad(KIND_LOCKED_SERVER, note, expiry) +
+                    "|$profileId".toByteArray(Charsets.UTF_8), ct)
+        } catch (_: AEADBadTagException) {
+            throw NitException("Server key does not match this profile file.")
+        }
+        val result = lockedProfile(plain).copy(
+            note = note, expiresAtEpochMs = expiry, serverProfileId = profileId)
         if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
         return result
     }

@@ -46,6 +46,7 @@ class ProfileStore(context: Context) {
         val locked = booleanPreferencesKey("locked")
         val note = stringPreferencesKey("note")
         val expiresAt = longPreferencesKey("expires_at")
+        val serverProfileId = stringPreferencesKey("server_profile_id")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
@@ -73,6 +74,7 @@ class ProfileStore(context: Context) {
             locked = prefs[Keys.locked] ?: false,
             note = prefs[Keys.note] ?: "",
             expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
+            serverProfileId = prefs[Keys.serverProfileId] ?: "",
         )
     }
 
@@ -92,6 +94,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.locked] = profile.locked
             prefs[Keys.note] = profile.note
             prefs[Keys.expiresAt] = profile.expiresAtEpochMs
+            prefs[Keys.serverProfileId] = profile.serverProfileId
         }
     }
 

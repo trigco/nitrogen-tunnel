@@ -66,6 +66,8 @@ data class TunnelProfile(
     val note: String = "",
     /** Expiry epoch ms; 0 = never. Expired profiles refuse connect. */
     val expiresAtEpochMs: Long = 0,
+    /** Server-locked profile id; key lives on key service, "" = not server-locked. */
+    val serverProfileId: String = "",
 ) {
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtEpochMs > 0 && nowMs > expiresAtEpochMs

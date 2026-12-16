@@ -238,4 +238,29 @@ class ProfileNitTest {
         assertTrue(EngineDiagnostics.parseSessions("garbage").isEmpty())
         assertEquals("450 KB/s", EngineDiagnostics.formatRate(450_000))
     }
+
+    @Test
+    fun serverLockedRoundtrip() {
+        val key = ByteArray(32) { it.toByte() }
+        val bytes = ProfileNit.encodeServer(profile, "np_test1234567890", key,
+            note = "hello", expiresAtEpochMs = 0)
+        val text = bytes.toString(Charsets.UTF_8)
+        assertFalse(text.contains("v.example.bond"))
+        assertEquals(ProfileNit.Kind.LOCKED_SERVER, ProfileNit.peekKind(bytes))
+        try {
+            ProfileNit.decode(bytes)
+            throw AssertionError("decode without key must refuse")
+        } catch (e: ProfileNit.ServerKeyRequiredException) {
+            assertEquals("np_test1234567890", e.profileId)
+        }
+        val decoded = ProfileNit.decodeServer(bytes, key)
+        assertTrue(decoded.locked)
+        assertEquals("np_test1234567890", decoded.serverProfileId)
+        assertEquals("hello", decoded.note)
+        try {
+            ProfileNit.decodeServer(bytes, ByteArray(32) { 9 })
+            throw AssertionError("wrong key must refuse")
+        } catch (_: ProfileNit.NitException) {
+        }
+    }
 }

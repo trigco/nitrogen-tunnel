@@ -203,6 +203,8 @@ import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.data.ProfileNit
+import com.trigco.nitrogen.data.ServerKeyClient
+import android.widget.Toast
 import com.trigco.nitrogen.service.NitrogenVpnService
 import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.NitrogenBrand
@@ -980,6 +982,32 @@ fun NitrogenApp(
     }
 
     fun startVpn() {
+        // Server-locked: revalidate with key service at most daily;
+        // revoked/expired refuses connect. Offline within the
+        // window uses the cached validation.
+        if (profile.serverProfileId.isNotEmpty() &&
+            ServerKeyClient.needsRevalidation(context, profile.serverProfileId)) {
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
+            scope.launch {
+                try {
+                    val key = withContext(Dispatchers.IO) {
+                        ServerKeyClient.fetchKey(context, profile.serverProfileId)
+                    }
+                    key.fill(0)
+                    startVpnInternal()
+                } catch (e: Exception) {
+                    AppLog.add("profile", "Server profile validation failed: ${e.message}")
+                    Toast.makeText(context,
+                        e.message ?: "Server profile validation failed.",
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+        startVpnInternal()
+    }
+
+    fun startVpnInternal() {
         val intent = Intent(context, NitrogenVpnService::class.java).apply {
             putExtra(NitrogenVpnService.EXTRA_DOMAIN, profile.domain)
             putExtra(NitrogenVpnService.EXTRA_PUBLIC_KEY, profile.publicKey)
@@ -5045,6 +5073,9 @@ private fun ProfileFileCard(
     }
     var showExportDialog by remember { mutableStateOf(false) }
     var exportLocked by remember(profile.locked) { mutableStateOf(profile.locked) }
+    var exportServer by remember { mutableStateOf(false) }
+    var exportAdminToken by remember { mutableStateOf("") }
+    var exportBusy by remember { mutableStateOf(false) }
     var exportPassword by remember { mutableStateOf("") }
     var pendingSave by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
 
@@ -5061,6 +5092,24 @@ private fun ProfileFileCard(
     fun handleImportBytes(bytes: ByteArray) {
         try {
             pendingImport = ProfileNit.decode(bytes)
+        } catch (e: ProfileNit.ServerKeyRequiredException) {
+            statusMessage = "Fetching profile key from server…"
+            scope.launch {
+                try {
+                    val key = ServerKeyClient.cachedKey(context, e.profileId)
+                        ?: withContext(Dispatchers.IO) {
+                            ServerKeyClient.fetchKey(context, e.profileId)
+                        }
+                    pendingImport = ProfileNit.decodeServer(bytes, key)
+                    key.fill(0)
+                    statusMessage = null
+                } catch (ex: ProfileNit.ExpiredException) {
+                    expiredNote = ex.note to ex.expiresAtEpochMs
+                } catch (ex: Exception) {
+                    statusMessage = ex.message ?: "Server key fetch failed."
+                    AppLog.add("profile", "Server import failed: ${ex.message}")
+                }
+            }
         } catch (_: ProfileNit.PasswordRequiredException) {
             pendingPasswordBytes = bytes; importPassword = ""; passwordError = null
         } catch (e: ProfileNit.ExpiredException) {
@@ -5099,6 +5148,39 @@ private fun ProfileFileCard(
     } catch (e: Exception) {
         statusMessage = e.message ?: "Export failed."
         null
+    }
+
+    fun buildExportAsync(onBuilt: (Pair<ByteArray, String>) -> Unit) {
+        if (!exportServer) {
+            buildExport()?.let(onBuilt)
+            return
+        }
+        val token = exportAdminToken.ifEmpty { ServerKeyClient.adminToken(context) }
+        if (token.isEmpty()) {
+            statusMessage = "Enter the owner admin token for server-locked export."
+            return
+        }
+        exportBusy = true
+        scope.launch {
+            try {
+                val expiryMs = exportCustomExpiry ?: if (exportExpiryDays > 0)
+                    System.currentTimeMillis() + exportExpiryDays * 86_400_000L else 0L
+                val profileId = ServerKeyClient.newProfileId()
+                val key = ServerKeyClient.newKey()
+                withContext(Dispatchers.IO) {
+                    ServerKeyClient.register(token, profileId, key, expiryMs)
+                }
+                ServerKeyClient.saveAdminToken(context, token)
+                val bytes = ProfileNit.encodeServer(
+                    profile, profileId, key, exportNote, expiryMs)
+                key.fill(0)
+                exportBusy = false
+                onBuilt(bytes to "nitrogen-server-profile.nit")
+            } catch (e: Exception) {
+                exportBusy = false
+                statusMessage = e.message ?: "Server export failed."
+            }
+        }
     }
 
     val saveLauncher = rememberLauncherForActivityResult(
@@ -5349,8 +5431,8 @@ handleImportBytes(bytes)
                     if (!profile.locked) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(
-                                selected = !exportLocked,
-                                onClick = { exportLocked = false },
+                                selected = !exportLocked && !exportServer,
+                                onClick = { exportLocked = false; exportServer = false },
                             )
                             Column {
                                 Text(
@@ -5368,8 +5450,8 @@ handleImportBytes(bytes)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
-                            selected = exportLocked,
-                            onClick = { exportLocked = true },
+                            selected = exportLocked && !exportServer,
+                            onClick = { exportLocked = true; exportServer = false },
                         )
                         Column {
                             Text(
@@ -5385,7 +5467,7 @@ handleImportBytes(bytes)
                             )
                         }
                     }
-                    if (exportLocked) {
+                    if (exportLocked && !exportServer) {
                         OutlinedTextField(
                             value = exportPassword,
                             onValueChange = { exportPassword = it },
@@ -5410,6 +5492,38 @@ handleImportBytes(bytes)
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = exportServer,
+                            onClick = { exportServer = true; exportLocked = true },
+                        )
+                        Column {
+                            Text("Locked (server) — strongest",
+                                fontWeight = FontWeight.Bold)
+                            Text(
+                                "Key stays on the server, never in the file. " +
+                                    "Receiver needs internet on first import; " +
+                                    "profile binds to their device and can be " +
+                                    "revoked. On a fully rooted/compromised " +
+                                    "phone nothing is absolute — this raises " +
+                                    "the cost and lets you detect and revoke.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant)
+                        }
+                    }
+                    if (exportServer) {
+                        OutlinedTextField(
+                            value = exportAdminToken,
+                            onValueChange = { exportAdminToken = it },
+                            label = { Text("Owner admin token") },
+                            supportingText = { Text(
+                                "From the server token file. Stored encrypted " +
+                                    "on this phone only, never in the profile.") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth())
                     }
                     OutlinedTextField(
                         value = exportNote,
@@ -5447,19 +5561,21 @@ handleImportBytes(bytes)
                         text = "Save file", icon = NitrogenIcons.Download,
                         kind = PillKind.Tonal, height = 48.dp,
                         onClick = {
-                            val built = buildExport() ?: return@PillButton
-                            showExportDialog = false
-                            pendingSave = built
-                            saveLauncher.launch(built.second)
+                            buildExportAsync { built ->
+                                showExportDialog = false
+                                pendingSave = built
+                                saveLauncher.launch(built.second)
+                            }
                         },
                     )
                     PillButton(
                         text = "Share", icon = NitrogenIcons.Share,
                         height = 48.dp,
                         onClick = {
-                            val built = buildExport() ?: return@PillButton
-                            showExportDialog = false
-                            shareExport(built.first, built.second)
+                            buildExportAsync { built ->
+                                showExportDialog = false
+                                shareExport(built.first, built.second)
+                            }
                         },
                     )
                 }
