@@ -75,6 +75,8 @@ data class TunnelProfile(
     val bufferSizeKb: Int = 0,
     /** Experimental smart transport (Phase 2 A/B); default off, legacy fallback. */
     val smartTransport: Boolean = false,
+    /** Smart Transport record type: "TXT" (default) or "CAA". */
+    val smartRecord: String = "TXT",
     /**
      * True for a profile imported from a locked `.nit` file: every
      * field above stays hidden in the UI, nothing is editable, and

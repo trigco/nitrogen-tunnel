@@ -133,14 +133,19 @@ class GoTunnelEngine : TunnelEngine {
             put("mtu", profile.mtu)
             put("bufferSizeKB", profile.bufferSizeKb)
             put("smartTransport", profile.smartTransport)
+            put("smartRecord", profile.smartRecord.lowercase())
             put("socksAddr", "127.0.0.1:1080")
             // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)
         }
         _status.value = TunnelStatus(
             TunnelState.CONNECTING,
-            message = "Probing ${resolvers.size} resolver(s) x " +
-                "${profile.recordTypes.size} record type(s) (${profile.transport})…",
+            message = if (profile.smartTransport) {
+                "Connecting smart transport (${profile.smartRecord})…"
+            } else {
+                "Probing ${resolvers.size} resolver(s) x " +
+                    "${profile.recordTypes.size} record type(s) (${profile.transport})…"
+            },
         )
         try {
             Mobile.start(config.toString(), callback)

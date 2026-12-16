@@ -6630,11 +6630,22 @@ private fun SettingsScreen(
                     selectedIndex = if (profile.smartTransport) 1 else 0,
                     onSelect = { viewModel.setSmartTransport(it == 1) },
                 )
+                ExpressiveSegmented(
+                    options = listOf("TXT", "CAA"),
+                    selectedIndex = if (profile.smartRecord == "CAA") 1 else 0,
+                    onSelect = {
+                        viewModel.setSmartRecord(if (it == 1) "CAA" else "TXT")
+                    },
+                )
                 Text(
                     "New low-header transport with FEC for A/B speed " +
-                        "testing. If it cannot connect, the app falls " +
-                        "back to the legacy engine automatically. " +
-                        "Applies on next connect.",
+                        "testing. Record: TXT (faster) or CAA (test " +
+                        "where TXT is filtered). Domain and key come " +
+                        "from this profile automatically — keep the " +
+                        "normal domain, do not set st.* manually. If " +
+                        "it cannot connect, the app falls back to the " +
+                        "legacy engine automatically. Applies on " +
+                        "next connect.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )

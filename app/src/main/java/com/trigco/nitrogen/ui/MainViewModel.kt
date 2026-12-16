@@ -337,6 +337,8 @@ class MainViewModel(
 
     fun setSmartTransport(on: Boolean) = update { it.copy(smartTransport = on) }
 
+    fun setSmartRecord(record: String) = update { it.copy(smartRecord = record) }
+
     fun setDomain(domain: String) = update {
         val next = it.copy(
             domain = domain.trim(),

@@ -274,6 +274,7 @@ object TunnelController {
             putExtra(NitrogenVpnService.EXTRA_MTU, profile.mtu)
             putExtra(NitrogenVpnService.EXTRA_BUFFER, profile.bufferSizeKb)
             putExtra(NitrogenVpnService.EXTRA_SMART, profile.smartTransport)
+            putExtra(NitrogenVpnService.EXTRA_SMART_RECORD, profile.smartRecord)
             putExtra(NitrogenVpnService.EXTRA_LOCKED, profile.locked)
             putExtra(
                 NitrogenVpnService.EXTRA_RECORD_TYPES,
