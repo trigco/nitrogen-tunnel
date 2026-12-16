@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Baloo Da 2 (OFL), subset to the Bengali block (U+0980-09FF,
+     ZWJ/ZWNJ) for profile-note Bangla text. Compose uses the same
+     TTFs via BalooDa2FontFamily in Theme.kt; the note WebView loads
+     them through a unicode-range @font-face so only Bangla runs use
+     it and Latin falls back to Google Sans / system sans. -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font android:fontStyle="normal" android:fontWeight="400"
+        android:font="@font/baloo_da_2_regular" />
+    <font android:fontStyle="normal" android:fontWeight="700"
+        android:font="@font/baloo_da_2_bold" />
+</font-family>

@@ -6,6 +6,21 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Baloo Da 2 (Bengali subset, profile-note Bangla text): the GitHub
+// connector cannot push binary files, so the TTFs live in git as
+// app/baloo_da_2_*.ttf.b64 and materialize into res/font here when
+// absent (fresh CI checkout), same pattern as the CI keystore below.
+for (name in listOf("baloo_da_2_regular", "baloo_da_2_bold")) {
+    val ttf = file("src/main/res/font/$name.ttf")
+    if (!ttf.exists()) {
+        val b64 = file("$name.ttf.b64")
+        if (b64.exists()) {
+            ttf.parentFile.mkdirs()
+            ttf.writeBytes(Base64.getMimeDecoder().decode(b64.readText()))
+        }
+    }
+}
+
 android {
     namespace = "com.trigco.nitrogen"
     compileSdk = 35
@@ -14,13 +29,13 @@ android {
         applicationId = "com.trigco.nitrogen"
         minSdk = 26
         targetSdk = 35
-        // Split-APK versioning: base code 27 for v0.8.16, per-ABI
+        // Split-APK versioning: base code 29 for v0.8.18, per-ABI
         // versionCode = base*10+digit (armeabi-v7a=1, arm64-v8a=2) so
         // each ABI's APK updates over its own previous build
-        // (arm32=271, arm64=272). Next release: bump base to 28
-        // (=> 281/282) and versionName.
+        // (arm32=291, arm64=292). Next release: bump base to 30
+        // (=> 301/302) and versionName.
         // CI passes -Pabi=...; default is arm64-v8a.
-        val baseVersionCode = 28
+        val baseVersionCode = 29
         val abi = project.findProperty("abi") as String? ?: "arm64-v8a"
         val abiDigit = when (abi) {
             "armeabi-v7a" -> 1
@@ -30,7 +45,7 @@ android {
             )
         }
         versionCode = baseVersionCode * 10 + abiDigit
-        versionName = "0.8.17"
+        versionName = "0.8.18"
         buildConfigField("String", "ABI", "\"$abi\"")
         ndk {
             abiFilters += abi

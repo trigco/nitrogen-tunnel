@@ -23,3 +23,8 @@ keystore.properties
 
 # Generated logo source artwork (processed assets are committed)
 logo-src/
+
+# Baloo Da 2 subset TTFs materialize from app/*.ttf.b64 at build time
+# (GitHub connector cannot push binaries; same pattern as CI keystore)
+app/src/main/res/font/baloo_da_2_regular.ttf
+app/src/main/res/font/baloo_da_2_bold.ttf

@@ -175,7 +175,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -223,6 +226,7 @@ import com.trigco.nitrogen.data.ServerKeyClient
 import android.widget.Toast
 import com.trigco.nitrogen.service.NitrogenTileService
 import com.trigco.nitrogen.service.NitrogenVpnService
+import com.trigco.nitrogen.ui.theme.BalooDa2FontFamily
 import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.HeroGradient
 import com.trigco.nitrogen.ui.theme.HeroPattern
@@ -1863,15 +1867,76 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
  * ate half the Records screen before the first tile; this keeps
  * the header to one row on every tab.
  */
+/**
+ * Bangla runs (Bengali block U+0980–09FF plus ZWJ/ZWNJ joiners)
+ * in Baloo Da 2; every other character keeps the ambient font.
+ */
+internal fun banglaAnnotated(text: String): AnnotatedString =
+    buildAnnotatedString {
+        var i = 0
+        while (i < text.length) {
+            val bangla = text[i] in '\u0980'..'\u09FF' ||
+                text[i] == '\u200C' || text[i] == '\u200D'
+            var j = i + 1
+            while (j < text.length) {
+                val b = text[j] in '\u0980'..'\u09FF' ||
+                    text[j] == '\u200C' || text[j] == '\u200D'
+                if (b != bangla) break
+                j++
+            }
+            if (bangla) {
+                withStyle(SpanStyle(fontFamily = BalooDa2FontFamily)) {
+                    append(text.substring(i, j))
+                }
+            } else {
+                append(text.substring(i, j))
+            }
+            i = j
+        }
+    }
+
+/**
+ * Note HTML with Bangla typography injected: Baloo Da 2 via a
+ * unicode-range @font-face (only Bangla runs use it), Latin falls
+ * back to Google Sans, then system sans. The font files are served
+ * by shouldInterceptRequest from app resources — no network/file
+ * access is opened up.
+ */
+internal fun noteHtmlWithBanglaFont(note: String): String {
+    val css = """
+        <style>
+        @font-face{font-family:'Baloo Da 2';font-weight:400;
+          src:url('https://nitrogen-note.local/baloo_da_2_regular.ttf');
+          unicode-range:U+0980-09FF,U+200C-200D;}
+        @font-face{font-family:'Baloo Da 2';font-weight:700;
+          src:url('https://nitrogen-note.local/baloo_da_2_bold.ttf');
+          unicode-range:U+0980-09FF,U+200C-200D;}
+        body{font-family:'Baloo Da 2','Google Sans','Product Sans',
+          Roboto,sans-serif;}
+        </style>
+    """.trimIndent()
+    val close = note.lastIndexOf("</body>", ignoreCase = true)
+    return if (close >= 0) {
+        note.substring(0, close) + css + note.substring(close)
+    } else {
+        note + css
+    }
+}
+
 /** Sandboxed note renderer: HTML/CSS/JS, no bridge, no network/file. */
 @Composable
 private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
     if (note.isBlank()) return
     val isHtml = note.contains("<") && note.contains(">")
     if (!isHtml) {
-        Text(note, style = MaterialTheme.typography.bodyMedium, modifier = modifier)
+        Text(
+            banglaAnnotated(note),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = modifier,
+        )
         return
     }
+    val html = remember(note) { noteHtmlWithBanglaFont(note) }
     AndroidView(
         modifier = modifier.fillMaxWidth().heightIn(min = 80.dp, max = 320.dp),
         factory = { ctx ->
@@ -1886,6 +1951,23 @@ private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
                         view: WebView?, request: WebResourceRequest?,
                     ): WebResourceResponse? {
                         val url = request?.url?.toString().orEmpty()
+                        val fontRes = when (url) {
+                            "https://nitrogen-note.local/baloo_da_2_regular.ttf" ->
+                                R.font.baloo_da_2_regular
+                            "https://nitrogen-note.local/baloo_da_2_bold.ttf" ->
+                                R.font.baloo_da_2_bold
+                            else -> null
+                        }
+                        if (fontRes != null) {
+                            // CORS header: @font-face from an
+                            // about:blank (null) origin is blocked
+                            // without it.
+                            return WebResourceResponse(
+                                "font/ttf", null, 200, "OK",
+                                mapOf("Access-Control-Allow-Origin" to "*"),
+                                ctx.resources.openRawResource(fontRes),
+                            )
+                        }
                         return if (url.startsWith("data:") || url == "about:blank") null
                         else WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
@@ -1893,10 +1975,10 @@ private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
                         view: WebView?, request: WebResourceRequest?,
                     ): Boolean = true
                 }
-                loadDataWithBaseURL("about:blank", note, "text/html", "utf-8", null)
+                loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
             }
         },
-        update = { it.loadDataWithBaseURL("about:blank", note, "text/html", "utf-8", null) },
+        update = { it.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null) },
     )
 }
 
@@ -2093,16 +2175,47 @@ private fun HomeScreen(
     // over parsing the status string). Polled while active; never
     // fetched for a locked profile — it names resolvers/records.
     var diagSessions by remember { mutableStateOf<List<SessionDiag>>(emptyList()) }
+    // Live down/up rates for the hero. Speeds are not secret, so
+    // they show for locked/server profiles too: only aggregated
+    // totals (bytes + rate, no record/resolver names) are kept in
+    // UI state for a locked profile, while the detailed per-pipe
+    // rows stay unlocked-only.
+    var downBps by remember { mutableStateOf<Long?>(null) }
+    var upBps by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(state, locked) {
-        if (locked ||
-            (state != TunnelState.CONNECTED && state != TunnelState.CONNECTING)
+        if (state != TunnelState.CONNECTED &&
+            state != TunnelState.CONNECTING
         ) {
             diagSessions = emptyList()
+            downBps = null
+            upBps = null
             return@LaunchedEffect
         }
+        var prevBytesUp: Long? = null
+        var prevAtMs = 0L
         while (true) {
-            diagSessions = withContext(Dispatchers.IO) {
+            val sessions = withContext(Dispatchers.IO) {
                 EngineDiagnostics.sessions()
+            }
+            diagSessions = if (locked) emptyList() else sessions
+            val totals = EngineDiagnostics.totalsOf(sessions)
+            if (totals == null) {
+                downBps = null
+                upBps = null
+                prevBytesUp = null
+            } else {
+                downBps = totals.downBps
+                val now = System.currentTimeMillis()
+                val prev = prevBytesUp
+                upBps = if (prev != null &&
+                    totals.bytesUp >= prev && now > prevAtMs
+                ) {
+                    (totals.bytesUp - prev) * 1_000 / (now - prevAtMs)
+                } else {
+                    upBps ?: 0L
+                }
+                prevBytesUp = totals.bytesUp
+                prevAtMs = now
             }
             delay(2_000)
         }
@@ -2295,7 +2408,13 @@ private fun HomeScreen(
                                 "Import a .nit profile or enter your own " +
                                     "domain and key to start tunnelling."
                             locked && state == TunnelState.CONNECTED ->
-                                "Connected with locked profile"
+                                if (downBps != null) {
+                                    "Locked profile · " +
+                                        "↓ ${EngineDiagnostics.formatRate(downBps ?: 0)}" +
+                                        " · ↑ ${EngineDiagnostics.formatRate(upBps ?: 0)}"
+                                } else {
+                                    "Connected with locked profile"
+                                }
                             locked && state == TunnelState.CONNECTING ->
                                 "Connecting locked profile…"
                             locked && state == TunnelState.ERROR ->
@@ -2382,11 +2501,11 @@ private fun HomeScreen(
                             )
                             HeroStat(
                                 "Down",
-                                if (diagSessions.isEmpty()) {
+                                if (downBps == null) {
                                     "—"
                                 } else {
                                     "↓ " + EngineDiagnostics.formatRate(
-                                        diagSessions.sumOf { it.throughputBps },
+                                        downBps ?: 0,
                                     )
                                 },
                                 Modifier.weight(1f),
@@ -2394,11 +2513,11 @@ private fun HomeScreen(
                             )
                             HeroStat(
                                 "Up",
-                                if (diagSessions.isEmpty()) {
+                                if (upBps == null) {
                                     "—"
                                 } else {
-                                    "↑ " + formatBytes(
-                                        diagSessions.sumOf { it.bytesUp },
+                                    "↑ " + EngineDiagnostics.formatRate(
+                                        upBps ?: 0,
                                     )
                                 },
                                 Modifier.weight(1f),

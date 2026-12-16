@@ -150,6 +150,16 @@ private val NitrogenLight = lightColorScheme(
     scrim = Color(0xFF000000),
 )
 
+/**
+ * Bundled Baloo Da 2 (OFL), Bengali-block subset — used only for
+ * Bangla runs inside profile notes; everything else keeps
+ * [NitrogenFontFamily] / Google Sans fallback.
+ */
+val BalooDa2FontFamily = FontFamily(
+    Font(R.font.baloo_da_2_regular, FontWeight.Normal),
+    Font(R.font.baloo_da_2_bold, FontWeight.Bold),
+)
+
 /** Bundled Plus Jakarta Sans (OFL) — the app's typeface everywhere. */
 val NitrogenFontFamily = FontFamily(
     Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
