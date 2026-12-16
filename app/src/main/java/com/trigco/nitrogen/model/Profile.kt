@@ -73,6 +73,8 @@ data class TunnelProfile(
     val mtu: Int = MTU_AUTO,
     /** smux/KCP buffer KB; 0 = Auto (4 MB). See BUFFER_OPTIONS. */
     val bufferSizeKb: Int = 0,
+    /** Experimental smart transport (Phase 2 A/B); default off, legacy fallback. */
+    val smartTransport: Boolean = false,
     /**
      * True for a profile imported from a locked `.nit` file: every
      * field above stays hidden in the UI, nothing is editable, and

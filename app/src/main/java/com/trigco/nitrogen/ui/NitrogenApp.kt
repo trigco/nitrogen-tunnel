@@ -6622,6 +6622,25 @@ private fun SettingsScreen(
             }
         }
 
+        item { SectionHeader(NitrogenIcons.Speed, "Smart Transport (experimental)") }
+        item {
+            SettingsCard {
+                ExpressiveSegmented(
+                    options = listOf("Off (legacy)", "On (test)"),
+                    selectedIndex = if (profile.smartTransport) 1 else 0,
+                    onSelect = { viewModel.setSmartTransport(it == 1) },
+                )
+                Text(
+                    "New low-header transport with FEC for A/B speed " +
+                        "testing. If it cannot connect, the app falls " +
+                        "back to the legacy engine automatically. " +
+                        "Applies on next connect.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+
         item { SectionHeader(NitrogenIcons.Shield, "Mode") }
         item {
             SettingsCard {

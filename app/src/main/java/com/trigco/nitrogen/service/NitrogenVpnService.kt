@@ -98,6 +98,7 @@ class NitrogenVpnService : VpnService() {
         /** 0 = adaptive MTU in the engine; else fixed cap. */
         val mtu: Int = 0,
         val bufferSizeKb: Int = 0,
+        val smartTransport: Boolean = false,
         /** Locked .nit profile: hide resolver/record/transport everywhere. */
         val locked: Boolean = false,
     ) {
@@ -120,6 +121,7 @@ class NitrogenVpnService : VpnService() {
             put("recordTypes", JSONArray(recordTypes))
             put("mtu", mtu)
             put("bufferSizeKB", bufferSizeKb)
+            put("smartTransport", smartTransport)
             put("socksAddr", "127.0.0.1:1080")
             // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)
@@ -133,6 +135,7 @@ class NitrogenVpnService : VpnService() {
             put("recordTypes", JSONArray(recordTypes))
             put("mtu", mtu)
             put("bufferSizeKB", bufferSizeKb)
+            put("smartTransport", smartTransport)
             put("locked", locked)
         }.toString()
     }
@@ -579,6 +582,7 @@ class NitrogenVpnService : VpnService() {
                 recordTypes = stringList("recordTypes").ifEmpty { listOf("TXT") },
                 mtu = obj.optInt("mtu", 0),
                 bufferSizeKb = obj.optInt("bufferSizeKB", 0),
+                smartTransport = obj.optBoolean("smartTransport", false),
                 locked = obj.optBoolean("locked", false),
             )
         } catch (_: Exception) {
@@ -901,6 +905,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_RECORD_TYPES = "recordTypes"
         const val EXTRA_MTU = "mtu"
         const val EXTRA_BUFFER = "bufferSizeKb"
+        const val EXTRA_SMART = "smartTransport"
         const val EXTRA_LOCKED = "locked"
         private const val NOTIFICATION_ID = 1
         private const val PREFS = "nitrogen_vpn_service"

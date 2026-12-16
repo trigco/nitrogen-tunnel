@@ -335,6 +335,8 @@ class MainViewModel(
         it.copy(bufferSizeKb = if (kb in listOf(0, 1024, 2048, 4096, 8192, 16384)) kb else 0)
     }
 
+    fun setSmartTransport(on: Boolean) = update { it.copy(smartTransport = on) }
+
     fun setDomain(domain: String) = update {
         val next = it.copy(
             domain = domain.trim(),
