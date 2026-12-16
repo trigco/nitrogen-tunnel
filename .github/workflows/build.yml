@@ -198,9 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "update", "title": "Open .nit files anywhere", "body": "You can now open .nit files from anywhere."},
-                  {"icon": "palette", "title": "Dark by default, light fixed", "body": "Dark theme is now the default and the light theme has been fixed."},
-                  {"icon": "speed", "title": "Tile and notification fixed", "body": "The Quick Settings tile and connection notification have been fixed."},
+                  {"icon": "speed", "title": "Live speed for locked profiles", "body": "Locked profiles now show live connection speed."},
+                  {"icon": "sparkles", "title": "Bangla notes in Baloo Da 2", "body": "Bangla profile notes now render in the Baloo Da 2 font."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
