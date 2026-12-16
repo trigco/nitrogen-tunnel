@@ -413,10 +413,19 @@ object ProfileNit {
      *  legacy JSON). Used to ignore generic octet-stream files
      *  that arrive through the broad Open-With intent filter. */
     fun isNitBytes(bytes: ByteArray): Boolean {
+        // Validity is content-only (v0.8.20): the file name and
+        // extension never matter — a custom-named export, a
+        // Telegram-renamed file, or no extension at all imports
+        // exactly like the default name.
         val b = normalize(bytes)
-        return isBinary(b) ||
-            b.decodeToString().trimStart().startsWith("{") &&
-            b.decodeToString().contains("\"nitrogen-profile\"")
+        if (isBinary(b)) return true
+        val text = try {
+            b.decodeToString()
+        } catch (_: Exception) {
+            return false
+        }
+        return text.trimStart().startsWith("{") &&
+            text.contains("\"nitrogen-profile\"")
     }
 
     /**

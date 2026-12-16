@@ -90,7 +90,22 @@ class MainActivity : ComponentActivity() {
         Thread {
             val name = displayName(uri)
             try {
-                val bytes = readCapped(uri)
+                var bytes = readCapped(uri)
+                // Some providers (Telegram/WhatsApp) hand over an
+                // empty or partial stream on the first tap while
+                // the file is still materializing; retry briefly
+                // before declaring it invalid (v0.8.20).
+                var attempt = 0
+                while ((bytes == null || bytes.isEmpty() ||
+                        !ProfileNit.isNitBytes(bytes)) && attempt < 3
+                ) {
+                    Thread.sleep(400)
+                    val again = readCapped(uri)
+                    if (again != null && again.size > (bytes?.size ?: 0)) {
+                        bytes = again
+                    }
+                    attempt++
+                }
                 when {
                     bytes == null -> PendingNitImport.postError(
                         name, "Could not read that file.",

@@ -282,6 +282,36 @@ class ProfileNitTest {
     }
 
     @Test
+    fun customFileNameRoundTrip() {
+        // v0.8.20: validity is content-only. Any custom name —
+        // Bangla, spaces, no extension, double extension, or a
+        // messenger-renamed numeric name — imports identically.
+        val names = listOf(
+            "আমার প্রোফাইল.nit", "my custom name", "profile.nit.txt",
+            "5_6129747118346216227.nit", "no-extension",
+        )
+        for (locked in listOf(false, true)) {
+            val bytes = ProfileNit.encode(profile, locked = locked)
+            for (name in names) {
+                val file = java.io.File.createTempFile("nit-test", ".bin")
+                try {
+                    val renamed = java.io.File(file.parent, name)
+                    renamed.writeBytes(bytes)
+                    val read = renamed.readBytes()
+                    assertTrue(name, ProfileNit.isNitBytes(read))
+                    assertEquals(name, locked,
+                        ProfileNit.decode(read).locked)
+                    renamed.delete()
+                } finally {
+                    file.delete()
+                }
+            }
+        }
+        assertFalse(ProfileNit.isNitBytes("hello".toByteArray()))
+        assertFalse(ProfileNit.isNitBytes(ByteArray(0)))
+    }
+
+    @Test
     fun peekMetaForImportSheet() {
         val expiry = System.currentTimeMillis() + 86_400_000L
         val bytes = ProfileNit.encode(
