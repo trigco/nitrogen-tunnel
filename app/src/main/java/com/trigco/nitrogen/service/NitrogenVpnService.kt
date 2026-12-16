@@ -100,8 +100,14 @@ class NitrogenVpnService : VpnService() {
         /** Locked .nit profile: hide resolver/record/transport everywhere. */
         val locked: Boolean = false,
     ) {
-        /** TUN interface MTU: Auto uses the max the engine tries. */
-        fun effectiveTunMtu(): Int = if (mtu == 0) 1400 else mtu
+        /**
+         * TUN interface MTU clamped to 1280..1500: IPv6 address on
+         * the interface requires >=1280, else Android throws
+         * "Cannot set address" for manual 512/1000/1232 caps.
+         * Engine DNS cap stays at the manual value.
+         */
+        fun effectiveTunMtu(): Int =
+            if (mtu == 0) 1500 else mtu.coerceIn(1280, 1500)
 
         fun toJson(): String = JSONObject().apply {
             put("domain", domain)

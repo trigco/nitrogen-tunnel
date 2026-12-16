@@ -112,8 +112,17 @@ data class TunnelProfile(
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtEpochMs > 0 && nowMs > expiresAtEpochMs
 
-    /** MTU for the Android TUN interface: Auto uses the max, 1400. */
-    fun effectiveTunMtu(): Int = if (mtu == MTU_AUTO) MTU_MAX else mtu
+    /**
+     * MTU for the Android TUN interface. The engine cap and TUN MTU
+     * are different things: manual caps below 1280 (512/1000/1232)
+     * must NOT be set on the TUN, because the interface carries an
+     * IPv6 address and IPv6 requires MTU >= 1280 — Android throws
+     * "Cannot set address" and every manual MTU failed. Clamp the
+     * TUN to 1280..1500; the engine still caps DNS payload at the
+     * manual value. Auto uses 1500.
+     */
+    fun effectiveTunMtu(): Int =
+        if (mtu == MTU_AUTO) MTU_MAX else mtu.coerceIn(1280, MTU_MAX)
 
     /** Selected resolver entries, primary first. Falls back to [resolver]. */
     fun activeResolvers(): List<ResolverEntry> {
@@ -127,8 +136,8 @@ data class TunnelProfile(
 
 /** MTU setting values: [MTU_AUTO] plus the fixed caps the UI offers. */
 const val MTU_AUTO = 0
-const val MTU_MAX = 1400
-val MTU_OPTIONS = listOf(MTU_AUTO, 512, 1000, 1232, 1400)
+const val MTU_MAX = 1500
+val MTU_OPTIONS = listOf(MTU_AUTO, 512, 1000, 1232, 1400, 1500)
 
 object Resolvers {
     /**
