@@ -266,6 +266,11 @@ fun NitrogenLaunchScreen(
     val (left, right) = markColors()
     var started by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        // Wait for the system splash exit (~400ms hold) so the
+        // assemble spring is actually SEEN, not spent underneath
+        // the splash (owner: splash had no animation, just a green
+        // stage then a black logo).
+        delay(380)
         started = true
         // Brand beat: shards assemble, gradient sweeps, wordmark
         // lands, then the caller fades/scales this surface out —
@@ -314,7 +319,7 @@ fun NitrogenLaunchScreen(
     )
     var textStarted by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay(240)
+        delay(620)
         textStarted = true
     }
     val textAlpha by animateFloatAsState(
@@ -325,10 +330,13 @@ fun NitrogenLaunchScreen(
         ),
         label = "launchTextAlpha",
     )
-    // Ground follows the scheme: charcoal tinted primary->tertiary.
-    val groundTop = lerp(Color(0xFF2B2B2E), colors.primary, 0.20f)
-    val groundMid = lerp(Color(0xFF1A1A1C), colors.primary, 0.10f)
-    val groundBottom = lerp(Color(0xFF101011), colors.tertiary, 0.10f)
+    // Rich dynamic ground (v0.8.25): deep primary->tertiary tones
+    // from the preset/wallpaper scheme — never a flat black stage.
+    val groundTop = lerp(colors.primary, Color.Black, 0.52f)
+    val groundMid = lerp(
+        lerp(colors.primary, colors.tertiary, 0.5f), Color.Black, 0.62f,
+    )
+    val groundBottom = lerp(colors.tertiary, Color.Black, 0.58f)
 
     Box(
         modifier
@@ -347,19 +355,35 @@ fun NitrogenLaunchScreen(
                 brush = Brush.linearGradient(
                     colors = listOf(
                         Color.Transparent,
-                        left.copy(alpha = 0.16f),
-                        right.copy(alpha = 0.12f),
+                        left.copy(alpha = 0.30f),
+                        right.copy(alpha = 0.24f),
                         Color.Transparent,
                     ),
                     start = Offset(bandX - size.width * 0.45f, size.height),
                     end = Offset(bandX + size.width * 0.45f, 0f),
                 ),
             )
+            // Expanding expressive rings from the mark as shards land.
+            val ringCenter = Offset(size.width / 2f, size.height * 0.42f)
+            for (i in 0..2) {
+                val phase = ((assemble - i * 0.18f) / 0.82f)
+                    .coerceIn(0f, 1f)
+                if (phase > 0f) {
+                    drawCircle(
+                        color = left.copy(alpha = (1f - phase) * 0.20f),
+                        radius = size.minDimension *
+                            (0.16f + phase * 0.42f),
+                        center = ringCenter,
+                        style = androidx.compose.ui.graphics.drawscope
+                            .Stroke(width = 2.5f),
+                    )
+                }
+            }
             // Soft radial glow behind the mark, in scheme hues.
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        left.copy(alpha = 0.22f),
+                        left.copy(alpha = 0.34f),
                         Color.Transparent,
                     ),
                     center = Offset(size.width / 2f, size.height * 0.42f),
@@ -392,7 +416,9 @@ fun NitrogenLaunchScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.graphicsLayer {
                     alpha = textAlpha
-                    translationY = (1f - textAlpha) * 14f
+                    translationY = (1f - textAlpha) * 18f
+                    scaleX = 0.92f + textAlpha * 0.08f
+                    scaleY = 0.92f + textAlpha * 0.08f
                 },
             ) {
                 Text(

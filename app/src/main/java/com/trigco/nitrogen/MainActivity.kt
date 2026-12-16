@@ -21,6 +21,7 @@ import com.trigco.nitrogen.core.AppActions
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.PendingNitImport
+import com.trigco.nitrogen.ui.NoteWebViewPool
 import android.net.Uri
 import android.os.Build
 import com.trigco.nitrogen.data.ProfileNit
@@ -189,8 +190,9 @@ class MainActivity : ComponentActivity() {
         // finished loading). Without this the splash exits on the
         // first frame and the exit fade reveals a half-assembled
         // in-app launch surface. 900ms overlaps the in-app launch
-        // animation (which runs underneath), so total time to Home
-        // stays ~1.2s — no hard cut, no excessive delay.
+        // animation. Hold is short (420ms, v0.8.25) so the animated
+        // splash icon plays, then the in-app assemble is visible —
+        // a long hold hid the animation entirely (owner report).
         val splashShownAt = SystemClock.uptimeMillis()
         var firstFrameReady = false
         window.decorView.viewTreeObserver.addOnPreDrawListener(
@@ -205,7 +207,7 @@ class MainActivity : ComponentActivity() {
         )
         splashScreen.setKeepOnScreenCondition {
             !firstFrameReady ||
-                SystemClock.uptimeMillis() - splashShownAt < 900L
+                SystemClock.uptimeMillis() - splashShownAt < 420L
         }
         // Soft M3 splash exit (owner: previous exit felt hard/jarring):
         // mark barely scales (1.04, not a zoom), background fades late
@@ -244,6 +246,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         enableEdgeToEdge()
+        // Warm the note WebView after first frame (v0.8.25): the
+        // Chromium init cost is paid idle, so profile notes render
+        // instantly instead of showing a slow blank frame.
+        window.decorView.postDelayed(
+            { NoteWebViewPool.warmUp(this) }, 1400,
+        )
         // Saved appearance (Brand/Dynamic + Light/Dark/System) read
         // synchronously so the first frame already uses it.
         val initialMode = ThemePrefs.loadMode(this)

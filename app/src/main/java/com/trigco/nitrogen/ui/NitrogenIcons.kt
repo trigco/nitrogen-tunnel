@@ -25,6 +25,13 @@ import kotlin.math.sin
  * Tinting: paths are black with alpha; [androidx.compose.material3.Icon]
  * applies the tint as a SrcIn color filter, so duotone alpha survives
  * and every icon takes the current M3 content color.
+ *
+ * Visibility floor (v0.8.25, owner: bottom-nav icons looked low-res /
+ * washed, esp. Resolvers + Settings): duotone under-shapes were drawn
+ * at 0.3-0.45 alpha, which over an unselected onSurfaceVariant tint
+ * nearly vanished. Helpers now remap alpha into a crisp range
+ * (fill 0.55-1.0, stroke 0.6-1.0) so every glyph stays fresh and
+ * readable at 16-26dp in light/dark/dynamic, duotone intact.
  */
 object NitrogenIcons {
 
@@ -49,7 +56,7 @@ object NitrogenIcons {
     ) {
         path(
             fill = SolidColor(Color.Black),
-            fillAlpha = alpha,
+            fillAlpha = 0.55f + 0.45f * alpha,
             pathBuilder = block,
         )
     }
@@ -61,7 +68,7 @@ object NitrogenIcons {
     ) {
         path(
             fill = SolidColor(Color.Black),
-            fillAlpha = alpha,
+            fillAlpha = 0.55f + 0.45f * alpha,
             pathFillType = PathFillType.EvenOdd,
             pathBuilder = block,
         )
@@ -75,7 +82,7 @@ object NitrogenIcons {
         path(
             fill = null,
             stroke = SolidColor(Color.Black),
-            strokeAlpha = alpha,
+            strokeAlpha = 0.6f + 0.4f * alpha,
             strokeLineWidth = width,
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round,
@@ -185,7 +192,7 @@ object NitrogenIcons {
     /** Resolver nodes orbiting a core — DNS failover constellation. */
     val Resolvers: ImageVector by lazy {
         icon("NitrogenResolvers") {
-            stroke(width = 2.2f, alpha = 0.4f) {
+            stroke(width = 2.7f, alpha = 0.55f) {
                 moveTo(12f, 12f); lineTo(5.2f, 5.6f)
                 moveTo(12f, 12f); lineTo(18.8f, 6.4f)
                 moveTo(12f, 12f); lineTo(17.4f, 18.4f)

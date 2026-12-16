@@ -6,7 +6,7 @@
     <color name="ic_launcher_background">#1E1E20</color>
     <!-- Splash background = charcoal icon tile, so the Android 12+
          icon circle blends into the full-screen background. -->
-    <color name="splash_background">#1A1A1C</color>
+    <color name="splash_background">#063B2E</color>
     <color name="brand_teal">#04332C</color>
     <color name="brand_green">#00A86B</color>
     <color name="brand_mint">#3ED6A5</color>

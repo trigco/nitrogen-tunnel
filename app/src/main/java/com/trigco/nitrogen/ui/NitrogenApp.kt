@@ -83,6 +83,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -160,6 +164,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1497,6 +1502,12 @@ fun NitrogenApp(
     }
     Box(Modifier.fillMaxSize()) {
     Scaffold(
+        // Edge-to-edge (v0.8.25): content clears the status bar and
+        // display cutout on every tab; bottom inset is owned by the
+        // SheetNavBar so it is not applied twice.
+        contentWindowInsets = WindowInsets.systemBars.only(
+            WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+        ),
         containerColor = colors.background,
         snackbarHost = { NitrogenSnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -1835,6 +1846,11 @@ private fun SheetNavBar(
                                 .background(
                                     colors.primaryContainer,
                                     personality.nav(),
+                                )
+                                .border(
+                                    1.dp,
+                                    colors.primary.copy(alpha = 0.35f),
+                                    personality.nav(),
                                 ),
                         )
                         BadgedBox(
@@ -1850,10 +1866,13 @@ private fun SheetNavBar(
                                 tint = if (selected) {
                                     colors.onPrimaryContainer
                                 } else {
-                                    colors.onSurfaceVariant
+                                    // Crisp unselected (v0.8.25):
+                                    // onSurfaceVariant washed the
+                                    // duotone glyphs out.
+                                    colors.onSurface.copy(alpha = 0.78f)
                                 },
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .size(26.dp)
                                     .graphicsLayer {
                                         scaleX = iconScale
                                         scaleY = iconScale
@@ -1876,7 +1895,7 @@ private fun SheetNavBar(
                         color = if (selected) {
                             colors.onSurface
                         } else {
-                            colors.onSurfaceVariant
+                            colors.onSurface.copy(alpha = 0.78f)
                         },
                     )
                 }
@@ -2055,6 +2074,77 @@ private val NOTE_URL_REGEX = Regex(
     """(?i)\b((?:https?://|tg://|mailto:|tel:)[^\s<>"']+|www\.[^\s<>"']+|t\.me/[^\s<>"']+)"""
 )
 
+
+/**
+ * Note WebView pool + warmup (v0.8.25, owner: note view slow to
+ * render/show, square frame). First WebView creation pays the
+ * Chromium/renderer init cost (~100s of ms, blank square); warming
+ * one up after first frame and reusing it across import sheet /
+ * Settings makes the note appear instantly. Measured heights are
+ * cached per note so reopening starts at the final height instead
+ * of springing from a guess.
+ */
+object NoteWebViewPool {
+    private var pooled: WebView? = null
+    private val heightCache = mutableMapOf<Int, Float>()
+    private val htmlCache = mutableMapOf<Int, String>()
+
+    fun warmUp(ctx: android.content.Context) {
+        if (pooled != null) return
+        runCatching {
+            pooled = WebView(ctx.applicationContext).apply {
+                setBackgroundColor(0)
+                settings.javaScriptEnabled = true
+                loadDataWithBaseURL(
+                    "about:blank",
+                    "<html><body></body></html>",
+                    "text/html", "utf-8", null,
+                )
+            }
+        }
+    }
+
+    fun acquire(ctx: android.content.Context): WebView {
+        val v = pooled
+        pooled = null
+        return if (v != null && v.parent == null) v else WebView(ctx)
+    }
+
+    fun release(v: WebView) {
+        runCatching {
+            v.stopLoading()
+            (v.parent as? android.view.ViewGroup)?.removeView(v)
+            v.loadDataWithBaseURL(
+                "about:blank", "<html><body></body></html>",
+                "text/html", "utf-8", null,
+            )
+            v.clearHistory()
+            if (pooled == null) pooled = v else v.destroy()
+        }
+    }
+
+    fun cachedHeightDp(note: String): Float? = heightCache[note.hashCode()]
+    fun cacheHeight(note: String, dp: Float) {
+        if (heightCache.size > 24) heightCache.clear()
+        heightCache[note.hashCode()] = dp
+    }
+    fun cachedHtml(note: String): String =
+        htmlCache.getOrPut(note.hashCode()) {
+            if (htmlCache.size > 12) htmlCache.clear()
+            noteHtmlWithBanglaFont(note)
+        }
+}
+
+/** Rough first height from visible text, so no blank-then-jump. */
+private fun estimateNoteHeightDp(note: String): Float {
+    val text = note.replace(Regex("<[^>]+>"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+    val lines = (text.length / 42f).coerceAtLeast(1f)
+    val breaks = note.count { it == '\n' } +
+        Regex("(?i)<br|</p>|</div>|</li>").findAll(note).count()
+    return (28f + (lines + breaks) * 22f).coerceIn(64f, 440f)
+}
+
 /**
  * Sandboxed note renderer: HTML/CSS/JS, no bridge, no network/file.
  *
@@ -2097,32 +2187,65 @@ private fun ProfileNoteView(
                 }
             }
         }
+        val shape = RoundedCornerShape(28.dp)
+        Box(
+            modifier.fillMaxWidth()
+                .shadow(2.dp, shape)
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    shape,
+                )
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        ) {
         @Suppress("DEPRECATION")
         ClickableText(
             annotated,
             style = MaterialTheme.typography.bodyMedium.copy(
                 color = MaterialTheme.colorScheme.onSurface,
             ),
-            modifier = modifier,
+            modifier = Modifier.fillMaxWidth(),
         ) { offset ->
             annotated.getStringAnnotations("URL", offset, offset)
                 .firstOrNull()?.let { openNoteLink(ctx, it.item) }
         }
+        }
         return
     }
-    val html = remember(note) { noteHtmlWithBanglaFont(note) }
-    // Measured content height in dp; starts small, springs to fit.
-    var contentDp by remember(note) { mutableStateOf(96.dp) }
+    val html = remember(note) { NoteWebViewPool.cachedHtml(note) }
+    // Start at cached/estimated height: no blank square, no jump.
+    var contentDp by remember(note) {
+        mutableStateOf(
+            (NoteWebViewPool.cachedHeightDp(note)
+                ?: estimateNoteHeightDp(note)).dp,
+        )
+    }
+    var loaded by remember(note) { mutableStateOf(false) }
     val animatedHeight by animateDpAsState(
         targetValue = contentDp.coerceIn(40.dp, maxHeight),
         animationSpec = expressiveSpring(),
         label = "noteHeight",
     )
     val scrollable = contentDp > maxHeight
+    val shape = RoundedCornerShape(28.dp)
+    Box(
+        modifier.fillMaxWidth()
+            .shadow(2.dp, shape)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                shape,
+            ),
+    ) {
     AndroidView(
-        modifier = modifier.fillMaxWidth().height(animatedHeight),
+        modifier = Modifier.fillMaxWidth().height(animatedHeight)
+            .clip(shape),
         factory = { ctx ->
-            WebView(ctx).apply {
+            NoteWebViewPool.acquire(ctx).apply {
                 setBackgroundColor(0)
                 settings.javaScriptEnabled = true
                 settings.allowFileAccess = false
@@ -2132,6 +2255,8 @@ private fun ProfileNoteView(
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
                 settings.textZoom = 100
+                settings.offscreenPreRaster = true
+                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                 settings.setSupportMultipleWindows(true)
                 settings.javaScriptCanOpenWindowsAutomatically = false
                 isVerticalScrollBarEnabled = false
@@ -2176,19 +2301,28 @@ private fun ProfileNoteView(
                         if (px != null && px > 0f) {
                             // JS px are CSS px == dp at scale 1.
                             contentDp = px.dp
+                            NoteWebViewPool.cacheHeight(note, px)
+                            loaded = true
                             isVerticalScrollBarEnabled =
                                 px.dp > maxHeight
                         }
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun onPageCommitVisible(
+                        view: WebView?, url: String?,
+                    ) {
+                        // First paint: show + measure now, do not
+                        // wait for full page finish (slow show fix).
+                        loaded = true
+                        measure()
+                    }
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        loaded = true
                         measure()
                         // Fonts/images/JS layout settle late;
-                        // re-measure a few times, cheap and bounded.
-                        postDelayed({ measure() }, 350)
-                        postDelayed({ measure() }, 1000)
-                        postDelayed({ measure() }, 2200)
+                        // one bounded re-measure is enough.
+                        postDelayed({ measure() }, 600)
                     }
                     override fun shouldInterceptRequest(
                         view: WebView?, request: WebResourceRequest?,
@@ -2241,13 +2375,58 @@ private fun ProfileNoteView(
             // flicker and height resets while scrolling the sheet.
             if (view.tag != html) {
                 view.tag = html
-                contentDp = 96.dp
+                loaded = false
+                contentDp = (NoteWebViewPool.cachedHeightDp(note)
+                    ?: estimateNoteHeightDp(note)).dp
                 view.loadDataWithBaseURL(
                     "about:blank", html, "text/html", "utf-8", null,
                 )
             }
         },
+        onRelease = { view -> NoteWebViewPool.release(view) },
     )
+    // Skeleton shimmer until first paint — never a blank frame.
+    AnimatedVisibility(
+        visible = !loaded,
+        enter = fadeIn(effectsSpring()),
+        exit = fadeOut(effectsSpring()),
+        modifier = Modifier.matchParentSize(),
+    ) {
+        val transition = rememberInfiniteTransition(label = "noteShimmer")
+        val shift by transition.animateFloat(
+            initialValue = -1f, targetValue = 2f,
+            animationSpec = infiniteRepeatable(
+                tween(1100, easing = LinearEasing), RepeatMode.Restart,
+            ),
+            label = "noteShimmerShift",
+        )
+        val base = MaterialTheme.colorScheme.surfaceContainerHigh
+        val glow = MaterialTheme.colorScheme.surfaceContainerHighest
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(
+                    colors = listOf(base, glow, base),
+                    startX = shift * 600f - 600f,
+                    endX = shift * 600f,
+                ),
+            ).padding(18.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(3) { i ->
+                    Box(
+                        Modifier.fillMaxWidth(if (i == 2) 0.55f else 0.92f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(
+                                MaterialTheme.colorScheme
+                                    .onSurface.copy(alpha = 0.08f),
+                            ),
+                    )
+                }
+            }
+        }
+    }
+    }
 }
 
 fun formatExpiry(ms: Long): String =
@@ -8764,6 +8943,8 @@ private fun AddProfileWizard(
             Column(
                 Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {

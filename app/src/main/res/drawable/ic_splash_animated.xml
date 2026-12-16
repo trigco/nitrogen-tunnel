@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animated splash icon (v0.8.25): shards fly together with an
+     overshoot settle while the system splash is up, instead of a
+     static mark. Same geometry/gradients as ic_splash. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_splash_vector">
+    <target android:name="left" android:animation="@animator/splash_left"/>
+    <target android:name="right" android:animation="@animator/splash_right"/>
+</animated-vector>
