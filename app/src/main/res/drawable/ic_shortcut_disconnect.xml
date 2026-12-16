@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher shortcut DISCONNECT: charcoal squircle, outline Shield N, coral slash. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M30,4 L78,4 C92.4,4 104,15.6 104,30 L104,78 C104,92.4 92.4,104 78,104 L30,104 C15.6,104 4,92.4 4,78 L4,30 C4,15.6 15.6,4 30,4 Z" android:fillColor="#FF2B322D"/>
+    <path android:pathData="M54,20 C63,24.5 71,27 79,29 L79,54 C79,71 68.5,81.5 54,89 C39.5,81.5 29,71 29,54 L29,29 C37,27 45,24.5 54,20 Z" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="4.4" android:strokeAlpha="0.92" android:strokeLineJoin="round"/>
+    <path android:pathData="M44,72 L44,40 L50,40 L59,56 L59,40 L65,40 L65,72 L59,72 L50,56 L50,72 Z" android:fillColor="#FFFFFFFF" android:fillAlpha="0.55"/>
+    <path android:pathData="M30,86 L80,28" android:fillColor="#00000000"
+        android:strokeColor="#FFFF8A75" android:strokeWidth="7" android:strokeLineCap="round"/>
+</vector>

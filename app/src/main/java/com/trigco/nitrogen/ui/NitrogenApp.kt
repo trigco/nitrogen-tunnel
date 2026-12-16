@@ -189,7 +189,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.trigco.nitrogen.BuildConfig
 import com.trigco.nitrogen.R
+import com.trigco.nitrogen.core.AppActions
 import com.trigco.nitrogen.core.AppLog
+import com.trigco.nitrogen.core.AppShortcuts
+import com.trigco.nitrogen.core.PendingAppAction
+import com.trigco.nitrogen.core.TunnelActionResult
+import com.trigco.nitrogen.core.TunnelController
 import com.trigco.nitrogen.core.EngineDiagnostics
 import com.trigco.nitrogen.core.SessionDiag
 import com.trigco.nitrogen.core.SessionInfo
@@ -215,6 +220,7 @@ import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.model.PresetGrid
 import com.trigco.nitrogen.data.ServerKeyClient
 import android.widget.Toast
+import com.trigco.nitrogen.service.NitrogenTileService
 import com.trigco.nitrogen.service.NitrogenVpnService
 import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.HeroGradient
@@ -1218,79 +1224,11 @@ fun NitrogenApp(
         }
     }
 
-    fun startVpnInternal() {
-        val intent = Intent(context, NitrogenVpnService::class.java).apply {
-            putExtra(NitrogenVpnService.EXTRA_DOMAIN, profile.domain)
-            putExtra(NitrogenVpnService.EXTRA_PUBLIC_KEY, profile.publicKey)
-            putExtra(NitrogenVpnService.EXTRA_RESOLVER, profile.resolver)
-            // All selected resolvers, primary first, for failover.
-            putExtra(
-                NitrogenVpnService.EXTRA_RESOLVERS,
-                profile.activeResolvers().joinToString(",") { it.address },
-            )
-            putExtra(NitrogenVpnService.EXTRA_TRANSPORT, profile.transport.name.lowercase())
-            putExtra(NitrogenVpnService.EXTRA_MTU, profile.mtu)
-            putExtra(NitrogenVpnService.EXTRA_LOCKED, profile.locked)
-            putExtra(
-                NitrogenVpnService.EXTRA_RECORD_TYPES,
-                RecordTypes.orderedForConnect(
-                    profile.recordTypes,
-                    profile.favoriteRecordTypes,
-                ).joinToString(",")
-            )
-        }
-        ContextCompat.startForegroundService(context, intent)
-    }
-
-    fun startVpn() {
-        // Server-locked: revalidate with key service at most daily;
-        // revoked/expired refuses connect. Offline within the
-        // window uses the cached validation.
-        if (profile.serverProfileId.isNotEmpty() &&
-            ServerKeyClient.needsRevalidation(context, profile.serverProfileId)) {
-            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
-            scope.launch {
-                try {
-                    val key = withContext(Dispatchers.IO) {
-                        ServerKeyClient.fetchKey(context, profile.serverProfileId)
-                    }
-                    key.fill(0)
-                    startVpnInternal()
-                } catch (e: Exception) {
-                    AppLog.add("profile", "Server profile validation failed: ${e.message}")
-                    Toast.makeText(context,
-                        e.message ?: "Server profile validation failed.",
-                        Toast.LENGTH_LONG).show()
-                }
-            }
-            return
-        }
-        startVpnInternal()
-    }
-
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-
-    val vpnPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) startVpn()
-    }
-
     // First VPN connect: if the app is not exempt from battery
     // optimization, ask once — aggressive OEM battery savers were
-    // killing the VPN after ~1 minute.
+    // killing the VPN after ~1 minute. Passed to TunnelController
+    // as its pre-permission hook so the prompt keeps its exact
+    // place in the flow (after guards, before the consent dialog).
     fun maybeRequestBatteryExemption() {
         try {
             val prefs = context.getSharedPreferences(
@@ -1315,67 +1253,71 @@ fun NitrogenApp(
         }
     }
 
-    fun toggleConnection() {
-        // No profile set up: Connect is disabled in the UI; this is
-        // the belt-and-braces guard for every other entry point.
-        if (!profile.isConfigured &&
-            status.state != TunnelState.CONNECTED &&
-            status.state != TunnelState.CONNECTING
-        ) {
-            Toast.makeText(
+    /**
+     * Connect through the shared [TunnelController] (v0.8.16) — the
+     * same path the Quick Settings tile and launcher shortcuts use,
+     * with identical guards, server-locked revalidation and start
+     * extras. The in-memory [profile] is passed so a just-changed
+     * setting connects exactly as shown. [onNeedsVpnPermission]
+     * surfaces the system consent dialog; guard failures toast the
+     * controller's message (the same texts the UI always showed).
+     */
+    fun connectViaController(onNeedsVpnPermission: () -> Unit) {
+        appScope.launch {
+            val outcome = TunnelController.connect(
                 context,
-                "Add a profile first — import a .nit file or enter " +
-                    "your domain and key.",
-                Toast.LENGTH_LONG,
-            ).show()
-            return
-        }
-        val connecting = status.state != TunnelState.CONNECTED &&
-            status.state != TunnelState.CONNECTING
-        if (connecting && !Hwid.matches(
-                profile.boundHwid, DeviceHwid.current(context),
+                profileOverride = profile,
+                onBeforeVpnPermission = ::maybeRequestBatteryExemption,
             )
-        ) {
-            AppLog.add("profile", "Connect refused: HWID mismatch")
-            Toast.makeText(
-                context,
-                "This profile is bound to a different device " +
-                    "(HWID mismatch) and cannot connect here.",
-                Toast.LENGTH_LONG,
-            ).show()
-            return
-        }
-        if (connecting && profile.isExpired()) {
-            AppLog.add("profile", "Connect refused: profile expired")
-            Toast.makeText(
-                context,
-                "This profile expired on " +
-                    formatExpiry(profile.expiresAtEpochMs) +
-                    " and cannot connect.",
-                Toast.LENGTH_LONG,
-            ).show()
-            return
-        }
-        if (profile.mode == TunnelMode.VPN) {
-            if (vpnStatus.state == TunnelState.CONNECTED ||
-                vpnStatus.state == TunnelState.CONNECTING
-            ) {
-                context.startService(
-                    Intent(context, NitrogenVpnService::class.java)
-                        .setAction(NitrogenVpnService.ACTION_STOP)
-                )
-            } else {
-                maybeRequestBatteryExemption()
-                val prepareIntent = VpnService.prepare(context)
-                if (prepareIntent != null) {
-                    vpnPermissionLauncher.launch(prepareIntent)
-                } else {
-                    startVpn()
+            when (outcome.result) {
+                TunnelActionResult.NeedsVpnPermission ->
+                    onNeedsVpnPermission()
+                TunnelActionResult.Started,
+                TunnelActionResult.AlreadyActive -> Unit
+                else -> if (outcome.message.isNotBlank()) {
+                    Toast.makeText(
+                        context, outcome.message, Toast.LENGTH_LONG,
+                    ).show()
                 }
             }
-        } else {
-            viewModel.toggleConnection()
         }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            // Consent granted: connect again through the controller
+            // (guards + revalidation re-run, permission now passes).
+            connectViaController(onNeedsVpnPermission = {})
+        }
+    }
+
+    fun toggleConnection() {
+        if (TunnelController.isAnyActive()) {
+            appScope.launch { TunnelController.disconnect(context) }
+            return
+        }
+        connectViaController(
+            onNeedsVpnPermission = {
+                VpnService.prepare(context)?.let { prepareIntent ->
+                    vpnPermissionLauncher.launch(prepareIntent)
+                }
+            },
+        )
     }
 
     fun disconnectIfConnected() {
@@ -1391,6 +1333,57 @@ fun NitrogenApp(
     // itself via callback (~1.5s) and never blocks the tunnel state.
     var showLaunch by remember { mutableStateOf(true) }
     var showAddProfile by remember { mutableStateOf(false) }
+    var showHotspot by remember { mutableStateOf(false) }
+
+    // Tile / launcher-shortcut actions (v0.8.16), parked by
+    // MainActivity in PendingAppAction. Connect/Add-Profile wait for
+    // the saved profile to load so a cold start never races
+    // DataStore; Disconnect acts immediately on the shared status.
+    val pendingAction by PendingAppAction.action.collectAsState()
+    val profileLoaded by viewModel.profileLoaded.collectAsState()
+    LaunchedEffect(pendingAction, profileLoaded) {
+        val action = pendingAction ?: return@LaunchedEffect
+        if (action != AppActions.ACTION_DISCONNECT && !profileLoaded) {
+            return@LaunchedEffect
+        }
+        PendingAppAction.consume()
+        when (action) {
+            AppActions.ACTION_CONNECT -> when {
+                // Connect only if disconnected.
+                TunnelController.isAnyActive() -> Unit
+                !profile.isConfigured -> {
+                    tab = 0
+                    showAddProfile = true
+                }
+                else -> toggleConnection()
+            }
+            AppActions.ACTION_DISCONNECT -> appScope.launch {
+                TunnelController.disconnect(context)
+            }
+            AppActions.ACTION_ADD_PROFILE -> {
+                tab = 0
+                showAddProfile = true
+            }
+        }
+    }
+
+    // Keep the QS tile + dynamic launcher shortcuts in sync with
+    // profile/state (signature-cached inside AppShortcuts).
+    LaunchedEffect(
+        profileLoaded,
+        profile.isConfigured,
+        profile.locked,
+        profile.mode,
+        profile.recordTypes,
+        profile.resolver,
+        vpnStatus.state,
+        socksStatus.state,
+        status.activeRecordType,
+    ) {
+        if (!profileLoaded) return@LaunchedEffect
+        AppShortcuts.refresh(context, profile)
+        NitrogenTileService.requestRefresh(context)
+    }
     val personality = LocalPresetPersonality.current
     // Auto updater sheet on app open (v0.8.11): the silent launch
     // check above fills availableUpdate; once Home is loaded (splash
@@ -1435,19 +1428,53 @@ fun NitrogenApp(
         Box(
             Modifier
                 .fillMaxSize()
+                .background(colors.surfaceContainerLowest)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
                             colors.primaryContainer.copy(
                                 alpha = personality.backgroundTint,
                             ),
+                            colors.secondaryContainer.copy(alpha = 0.28f),
+                            colors.surfaceContainerLow.copy(alpha = 0.72f),
                             colors.background,
                         ),
-                        endY = 900f,
                     ),
                 )
                 .padding(padding),
         ) {
+            // Soft dynamic tonal blobs (preset/dynamic scheme) so the
+            // main surface is never a flat hard background.
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 90.dp, y = (-70).dp)
+                    .size(300.dp)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(
+                                colors.tertiaryContainer.copy(alpha = 0.55f),
+                                colors.tertiaryContainer.copy(alpha = 0f),
+                            ),
+                        ),
+                        CircleShape,
+                    ),
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = (-110).dp, y = 80.dp)
+                    .size(340.dp)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(
+                                colors.primaryContainer.copy(alpha = 0.5f),
+                                colors.primaryContainer.copy(alpha = 0f),
+                            ),
+                        ),
+                        CircleShape,
+                    ),
+            )
             // M3 screen transition: incoming tab fades/slides/scales in
             // on springs, direction follows nav order. Each screen keeps
             // its own scroll state via the AnimatedContent slot.
@@ -1491,6 +1518,7 @@ fun NitrogenApp(
                         showUpdateSheet = true
                     },
                     onAddProfile = { showAddProfile = true },
+                    onOpenHotspot = { showHotspot = true },
                 )
                 1 -> RecordsScreen(
                     locked = profile.locked,
@@ -1522,6 +1550,7 @@ fun NitrogenApp(
                     onColorPresetChange = onColorPresetChange,
                     snackbarHostState = snackbarHostState,
                     onAddProfile = { showAddProfile = true },
+                    onOpenHotspot = { showHotspot = true },
                 )
                 else -> LogsScreen(
                     locked = profile.locked,
@@ -1561,6 +1590,21 @@ fun NitrogenApp(
                 showAddProfile = false
                 tab = 0
             },
+        )
+    }
+    BackHandler(enabled = showHotspot) { showHotspot = false }
+    AnimatedVisibility(
+        visible = showHotspot,
+        enter = fadeIn(effectsSpring()) +
+            slideInVertically(expressiveSpring()) { it / 8 } +
+            scaleIn(expressiveSpring(), initialScale = 0.97f),
+        exit = fadeOut(effectsSpring()) +
+            slideOutVertically(expressiveSpring()) { it / 10 },
+    ) {
+        HotspotShareScreen(
+            tunnelState = status.state,
+            onConnectTunnel = ::toggleConnection,
+            onClose = { showHotspot = false },
         )
     }
     AnimatedVisibility(
@@ -2007,6 +2051,7 @@ private fun HomeScreen(
     availableUpdate: UpdateInfo? = null,
     onOpenUpdate: () -> Unit = {},
     onAddProfile: () -> Unit = {},
+    onOpenHotspot: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val locked = profile.locked
@@ -2434,6 +2479,49 @@ private fun HomeScreen(
         }
 
         item {
+            // Hotspot share tool (v0.8.16): proxy/root sharing for
+            // hotspot clients, which Android otherwise routes
+            // around the VPN.
+            ElevatedCard(
+                onClick = onOpenHotspot,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = colors.secondaryContainer,
+                    contentColor = colors.onSecondaryContainer,
+                ),
+                elevation = CardDefaults.elevatedCardElevation(
+                    defaultElevation = 2.dp,
+                ),
+            ) {
+                Row(
+                    Modifier.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconBadge(NitrogenIcons.Router)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Hotspot share",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            "Share the tunnel with hotspot clients " +
+                                "via proxy (or root NAT).",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Icon(
+                        NitrogenIcons.Share,
+                        contentDescription = "Open hotspot share",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        item {
             if (locked) {
                 LockedNotice(
                     "This is a locked profile. Domain, resolvers, record " +
@@ -2514,34 +2602,6 @@ private fun HomeScreen(
             }
         }
 
-        item {
-            ElevatedCard(
-                Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = colors.surfaceContainerLow,
-                ),
-                elevation = CardDefaults.elevatedCardElevation(
-                    defaultElevation = 2.dp,
-                ),
-            ) {
-                Row(
-                    Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconBadge(NitrogenIcons.Info)
-                    Spacer(Modifier.width(14.dp))
-                    Text(
-                        "The engine tries the selected record types and " +
-                            "resolvers in order and fails over automatically " +
-                            "when one is blocked. In SOCKS mode, point your " +
-                            "apps at 127.0.0.1:1080.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -4890,6 +4950,7 @@ private fun SettingsScreen(
     onColorPresetChange: (ColorPreset) -> Unit = {},
     snackbarHostState: SnackbarHostState? = null,
     onAddProfile: () -> Unit = {},
+    onOpenHotspot: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -4910,6 +4971,35 @@ private fun SettingsScreen(
             )
         }
         item { HwidCard(snackbarHostState) }
+
+        item {
+            SettingsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(NitrogenIcons.Router)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Hotspot share",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Android hotspot clients bypass the VPN. " +
+                                "Share the tunnel via a local proxy, " +
+                                "or root NAT if available.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                PillButton(
+                    text = "Open hotspot share",
+                    icon = NitrogenIcons.Share,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenHotspot,
+                )
+            }
+        }
 
         if (profile.locked) {
             item {
@@ -5783,28 +5873,10 @@ private fun SettingsScreen(
                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
                 // About as scannable icon rows, not a text wall.
                 AboutRow(
-                    NitrogenIcons.Resolvers,
-                    "VayDNS engine",
-                    "DNS tunnel client powered by the VayDNS engine.",
-                )
-                AboutRow(
                     NitrogenIcons.Records,
-                    "36 record types, one domain",
+                    "36 record types",
                     "Selected types are probed in parallel across your " +
                         "resolvers, favorites first.",
-                )
-                AboutRow(
-                    NitrogenIcons.Shield,
-                    "DNSSEC signed",
-                    "nitrogen.bond is signed (DS at registrar, Cloudflare " +
-                        "active).",
-                )
-                AboutRow(
-                    NitrogenIcons.Lock,
-                    "Tunnel subdomains unsigned",
-                    "Delegated subdomains stay unsigned by design, so all " +
-                        "record types keep working through validating " +
-                        "resolvers.",
                 )
             }
         }

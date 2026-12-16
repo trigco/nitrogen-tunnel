@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nitrogen Tunnel</string>
+    <!-- Quick Settings tile -->
+    <string name="tile_label">Nitrogen Tunnel</string>
+    <!-- Launcher shortcuts (static; dynamic ones relabel at runtime) -->
+    <string name="shortcut_connect_short">Connect</string>
+    <string name="shortcut_connect_long">Connect Nitrogen Tunnel</string>
+    <string name="shortcut_connect_disabled">Connect is unavailable</string>
+    <string name="shortcut_disconnect_short">Disconnect</string>
+    <string name="shortcut_disconnect_long">Disconnect Nitrogen Tunnel</string>
+    <string name="shortcut_disconnect_disabled">Disconnect is unavailable</string>
+    <string name="shortcut_add_profile_short">Add Profile</string>
+    <string name="shortcut_add_profile_long">Add a Nitrogen profile</string>
+    <string name="shortcut_add_profile_disabled">Add Profile is unavailable</string>
 </resources>

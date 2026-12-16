@@ -59,6 +59,35 @@ object EngineDiagnostics {
         return sessions.sumOf { it.throughputBps }
     }
 
+    /** Aggregated counters across every engine session. */
+    data class Totals(
+        /** Cumulative uploaded bytes (all sessions). */
+        val bytesUp: Long,
+        /** Cumulative downloaded bytes (all sessions). */
+        val bytesDown: Long,
+        /** Current download rate reported by the engine. */
+        val downBps: Long,
+    )
+
+    /**
+     * Totals for the notification speed poller: the engine reports a
+     * download rate directly, while the upload rate is derived by
+     * the caller from [Totals.bytesUp] deltas between polls (the
+     * diagnostics JSON has no up-rate field). Null when no session
+     * is running / diagnostics are unavailable.
+     */
+    fun totals(): Totals? = totalsOf(sessions())
+
+    /** Pure aggregation behind [totals] (host-unit-testable). */
+    fun totalsOf(sessions: List<SessionDiag>): Totals? {
+        if (sessions.isEmpty()) return null
+        return Totals(
+            bytesUp = sessions.sumOf { it.bytesUp },
+            bytesDown = sessions.sumOf { it.bytesDown },
+            downBps = sessions.sumOf { it.throughputBps },
+        )
+    }
+
     private fun callMobileString(method: String): String? = try {
         val mobile = Class.forName("mobile.Mobile")
         val result = mobile.getMethod(method).invoke(null)

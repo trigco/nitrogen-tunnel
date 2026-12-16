@@ -267,11 +267,14 @@ fun NitrogenLaunchScreen(
     var started by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         started = true
-        // Fast brand beat (<900ms total): shards assemble, gradient
-        // sweeps, wordmark lands, then the caller fades/scales this
-        // surface out — one continuous motion, no hard cut and no
-        // long second splash.
-        delay(780)
+        // Brand beat: shards assemble, gradient sweeps, wordmark
+        // lands, then the caller fades/scales this surface out —
+        // one continuous motion, no hard cut. 1150ms lets the
+        // assemble spring actually settle before dismissal (owner
+        // report: app appeared before the splash finished); the
+        // system splash hold (900ms in MainActivity) overlaps most
+        // of this, so Home still arrives at ~1.2s.
+        delay(1150)
         onAnimationFinished?.invoke()
     }
     // Shards assemble: split -> settled on an expressive spring.

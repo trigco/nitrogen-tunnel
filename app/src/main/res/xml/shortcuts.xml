@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static launcher shortcuts (v0.8.16). Dynamic shortcuts published
+     by AppShortcuts reuse these IDs, replacing them with
+     state/profile-aware labels once the app has run. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_connect"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_connect"
+        android:shortcutShortLabel="@string/shortcut_connect_short"
+        android:shortcutLongLabel="@string/shortcut_connect_long"
+        android:shortcutDisabledMessage="@string/shortcut_connect_disabled">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.trigco.nitrogen"
+            android:targetClass="com.trigco.nitrogen.MainActivity">
+            <extra android:name="app_action" android:value="action_connect" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_disconnect"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_disconnect"
+        android:shortcutShortLabel="@string/shortcut_disconnect_short"
+        android:shortcutLongLabel="@string/shortcut_disconnect_long"
+        android:shortcutDisabledMessage="@string/shortcut_disconnect_disabled">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.trigco.nitrogen"
+            android:targetClass="com.trigco.nitrogen.MainActivity">
+            <extra android:name="app_action" android:value="action_disconnect" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_add_profile"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_add_profile"
+        android:shortcutShortLabel="@string/shortcut_add_profile_short"
+        android:shortcutLongLabel="@string/shortcut_add_profile_long"
+        android:shortcutDisabledMessage="@string/shortcut_add_profile_disabled">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.trigco.nitrogen"
+            android:targetClass="com.trigco.nitrogen.MainActivity">
+            <extra android:name="app_action" android:value="action_add_profile" />
+        </intent>
+    </shortcut>
+</shortcuts>

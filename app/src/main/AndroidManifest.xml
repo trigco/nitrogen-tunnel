@@ -26,6 +26,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Launcher shortcuts (v0.8.16): static Connect /
+                 Disconnect / Add Profile; dynamic shortcuts with the
+                 same IDs replace them with state-aware labels. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
             <!-- .nit profile open-with (v0.8.12) -->
             <intent-filter android:label="Nitrogen profile">
                 <action android:name="android.intent.action.VIEW" />
@@ -50,6 +56,24 @@
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+        </service>
+        <!-- Quick Settings tile (v0.8.16): one-tap toggle through
+             TunnelController; long-press opens the app. -->
+        <service
+            android:name=".service.NitrogenTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_off"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
         </service>
         <provider
             android:name="androidx.core.content.FileProvider"

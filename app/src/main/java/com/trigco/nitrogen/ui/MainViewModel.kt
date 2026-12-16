@@ -4,11 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.trigco.nitrogen.core.GoTunnelEngine
-import com.trigco.nitrogen.data.DeviceHwid
-import com.trigco.nitrogen.data.Hwid
 import com.trigco.nitrogen.data.ProfileStore
 import com.trigco.nitrogen.core.TunnelEngine
-import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.MTU_OPTIONS
@@ -28,7 +25,7 @@ class MainViewModel(
 ) : AndroidViewModel(application) {
 
     // Secondary constructor so the default AndroidViewModel factory works.
-    constructor(application: Application) : this(application, GoTunnelEngine())
+    constructor(application: Application) : this(application, GoTunnelEngine.shared)
 
     private val store = ProfileStore(application)
 
@@ -41,11 +38,21 @@ class MainViewModel(
     @Volatile
     private var loaded = false
 
+    private val _profileLoaded = MutableStateFlow(false)
+
+    /**
+     * Observable [loaded]: shortcut/tile actions arriving on a cold
+     * start wait for this before acting, so they never race the
+     * DataStore load and wrongly see the empty default profile.
+     */
+    val profileLoaded: StateFlow<Boolean> = _profileLoaded.asStateFlow()
+
     /** True if the user edited before loading finished; keep their edit. */
     @Volatile
     private var editedBeforeLoad = false
 
     init {
+        GoTunnelEngine.appContext = application.applicationContext
         viewModelScope.launch {
             val saved = try {
                 store.load()
@@ -56,6 +63,7 @@ class MainViewModel(
                 _profile.value = saved
             }
             loaded = true
+            _profileLoaded.value = true
             // Persist whatever we ended up with so first-run defaults and
             // any pre-load edit are stored too.
             persist(_profile.value)
@@ -366,42 +374,16 @@ class MainViewModel(
         }
     }
 
+    /**
+     * SOCKS toggle kept for compatibility; the real path is
+     * [com.trigco.nitrogen.core.TunnelController] (v0.8.16), shared
+     * with the tile/shortcuts/notification so guards never drift.
+     */
     fun toggleConnection() {
-        if (!_profile.value.isConfigured &&
-            status.value.state != TunnelState.CONNECTED &&
-            status.value.state != TunnelState.CONNECTING
-        ) {
-            com.trigco.nitrogen.core.AppLog.add(
-                "profile", "Connect refused: no profile set up",
-            )
-            return
-        }
-        if (!Hwid.matches(
-                _profile.value.boundHwid,
-                DeviceHwid.current(getApplication()),
-            ) &&
-            status.value.state != TunnelState.CONNECTED &&
-            status.value.state != TunnelState.CONNECTING
-        ) {
-            com.trigco.nitrogen.core.AppLog.add(
-                "profile", "Connect refused: HWID mismatch",
-            )
-            return
-        }
-        if (_profile.value.isExpired() &&
-            status.value.state != TunnelState.CONNECTED &&
-            status.value.state != TunnelState.CONNECTING
-        ) {
-            com.trigco.nitrogen.core.AppLog.add(
-                "profile", "Connect refused: profile expired",
-            )
-            return
-        }
         viewModelScope.launch {
-            when (status.value.state) {
-                TunnelState.CONNECTED, TunnelState.CONNECTING -> engine.stop()
-                else -> engine.start(_profile.value)
-            }
+            com.trigco.nitrogen.core.TunnelController.toggle(
+                getApplication(), profileOverride = _profile.value,
+            )
         }
     }
 }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher shortcut ADD PROFILE: teal squircle, Shield N, mint plus badge. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M30,4 L78,4 C92.4,4 104,15.6 104,30 L104,78 C104,92.4 92.4,104 78,104 L30,104 C15.6,104 4,92.4 4,78 L4,30 C4,15.6 15.6,4 30,4 Z" android:fillColor="#FF006B5E"/>
+    <path android:pathData="M54,20 C63,24.5 71,27 79,29 L79,54 C79,71 68.5,81.5 54,89 C39.5,81.5 29,71 29,54 L29,29 C37,27 45,24.5 54,20 Z" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="4.4" android:strokeLineJoin="round"/>
+    <path android:pathData="M44,72 L44,40 L50,40 L59,56 L59,40 L65,40 L65,72 L59,72 L50,56 L50,72 Z" android:fillColor="#FFFFFFFF"/>
+    <path android:pathData="M82,84 m-15,0 a15,15 0 1,0 30,0 a15,15 0 1,0 -30,0" android:fillColor="#FF3ED6A5"/>
+    <path android:pathData="M82,76 L82,92 M74,84 L90,84" android:fillColor="#00000000"
+        android:strokeColor="#FF04332C" android:strokeWidth="5" android:strokeLineCap="round"/>
+</vector>

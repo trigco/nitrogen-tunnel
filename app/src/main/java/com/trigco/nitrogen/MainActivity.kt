@@ -6,6 +6,8 @@ import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +17,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.trigco.nitrogen.core.AppActions
+import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.PendingNitImport
 import com.trigco.nitrogen.ui.theme.NitrogenTheme
@@ -27,6 +31,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNitIntent(intent)
+        handleAppActionIntent(intent)
+    }
+
+    /**
+     * Tile / launcher-shortcut / notification actions (v0.8.16):
+     * park the action for NitrogenApp, which consumes it once the
+     * saved profile has loaded. The extra is stripped so a later
+     * recreation does not replay it.
+     */
+    private fun handleAppActionIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(AppActions.EXTRA_ACTION)
+            ?: return
+        intent.removeExtra(AppActions.EXTRA_ACTION)
+        PendingAppAction.post(action)
     }
     private fun handleNitIntent(intent: Intent?) {
         val uri = intent?.data ?: return
@@ -45,8 +63,33 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         handleNitIntent(intent)
+        handleAppActionIntent(intent)
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        // Hold the system splash until the first frame is actually
+        // ready AND a minimum display time has passed (owner report
+        // v0.8.15: the app appeared before the splash animation had
+        // finished loading). Without this the splash exits on the
+        // first frame and the exit fade reveals a half-assembled
+        // in-app launch surface. 900ms overlaps the in-app launch
+        // animation (which runs underneath), so total time to Home
+        // stays ~1.2s — no hard cut, no excessive delay.
+        val splashShownAt = SystemClock.uptimeMillis()
+        var firstFrameReady = false
+        window.decorView.viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    firstFrameReady = true
+                    window.decorView.viewTreeObserver
+                        .removeOnPreDrawListener(this)
+                    return true
+                }
+            },
+        )
+        splashScreen.setKeepOnScreenCondition {
+            !firstFrameReady ||
+                SystemClock.uptimeMillis() - splashShownAt < 900L
+        }
         // Soft M3 splash exit (owner: previous exit felt hard/jarring):
         // mark barely scales (1.04, not a zoom), background fades late
         // and long on the M3 emphasized-decelerate curve, so splash ->

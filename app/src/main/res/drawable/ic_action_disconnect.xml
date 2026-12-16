@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification Disconnect action: outline Shield N with slash. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M12,2.6 C14.2,3.9 16.6,4.7 19,5.4 L19,11 C19,15.6 16,18.7 12,21.4 C8,18.7 5,15.6 5,11 L5,5.4 C7.4,4.7 9.8,3.9 12,2.6 Z" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="1.7"
+        android:strokeAlpha="0.9" android:strokeLineJoin="round"/>
+    <path android:pathData="M9.4,15.2 L9.4,8.8 L11,8.8 L13.2,12.4 L13.2,8.8 L14.8,8.8 L14.8,15.2 L13.2,15.2 L11,11.6 L11,15.2 Z" android:fillColor="#FFFFFFFF" android:fillAlpha="0.6"/>
+    <path android:pathData="M4,20 L20,4" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="2.1" android:strokeLineCap="round"/>
+</vector>

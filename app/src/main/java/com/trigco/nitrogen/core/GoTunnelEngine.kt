@@ -1,5 +1,6 @@
 package com.trigco.nitrogen.core
 
+import android.content.Context
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.TunnelProfile
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,14 +23,23 @@ import org.json.JSONObject
  * winner drops it fails over to the next combination internally.
  */
 class GoTunnelEngine : TunnelEngine {
-    private val _status = MutableStateFlow(TunnelStatus())
-    override val status: StateFlow<TunnelStatus> = _status
+    // Process-wide status (v0.8.16): the Quick Settings tile, launcher
+    // shortcuts and TunnelController must see SOCKS state even when
+    // the UI/ViewModel that started it is gone, mirroring
+    // NitrogenVpnService.status for VPN mode. Every instance shares
+    // the companion flow; [shared] is the instance entry points use.
+    private val _status: MutableStateFlow<TunnelStatus>
+        get() = sharedStatusFlow
+    override val status: StateFlow<TunnelStatus> = sharedStatusFlow
 
     @Volatile
     private var profile: TunnelProfile? = null
 
-    @Volatile
-    private var userStopped = false
+    private var userStopped: Boolean
+        get() = sharedUserStopped
+        set(value) {
+            sharedUserStopped = value
+        }
 
     private val callback = object : Callback {
         override fun onState(state: String, message: String, recordType: String) {
@@ -58,6 +68,16 @@ class GoTunnelEngine : TunnelEngine {
                     if (!userStopped) {
                         _status.value = TunnelStatus(TunnelState.ERROR, message = message)
                     }
+                }
+            }
+            // Keep QS tile + dynamic shortcuts in sync even when the
+            // UI is closed (SOCKS has no foreground service to do it).
+            appContext?.let { context ->
+                try {
+                    com.trigco.nitrogen.service.NitrogenTileService
+                        .requestRefresh(context)
+                    AppShortcuts.refreshAsync(context)
+                } catch (_: Exception) {
                 }
             }
         }
@@ -128,5 +148,25 @@ class GoTunnelEngine : TunnelEngine {
                 message = e.message ?: "Failed to start tunnel",
             )
         }
+    }
+
+    companion object {
+        private val sharedStatusFlow = MutableStateFlow(TunnelStatus())
+
+        /** SOCKS tunnel status, readable from tile/shortcuts/service. */
+        val sharedStatus: StateFlow<TunnelStatus> = sharedStatusFlow
+
+        @Volatile
+        private var sharedUserStopped = false
+
+        /** The one engine instance all entry points start/stop. */
+        val shared: GoTunnelEngine by lazy { GoTunnelEngine() }
+
+        /**
+         * Application context for tile/shortcut refreshes on SOCKS
+         * state changes; set by TunnelController / MainViewModel.
+         */
+        @Volatile
+        var appContext: Context? = null
     }
 }

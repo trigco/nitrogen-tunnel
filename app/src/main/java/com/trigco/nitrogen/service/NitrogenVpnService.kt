@@ -8,6 +8,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -15,12 +18,21 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
-import com.trigco.nitrogen.MainActivity
+import android.view.View
+import android.widget.RemoteViews
+import androidx.compose.ui.graphics.toArgb
 import com.trigco.nitrogen.R
+import com.trigco.nitrogen.core.AppActions
+import com.trigco.nitrogen.core.AppShortcuts
 import com.trigco.nitrogen.core.EngineDiagnostics
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.TunnelStatus
+import com.trigco.nitrogen.ui.theme.ColorPreset
+import com.trigco.nitrogen.ui.theme.ThemeMode
+import com.trigco.nitrogen.ui.theme.ThemePrefs
+import com.trigco.nitrogen.ui.theme.presetScheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import mobile.Callback
@@ -131,22 +143,72 @@ class NitrogenVpnService : VpnService() {
 
     /** Latest download rate label for the notification ("" = unknown). */
     @Volatile
-    private var speedLabel: String = ""
+    private var downSpeedLabel: String = ""
+
+    /** Latest upload rate label, derived from bytesUp deltas. */
+    @Volatile
+    private var upSpeedLabel: String = ""
+
+    @Volatile
+    private var lastBytesUp: Long = -1L
+
+    @Volatile
+    private var lastSpeedPollMs: Long = 0L
 
     private val speedPoller = object : Runnable {
         override fun run() {
             if (_status.value.state != TunnelState.CONNECTED) return
             // Fetch off the main thread; refresh notification after.
             Thread {
-                val bps = EngineDiagnostics.totalDownBps()
-                speedLabel = bps?.let {
-                    "↓ " + EngineDiagnostics.formatRate(it)
-                } ?: ""
+                val totals = EngineDiagnostics.totals()
+                if (totals == null) {
+                    downSpeedLabel = ""
+                    upSpeedLabel = ""
+                    lastBytesUp = -1L
+                } else {
+                    downSpeedLabel = "↓ " +
+                        EngineDiagnostics.formatRate(totals.downBps)
+                    // The diagnostics JSON reports no upload rate;
+                    // derive it from the cumulative bytesUp counter
+                    // between polls (5 s apart). First poll after
+                    // connect has no baseline yet.
+                    val nowMs = System.currentTimeMillis()
+                    val prevBytes = lastBytesUp
+                    val prevMs = lastSpeedPollMs
+                    upSpeedLabel = if (prevBytes >= 0 && nowMs > prevMs &&
+                        totals.bytesUp >= prevBytes
+                    ) {
+                        val upBps = (totals.bytesUp - prevBytes) * 1000 /
+                            (nowMs - prevMs)
+                        "↑ " + EngineDiagnostics.formatRate(upBps)
+                    } else {
+                        ""
+                    }
+                    lastBytesUp = totals.bytesUp
+                    lastSpeedPollMs = nowMs
+                }
                 watchdogHandler.post { updateNotification() }
             }.start()
             // Throttled: one notification refresh per 5 s at most.
             watchdogHandler.postDelayed(this, 5_000)
         }
+    }
+
+    /** Last state the tile/shortcuts were refreshed for. */
+    @Volatile
+    private var lastSurfaceState: TunnelState? = null
+
+    /**
+     * Keep the Quick Settings tile + dynamic launcher shortcuts in
+     * sync on tunnel state transitions (not on every 5 s speed
+     * refresh — AppShortcuts also signature-caches its publishes).
+     */
+    private fun refreshSurfaces() {
+        val state = _status.value.state
+        if (state == lastSurfaceState) return
+        lastSurfaceState = state
+        NitrogenTileService.requestRefresh(this)
+        AppShortcuts.refreshAsync(this)
     }
 
     private val callback = object : Callback {
@@ -176,10 +238,12 @@ class NitrogenVpnService : VpnService() {
                     // Its message names the winning record+resolver.
                     if (connectedSinceMs == 0L) {
                         connectedSinceMs = System.currentTimeMillis()
-                        if (config?.locked != true) {
-                            watchdogHandler.removeCallbacks(speedPoller)
-                            watchdogHandler.post(speedPoller)
-                        }
+                        lastBytesUp = -1L
+                        lastSpeedPollMs = 0L
+                        // Speeds are generic counters, shown even for
+                        // locked profiles; record/resolver stay hidden.
+                        watchdogHandler.removeCallbacks(speedPoller)
+                        watchdogHandler.post(speedPoller)
                     }
                     sessionEstablished = true
                     restartAttempts = 0
@@ -217,6 +281,7 @@ class NitrogenVpnService : VpnService() {
                 }
             }
             updateNotification()
+            refreshSurfaces()
         }
     }
 
@@ -434,7 +499,10 @@ class NitrogenVpnService : VpnService() {
 
     private fun stopTunnel() {
         connectedSinceMs = 0L
-        speedLabel = ""
+        downSpeedLabel = ""
+        upSpeedLabel = ""
+        lastBytesUp = -1L
+        lastSpeedPollMs = 0L
         watchdogHandler.removeCallbacks(speedPoller)
         Log.i(TAG, "stopTunnel userStopped=$userStopped running=$running")
         userStopped = true
@@ -449,6 +517,7 @@ class NitrogenVpnService : VpnService() {
         if (_status.value.state != TunnelState.ERROR) {
             _status.value = TunnelStatus()
         }
+        refreshSurfaces()
     }
 
     private fun configFromIntent(intent: Intent?): VpnConfig? {
@@ -528,19 +597,48 @@ class NitrogenVpnService : VpnService() {
         }
     }
 
+    /**
+     * Premium preset-matched notification (v0.8.16): custom
+     * RemoteViews (collapsed + expanded) in the active preset's
+     * colors — Dynamic falls back to Nitrogen Emerald — with the
+     * Shield N logo, state headline, elapsed chronometer, live
+     * down/up speeds, record/resolver (redacted when locked),
+     * indeterminate progress while connecting, and Disconnect/Open
+     * actions in the layout plus as standard notification actions.
+     *
+     * Status-bar icon: the small icon is set explicitly on every
+     * build (alpha-only white Shield N silhouette,
+     * ic_stat_nitrogen) and the channel is silent
+     * IMPORTANCE_DEFAULT with badges on — the old IMPORTANCE_LOW /
+     * badge-off channel left the connected icon invisible in the
+     * status bar on the owner's device. A new channel id is used
+     * because Android never raises an existing channel's importance.
+     */
     private fun buildNotification(): Notification {
-        val channelId = "nitrogen_vpn"
+        val channelId = "nitrogen_vpn_v2"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
+            // Retire the old low-importance channel (icon bug above).
+            try {
+                if (manager.getNotificationChannel("nitrogen_vpn") != null) {
+                    manager.deleteNotificationChannel("nitrogen_vpn")
+                }
+            } catch (_: Exception) {
+            }
             if (manager.getNotificationChannel(channelId) == null) {
                 manager.createNotificationChannel(
                     NotificationChannel(
                         channelId,
                         "Nitrogen Tunnel VPN",
-                        NotificationManager.IMPORTANCE_LOW,
+                        NotificationManager.IMPORTANCE_DEFAULT,
                     ).apply {
-                        description = "Shows while the DNS tunnel VPN is active"
-                        setShowBadge(false)
+                        description =
+                            "Shows while the DNS tunnel VPN is active"
+                        // Silent: importance is for status-bar/shade
+                        // visibility, never for alerting.
+                        setSound(null, null)
+                        enableVibration(false)
+                        setShowBadge(true)
                     },
                 )
             }
@@ -548,9 +646,8 @@ class NitrogenVpnService : VpnService() {
 
         val openIntent = PendingIntent.getActivity(
             this,
-            0,
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            2,
+            AppActions.openIntent(this),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val stopIntent = PendingIntent.getService(
@@ -569,8 +666,8 @@ class NitrogenVpnService : VpnService() {
         }
         val locked = config?.locked == true
         val resolverCount = config?.resolvers?.size ?: 1
-        // Short summary: record, resolver(s), download rate (from
-        // engine diagnostics, refreshed every 5 s).
+        // Record/resolver/transport summary; locked profiles redact
+        // every profile detail (speeds below are generic counters).
         val details = if (locked) {
             "Locked profile · details hidden"
         } else {
@@ -580,8 +677,146 @@ class NitrogenVpnService : VpnService() {
                     append("$resolverCount resolvers · ")
                 }
                 append(resolverLabel)
-                if (speedLabel.isNotEmpty()) append(" · $speedLabel")
+                append(" · ").append(transportLabel)
             }
+        }
+        val speedText = listOf(downSpeedLabel, upSpeedLabel)
+            .filter { it.isNotEmpty() }.joinToString("  ")
+        val collapsedDetails = when {
+            status.state == TunnelState.CONNECTED && speedText.isNotEmpty() ->
+                "$details  ·  $speedText"
+            status.state == TunnelState.ERROR &&
+                status.message.isNotBlank() && !locked -> status.message
+            else -> details
+        }
+
+        // Preset colors (Dynamic -> emerald fallback), dark/light
+        // from the saved theme mode, system night mode for System.
+        val dark = when (ThemePrefs.loadMode(this)) {
+            ThemeMode.Dark -> true
+            ThemeMode.Light -> false
+            ThemeMode.System ->
+                (resources.configuration.uiMode and
+                    Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+        }
+        val scheme = presetScheme(ThemePrefs.loadPreset(this), dark)
+            ?: presetScheme(ColorPreset.NitrogenEmerald, dark)!!
+
+        fun tintBackground(views: RemoteViews, id: Int, color: Int) {
+            // Background tint keeps the drawable's rounded shape;
+            // pre-API-31 the emerald fallback drawables show.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                views.setColorStateList(
+                    id, "setBackgroundTintList",
+                    ColorStateList.valueOf(color),
+                )
+            }
+        }
+
+        fun fillCommon(
+            views: RemoteViews,
+            rootId: Int,
+            logoId: Int,
+            headlineId: Int,
+            detailsId: Int,
+            chronometerId: Int,
+            disconnectId: Int,
+            detailsText: String,
+        ) {
+            tintBackground(views, rootId, scheme.surfaceContainerLow.toArgb())
+            tintBackground(views, logoId, scheme.primaryContainer.toArgb())
+            views.setTextViewText(headlineId, headline)
+            views.setTextColor(headlineId, scheme.onSurface.toArgb())
+            views.setTextViewText(detailsId, detailsText)
+            views.setTextColor(detailsId, scheme.onSurfaceVariant.toArgb())
+            val showChronometer = status.state == TunnelState.CONNECTED &&
+                connectedSinceMs > 0L
+            views.setViewVisibility(
+                chronometerId,
+                if (showChronometer) View.VISIBLE else View.GONE,
+            )
+            if (showChronometer) {
+                // Chronometer base is elapsed-realtime based.
+                val base = SystemClock.elapsedRealtime() -
+                    (System.currentTimeMillis() - connectedSinceMs)
+                views.setChronometer(chronometerId, base, null, true)
+                views.setTextColor(
+                    chronometerId, scheme.onSurfaceVariant.toArgb(),
+                )
+            }
+            tintBackground(views, disconnectId, scheme.primary.toArgb())
+            views.setTextColor(disconnectId, scheme.onPrimary.toArgb())
+            views.setOnClickPendingIntent(disconnectId, stopIntent)
+        }
+
+        val collapsed = RemoteViews(
+            packageName, R.layout.notification_collapsed,
+        ).apply {
+            fillCommon(
+                this,
+                R.id.notif_collapsed_root,
+                R.id.notif_collapsed_logo,
+                R.id.notif_collapsed_headline,
+                R.id.notif_collapsed_details,
+                R.id.notif_collapsed_chronometer,
+                R.id.notif_collapsed_disconnect,
+                collapsedDetails,
+            )
+        }
+        val expanded = RemoteViews(
+            packageName, R.layout.notification_expanded,
+        ).apply {
+            fillCommon(
+                this,
+                R.id.notif_expanded_root,
+                R.id.notif_expanded_logo,
+                R.id.notif_expanded_headline,
+                R.id.notif_expanded_details,
+                R.id.notif_expanded_chronometer,
+                R.id.notif_expanded_disconnect,
+                details,
+            )
+            val connected = status.state == TunnelState.CONNECTED
+            setViewVisibility(
+                R.id.notif_expanded_speed_row,
+                if (connected) View.VISIBLE else View.GONE,
+            )
+            setTextViewText(
+                R.id.notif_expanded_down,
+                downSpeedLabel.ifEmpty { "↓ —" },
+            )
+            setTextColor(
+                R.id.notif_expanded_down, scheme.primary.toArgb(),
+            )
+            setTextViewText(
+                R.id.notif_expanded_up,
+                upSpeedLabel.ifEmpty { "↑ —" },
+            )
+            setTextColor(
+                R.id.notif_expanded_up, scheme.tertiary.toArgb(),
+            )
+            val connecting = status.state == TunnelState.CONNECTING
+            setViewVisibility(
+                R.id.notif_expanded_progress,
+                if (connecting) View.VISIBLE else View.GONE,
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setColorStateList(
+                    R.id.notif_expanded_progress,
+                    "setIndeterminateTintList",
+                    ColorStateList.valueOf(scheme.primary.toArgb()),
+                )
+            }
+            tintBackground(
+                this, R.id.notif_expanded_open,
+                scheme.secondaryContainer.toArgb(),
+            )
+            setTextColor(
+                R.id.notif_expanded_open,
+                scheme.onSecondaryContainer.toArgb(),
+            )
+            setOnClickPendingIntent(R.id.notif_expanded_open, openIntent)
         }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -589,19 +824,44 @@ class NitrogenVpnService : VpnService() {
         } else {
             @Suppress("DEPRECATION") Notification.Builder(this)
         }
+        // Redacted lock-screen version: state only, no details,
+        // for locked and unlocked profiles alike.
+        val publicVersion = if (Build.VERSION.SDK_INT >=
+            Build.VERSION_CODES.O
+        ) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(this)
+        }.setSmallIcon(R.drawable.ic_stat_nitrogen)
+            .setContentTitle("Nitrogen Tunnel")
+            .setContentText(headline)
+            .build()
+
         builder
-            .setContentTitle("Nitrogen Tunnel — $headline")
-            .setContentText(details)
-            .setStyle(Notification.BigTextStyle().bigText(if (locked) details else "$details\n${status.message}"))
+            // Small icon on EVERY build, incl. custom RemoteViews:
+            // alpha-only white Shield N silhouette for the status bar.
             .setSmallIcon(R.drawable.ic_stat_nitrogen)
+            .setLargeIcon(
+                Icon.createWithResource(this, R.drawable.ic_logo_mark),
+            )
+            .setContentTitle("Nitrogen Tunnel — $headline")
+            .setContentText(collapsedDetails)
+            .setCustomContentView(collapsed)
+            .setCustomBigContentView(expanded)
+            .setStyle(Notification.DecoratedCustomViewStyle())
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
+            // Accent only; never colorized (that can wash the
+            // custom surface and small icon out on some OEM skins).
+            .setColor(scheme.primary.toArgb())
+            .setColorized(false)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .apply {
-                // Elapsed connected time (HH:MM:SS) rendered by the
-                // system chronometer — no per-second updates needed,
-                // which keeps the FGS notification quiet.
+                // Elapsed connected time rendered by the system
+                // chronometer — no per-second updates needed.
                 if (status.state == TunnelState.CONNECTED &&
                     connectedSinceMs > 0L
                 ) {
@@ -613,16 +873,24 @@ class NitrogenVpnService : VpnService() {
                     setUsesChronometer(false)
                 }
             }
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(
                 Notification.Action.Builder(
-                    R.drawable.ic_stat_nitrogen,
+                    R.drawable.ic_action_disconnect,
                     "Disconnect",
                     stopIntent,
                 ).build(),
             )
+            .addAction(
+                Notification.Action.Builder(
+                    R.drawable.ic_action_open,
+                    "Open",
+                    openIntent,
+                ).build(),
+            )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            builder.setForegroundServiceBehavior(
+                Notification.FOREGROUND_SERVICE_IMMEDIATE,
+            )
         }
         return builder.build()
     }

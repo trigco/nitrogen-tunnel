@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- QS tile OFF: expressive Shield N outline, dimmed N. Monochrome:
+     the system tints tile icons, so state is carried by shape/alpha. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="64" android:viewportHeight="64">
+    <path android:pathData="M32,5 C38,8.5 44,10.5 50,12 L50,30 C50,43 42,52 32,59 C22,52 14,43 14,30 L14,12 C20,10.5 26,8.5 32,5 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="3.6"
+        android:strokeAlpha="0.92" android:strokeLineJoin="round"/>
+    <path android:pathData="M25,43 L25,21 L29,21 L36,33 L36,21 L40,21 L40,43 L36,43 L29,31 L29,43 Z"
+        android:fillColor="#FFFFFFFF" android:fillAlpha="0.5"/>
+</vector>
