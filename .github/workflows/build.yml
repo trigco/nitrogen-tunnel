@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "sparkles", "title": "Note view fast and rounded", "body": "Notes now open faster in a smoother, rounded view."},
-                  {"icon": "sparkles", "title": "Animated splash dynamic logo", "body": "The splash screen now features an animated, dynamic logo."},
+                  {"icon": "bug", "title": "Manual MTU fixed 1500 added", "body": "You can now choose a fixed MTU of 1500 manually."},
+                  {"icon": "speed", "title": "Faster video start", "body": "Videos now start playing faster."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
