@@ -12,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import android.view.MotionEvent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.spring
@@ -79,6 +81,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -115,8 +118,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TextButton as M3TextButton
@@ -248,91 +249,91 @@ import kotlinx.coroutines.withContext
  * resolver / updater heroes follow the active scheme — dynamic
  * wallpaper color on Android 12+, brand scheme otherwise — in
  * connected AND disconnected states. No hardcoded greens: the
- * gradient runs primaryContainer -> tertiaryContainer when
- * active, and the quieter surfaceContainerHigh ->
- * secondaryContainer when idle, so state reads tonally while
- * onPrimaryContainer text keeps WCAG AA contrast on every stop
- * (container tones T90/T30 vs on-container T30/T90).
+ * gradient runs rich primary/tertiary stops (see below) and
+ * foregrounds are contrast-picked against the actual stops via
+ * [heroForeground] / [heroAccent] — never a fixed on-container
+ * role, which is a dark tone in light schemes.
  */
 @Composable
-private fun heroBrush(active: Boolean): Brush {
+private fun heroStops(active: Boolean): List<Color> {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
-    if (!active) {
-        return Brush.linearGradient(
-            colors = listOf(
-                lerp(colors.primaryContainer, colors.surfaceContainerHigh, 0.35f),
-                lerp(colors.tertiaryContainer, colors.secondaryContainer, 0.4f),
-            ),
-        )
+    // Rich expressive stops (v0.8.22): container roles alone are
+    // pale T90 in light schemes and some OEM dynamic-dark schemes
+    // (vivo) also return washed-out light containers, giving a
+    // pale hero with white text. Blend containers toward their
+    // saturated primary/secondary/tertiary family, then deepen
+    // any still-light stop toward black so the hero is always a
+    // rich tonal surface and white/on-hero text keeps AA contrast.
+    val primary = richStop(colors.primaryContainer, colors.primary)
+    val secondary = richStop(colors.secondaryContainer, colors.secondary)
+    val tertiary = richStop(colors.tertiaryContainer, colors.tertiary)
+    if (!active) return listOf(primary, tertiary)
+    return when (personality.gradient) {
+        HeroGradient.PrimaryTertiary -> listOf(primary, tertiary)
+        HeroGradient.TertiaryPrimary -> listOf(tertiary, primary)
+        HeroGradient.PrimarySecondary ->
+            listOf(primary, secondary, tertiary)
+        HeroGradient.SecondaryTertiary ->
+            listOf(secondary, primary, tertiary)
+        HeroGradient.DeepPrimary ->
+            listOf(lerp(primary, Color.Black, 0.18f), primary, tertiary)
+        HeroGradient.PrimaryGlow ->
+            listOf(primary, lerp(tertiary, colors.tertiary, 0.25f), secondary)
     }
-    // Gradient stops/direction are personality tokens (v0.8.15);
-    // every stop is a container role, so onPrimaryContainer text
-    // keeps AA contrast on all of them.
-    val stops = when (personality.gradient) {
-        HeroGradient.PrimaryTertiary -> listOf(
-            colors.primaryContainer, colors.tertiaryContainer,
-        )
-        HeroGradient.TertiaryPrimary -> listOf(
-            colors.tertiaryContainer, colors.primaryContainer,
-        )
-        HeroGradient.PrimarySecondary -> listOf(
-            colors.primaryContainer, colors.secondaryContainer,
-            colors.tertiaryContainer,
-        )
-        HeroGradient.SecondaryTertiary -> listOf(
-            colors.secondaryContainer, colors.primaryContainer,
-            colors.tertiaryContainer,
-        )
-        HeroGradient.DeepPrimary -> listOf(
-            lerp(colors.primaryContainer, colors.primary, 0.28f),
-            colors.primaryContainer, colors.tertiaryContainer,
-        )
-        HeroGradient.PrimaryGlow -> listOf(
-            colors.primaryContainer,
-            lerp(colors.tertiaryContainer, colors.tertiary, 0.22f),
-            colors.secondaryContainer,
-        )
-    }
-    return Brush.linearGradient(colors = stops)
+}
+
+@Composable
+internal fun heroBrush(active: Boolean): Brush =
+    Brush.linearGradient(colors = heroStops(active))
+
+/**
+ * Contrast-safe hero foreground: best WCAG contrast against the
+ * actual rich hero stops, white/black included as candidates so
+ * a readable foreground is always available.
+ */
+@Composable
+internal fun heroForeground(): Color {
+    val colors = MaterialTheme.colorScheme
+    return heroAccent(
+        listOf(
+            Color.White, colors.onPrimary, colors.inverseOnSurface,
+            colors.onPrimaryContainer, colors.onSurface, Color.Black,
+        ),
+    )
 }
 
 /**
- * Contrast-safe hero foreground (v0.8.17): owner light-theme
- * screenshots showed white hero text on a light hero. Pick the
- * candidate role with the best WCAG contrast against the hero
- * stops actually painted, instead of trusting one role pairing
- * across dynamic/preset/animated schemes.
+ * Best-contrast member of a scheme family against the actual rich
+ * hero stops. No single role is light in both schemes (light
+ * primary/error are dark tones, dark primary/error are pale), so
+ * hero accents — ring, dots, error text — must pick from the
+ * family instead of naming one role, or they vanish into the
+ * rich hero in light schemes.
  */
 @Composable
-private fun heroForeground(): Color {
-    val colors = MaterialTheme.colorScheme
-    val stops = listOf(
-        colors.primaryContainer, colors.tertiaryContainer,
-        colors.surfaceContainerHigh, colors.secondaryContainer,
-    )
+internal fun heroAccent(candidates: List<Color>): Color {
+    val stops = heroStops(active = true) + heroStops(active = false)
     fun contrast(a: Color, b: Color): Double {
         val la = a.luminance().toDouble() + 0.05
         val lb = b.luminance().toDouble() + 0.05
         return maxOf(la, lb) / minOf(la, lb)
     }
-    return listOf(
-        colors.onPrimaryContainer, colors.onSurface,
-        colors.inverseOnSurface, colors.onSecondaryContainer,
-    ).maxByOrNull { fg -> stops.minOf { contrast(fg, it) } }
-        ?: colors.onSurface
+    return candidates.maxByOrNull { fg ->
+        stops.minOf { contrast(fg, it) }
+    } ?: candidates.first()
 }
 
 /**
  * Personality pattern overlay for hero surfaces (v0.8.15): dots,
- * waves, rings, bands... drawn in onPrimaryContainer at low alpha
+ * waves, rings, bands... drawn in the hero foreground at low alpha
  * so text contrast is unaffected. One Canvas, no animation.
  */
 @Composable
 private fun HeroPatternOverlay(modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val pattern = LocalPresetPersonality.current.pattern
-    val ink = colors.onPrimaryContainer
+    val ink = heroForeground()
     Canvas(modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
@@ -665,7 +666,14 @@ private fun NitrogenSearchBar(
                 onSearch = { },
                 expanded = false,
                 onExpandedChange = { },
-                placeholder = { Text(placeholder) },
+                placeholder = {
+                    Text(
+                        placeholder,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = {
                     Icon(NitrogenIcons.Search, contentDescription = null)
                 },
@@ -708,7 +716,7 @@ private fun PillLabel(text: String) {
     )
 }
 
-private enum class PillKind { Filled, Tonal, Outlined }
+internal enum class PillKind { Filled, Tonal, Outlined }
 
 /**
  * The one pill button used across the app: 52dp (56 for primary CTAs),
@@ -716,7 +724,7 @@ private enum class PillKind { Filled, Tonal, Outlined }
  * filled/tonal/outlined hierarchy.
  */
 @Composable
-private fun PillButton(
+internal fun PillButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -800,7 +808,12 @@ private fun PillButton(
             interactionSource = interaction,
             border = BorderStroke(
                 1.5.dp,
-                MaterialTheme.colorScheme.outline,
+                if (enabled) {
+                    MaterialTheme.colorScheme.outline
+                } else {
+                    MaterialTheme.colorScheme.outline
+                        .copy(alpha = 0.35f)
+                },
             ),
             contentPadding = PaddingValues(horizontal = 20.dp),
             modifier = mod,
@@ -817,7 +830,7 @@ private fun PillButton(
  * What's New rows, About rows).
  */
 @Composable
-private fun IconBadge(
+internal fun IconBadge(
     icon: ImageVector,
     modifier: Modifier = Modifier,
     size: androidx.compose.ui.unit.Dp = 40.dp,
@@ -829,7 +842,16 @@ private fun IconBadge(
     val (defaultContainer, defaultContent) = badgeColorsFor(shapeKey)
     val container = container ?: defaultContainer
     val content = content ?: defaultContent
-    val accent = accent ?: MaterialTheme.colorScheme.tertiaryContainer
+    // Accent disc family rotates opposite the container family
+    // (same hash), so it never matches the badge and disappears.
+    val scheme = MaterialTheme.colorScheme
+    val accent = accent ?: when (
+        (shapeKey.hashCode() and Int.MAX_VALUE) % 3
+    ) {
+        0 -> scheme.tertiaryContainer
+        1 -> scheme.primaryContainer
+        else -> scheme.secondaryContainer
+    }
     val shape = badgeShapeFor(shapeKey).shape(size)
     Box(
         modifier
@@ -864,17 +886,18 @@ private fun IconBadge(
 @Composable
 private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
     val colors = MaterialTheme.colorScheme
-    val (container, content, disc) = when (index % 3) {
-        0 -> Triple(
-            colors.primaryContainer, colors.onPrimaryContainer, colors.primary,
+    val (container, content, disc, onDisc) = when (index % 3) {
+        0 -> listOf(
+            colors.primaryContainer, colors.onPrimaryContainer,
+            colors.primary, colors.onPrimary,
         )
-        1 -> Triple(
+        1 -> listOf(
             colors.secondaryContainer, colors.onSecondaryContainer,
-            colors.secondary,
+            colors.secondary, colors.onSecondary,
         )
-        else -> Triple(
+        else -> listOf(
             colors.tertiaryContainer, colors.onTertiaryContainer,
-            colors.tertiary,
+            colors.tertiary, colors.onTertiary,
         )
     }
     // Shape follows the preset personality; tonal family rotates.
@@ -885,7 +908,9 @@ private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
         contentColor = content,
         border = BorderStroke(1.dp, disc.copy(alpha = 0.45f)),
         shadowElevation = 3.dp,
-        modifier = Modifier.appear(index),
+        // Cap chip width so a long file name / domain ellipsizes
+        // inside the pill instead of overflowing the sheet.
+        modifier = Modifier.appear(index).widthIn(max = 264.dp),
     ) {
         Row(
             Modifier.padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
@@ -902,7 +927,7 @@ private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
                     Icon(
                         icon,
                         contentDescription = null,
-                        tint = colors.surfaceContainerLowest,
+                        tint = onDisc,
                         modifier = Modifier.size(15.dp),
                     )
                 }
@@ -914,6 +939,8 @@ private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
     }
@@ -1127,6 +1154,8 @@ private fun NitrogenSnackbarHost(hostState: SnackbarHostState) {
                     message,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 data.visuals.actionLabel?.let { action ->
@@ -1136,6 +1165,9 @@ private fun NitrogenSnackbarHost(hostState: SnackbarHostState) {
                             color = colors.inversePrimary,
                             fontWeight = FontWeight.ExtraBold,
                             style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1760,7 +1792,7 @@ private fun SheetNavBar(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(20.dp))
-                        .clickable { onSelect(index) }
+                        .clickable(role = Role.Tab) { onSelect(index) }
                         .padding(vertical = 6.dp)
                         .semantics {
                             contentDescription = label
@@ -1877,7 +1909,7 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
         shape = RoundedCornerShape(28.dp),
         color = lerp(colors.surfaceContainerLow, colors.secondaryContainer, 0.45f),
         contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.secondaryContainer),
+        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f)),
         modifier = Modifier.fillMaxWidth().appear(0),
     ) {
         Column(
@@ -1891,6 +1923,8 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 body,
@@ -1952,21 +1986,57 @@ internal fun noteHtmlWithBanglaFont(note: String): String {
         @font-face{font-family:'Baloo Da 2';font-weight:700;
           src:url('https://nitrogen-note.local/baloo_da_2_bold.ttf');
           unicode-range:U+0980-09FF,U+200C-200D;}
+        html,body{margin:0;padding:0;max-width:100%;}
+        *,*::before,*::after{box-sizing:border-box;}
         body{font-family:'Baloo Da 2','Google Sans','Product Sans',
-          Roboto,sans-serif;}
+          Roboto,sans-serif;overflow-x:hidden;
+          overflow-wrap:break-word;word-break:break-word;
+          -webkit-text-size-adjust:100%;}
+        img,video,canvas,svg,table,pre{max-width:100%!important;}
+        img,video{height:auto;}
         </style>
     """.trimIndent()
-    val close = note.lastIndexOf("</body>", ignoreCase = true)
+    val viewport = "<meta name=\"viewport\" " +
+        "content=\"width=device-width,initial-scale=1\">"
+    var out = note
+    // Responsive viewport when the author did not provide one;
+    // without it desktop-width notes render tiny / overflow.
+    if (!out.contains("name=\"viewport\"", ignoreCase = true) &&
+        !out.contains("name='viewport'", ignoreCase = true)
+    ) {
+        val headEnd = out.indexOf("<head", ignoreCase = true)
+            .let { if (it >= 0) out.indexOf('>', it) else -1 }
+        out = if (headEnd >= 0) {
+            out.substring(0, headEnd + 1) + viewport +
+                out.substring(headEnd + 1)
+        } else {
+            viewport + out
+        }
+    }
+    val close = out.lastIndexOf("</body>", ignoreCase = true)
     return if (close >= 0) {
-        note.substring(0, close) + css + note.substring(close)
+        out.substring(0, close) + css + out.substring(close)
     } else {
-        note + css
+        out + css
     }
 }
 
-/** Sandboxed note renderer: HTML/CSS/JS, no bridge, no network/file. */
+/**
+ * Sandboxed note renderer: HTML/CSS/JS, no bridge, no network/file.
+ *
+ * Sizing (v0.8.22): the WebView measures its content height via JS
+ * (no JS bridge — evaluateJavascript only) and auto-resizes with a
+ * spring up to [maxHeight]; taller notes scroll inside the WebView.
+ * Touch handling only claims the gesture while the WebView can
+ * actually scroll in that direction, so the bottom-sheet drag and
+ * the sheet's own scroll keep working when the note fits.
+ */
 @Composable
-private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
+private fun ProfileNoteView(
+    note: String,
+    modifier: Modifier = Modifier,
+    maxHeight: androidx.compose.ui.unit.Dp = 360.dp,
+) {
     if (note.isBlank()) return
     val isHtml = note.contains("<") && note.contains(">")
     if (!isHtml) {
@@ -1978,16 +2048,83 @@ private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
         return
     }
     val html = remember(note) { noteHtmlWithBanglaFont(note) }
+    // Measured content height in dp; starts small, springs to fit.
+    var contentDp by remember(note) { mutableStateOf(96.dp) }
+    val animatedHeight by animateDpAsState(
+        targetValue = contentDp.coerceIn(40.dp, maxHeight),
+        animationSpec = expressiveSpring(),
+        label = "noteHeight",
+    )
+    val scrollable = contentDp > maxHeight
     AndroidView(
-        modifier = modifier.fillMaxWidth().heightIn(min = 80.dp, max = 320.dp),
+        modifier = modifier.fillMaxWidth().height(animatedHeight),
         factory = { ctx ->
             WebView(ctx).apply {
+                setBackgroundColor(0)
                 settings.javaScriptEnabled = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.domStorageEnabled = false
                 settings.safeBrowsingEnabled = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                settings.textZoom = 100
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                // Nested-scroll: claim the gesture only when the
+                // note itself can scroll that way; otherwise let
+                // the sheet drag / parent scroll have it.
+                var lastY = 0f
+                setOnTouchListener { v, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            lastY = event.y
+                            v.parent?.requestDisallowInterceptTouchEvent(
+                                v.canScrollVertically(1) ||
+                                    v.canScrollVertically(-1),
+                            )
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dy = lastY - event.y
+                            lastY = event.y
+                            val dir = if (dy > 0) 1 else -1
+                            v.parent?.requestDisallowInterceptTouchEvent(
+                                v.canScrollVertically(dir),
+                            )
+                        }
+                        MotionEvent.ACTION_UP,
+                        MotionEvent.ACTION_CANCEL ->
+                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    false
+                }
+                fun measure() {
+                    evaluateJavascript(
+                        "(function(){var b=document.body," +
+                            "d=document.documentElement;" +
+                            "return Math.max(b?b.scrollHeight:0," +
+                            "b?b.offsetHeight:0,d.scrollHeight," +
+                            "d.offsetHeight);})()",
+                    ) { raw ->
+                        val px = raw?.trim('"')?.toFloatOrNull()
+                        if (px != null && px > 0f) {
+                            // JS px are CSS px == dp at scale 1.
+                            contentDp = px.dp
+                            isVerticalScrollBarEnabled =
+                                px.dp > maxHeight
+                        }
+                    }
+                }
                 webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        measure()
+                        // Fonts/images/JS layout settle late;
+                        // re-measure a few times, cheap and bounded.
+                        postDelayed({ measure() }, 350)
+                        postDelayed({ measure() }, 1000)
+                        postDelayed({ measure() }, 2200)
+                    }
                     override fun shouldInterceptRequest(
                         view: WebView?, request: WebResourceRequest?,
                     ): WebResourceResponse? {
@@ -2000,9 +2137,6 @@ private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
                             else -> null
                         }
                         if (fontRes != null) {
-                            // CORS header: @font-face from an
-                            // about:blank (null) origin is blocked
-                            // without it.
                             return WebResourceResponse(
                                 "font/ttf", null, 200, "OK",
                                 mapOf("Access-Control-Allow-Origin" to "*"),
@@ -2016,10 +2150,22 @@ private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
                         view: WebView?, request: WebResourceRequest?,
                     ): Boolean = true
                 }
+                tag = html
                 loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
             }
         },
-        update = { it.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null) },
+        update = { view ->
+            // Reload only when the note actually changed —
+            // unconditional reload on every recomposition caused
+            // flicker and height resets while scrolling the sheet.
+            if (view.tag != html) {
+                view.tag = html
+                contentDp = 96.dp
+                view.loadDataWithBaseURL(
+                    "about:blank", html, "text/html", "utf-8", null,
+                )
+            }
+        },
     )
 }
 
@@ -2067,10 +2213,10 @@ private fun ResolverProviderIcon(name: String, group: String, modifier: Modifier
                     drawArc(Color.White, -30f, 240f, false, Offset(w*0.3f,h*0.3f), Size(w*0.4f,h*0.4f), style = DrawStroke(width = w*0.1f))
                 }
                 else -> {
-                    drawCircle(Color(0xFF5B8DEF), w*0.34f, Offset(w*0.5f, h*0.5f), style = DrawStroke(width = w*0.09f))
-                    drawLine(Color(0xFF5B8DEF), Offset(w*0.16f, h*0.5f), Offset(w*0.84f, h*0.5f), strokeWidth = w*0.07f)
-                    drawArc(Color(0xFF5B8DEF), -90f, 180f, false, Offset(w*0.34f,h*0.16f), Size(w*0.32f,h*0.68f), style = DrawStroke(width = w*0.07f))
-                    drawArc(Color(0xFF5B8DEF), 90f, 180f, false, Offset(w*0.34f,h*0.16f), Size(w*0.32f,h*0.68f), style = DrawStroke(width = w*0.07f))
+                    drawCircle(Color(0xFF2F6FDE), w*0.34f, Offset(w*0.5f, h*0.5f), style = DrawStroke(width = w*0.09f))
+                    drawLine(Color(0xFF2F6FDE), Offset(w*0.16f, h*0.5f), Offset(w*0.84f, h*0.5f), strokeWidth = w*0.07f)
+                    drawArc(Color(0xFF2F6FDE), -90f, 180f, false, Offset(w*0.34f,h*0.16f), Size(w*0.32f,h*0.68f), style = DrawStroke(width = w*0.07f))
+                    drawArc(Color(0xFF2F6FDE), 90f, 180f, false, Offset(w*0.34f,h*0.16f), Size(w*0.32f,h*0.68f), style = DrawStroke(width = w*0.07f))
                 }
             }
         }
@@ -2352,6 +2498,9 @@ private fun ImportProfileSheet(
                         },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         when (val p = phase) {
@@ -2375,6 +2524,9 @@ private fun ImportProfileSheet(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -2423,7 +2575,7 @@ private fun ImportProfileSheet(
                             }
                             is ImportPhase.Preview -> {
                                 MetaPills(current.meta)
-                                ProfileNoteView(current.meta.note)
+                                ProfileNoteView(current.meta.note, maxHeight = 440.dp)
                                 Text(
                                     "Importing replaces your current " +
                                         "profile and disconnects if " +
@@ -2435,7 +2587,7 @@ private fun ImportProfileSheet(
                             }
                             is ImportPhase.Password -> {
                                 MetaPills(current.meta)
-                                ProfileNoteView(current.meta.note)
+                                ProfileNoteView(current.meta.note, maxHeight = 440.dp)
                                 OutlinedTextField(
                                     value = password,
                                     onValueChange = {
@@ -2473,7 +2625,7 @@ private fun ImportProfileSheet(
                                         .bodyLarge,
                                     color = colors.error,
                                 )
-                                ProfileNoteView(current.note)
+                                ProfileNoteView(current.note, maxHeight = 440.dp)
                             }
                         }
                     }
@@ -2552,6 +2704,9 @@ private fun SectionTitle(title: String, action: (@Composable () -> Unit)? = null
             title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         action?.invoke()
@@ -2577,8 +2732,8 @@ private fun StatusPill(state: TunnelState) {
     )
     Surface(
         shape = LocalPresetPersonality.current.chip(),
-        color = colors.surfaceContainerLowest.copy(alpha = 0.65f),
-        contentColor = colors.onPrimaryContainer,
+        color = colors.surfaceContainerLowest,
+        contentColor = colors.onSurface,
         border = BorderStroke(
             1.dp,
             colors.outline.copy(alpha = 0.4f),
@@ -2609,6 +2764,7 @@ private fun StatusPill(state: TunnelState) {
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -2738,6 +2894,12 @@ private fun HomeScreen(
             // onHero is the single foreground role for everything
             // inside the hero; muted text is its alpha step.
             val onHero = heroForeground()
+            val heroError = heroAccent(
+                listOf(
+                    colors.error, colors.errorContainer,
+                    colors.onErrorContainer,
+                ),
+            )
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -2821,6 +2983,7 @@ private fun HomeScreen(
                             shadowElevation = 6.dp,
                             modifier = Modifier
                                 .height(48.dp)
+                                .widthIn(max = 320.dp)
                                 .pressScale(updateInteraction),
                         ) {
                             Row(
@@ -2839,6 +3002,9 @@ private fun HomeScreen(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false),
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Icon(
@@ -2871,6 +3037,7 @@ private fun HomeScreen(
                             color = onHero,
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.height(6.dp))
@@ -2906,12 +3073,13 @@ private fun HomeScreen(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (state == TunnelState.ERROR) {
-                            colors.error
+                            heroError
                         } else {
                             onHero.copy(alpha = 0.85f)
                         },
                         textAlign = TextAlign.Center,
                         maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp),
@@ -3123,6 +3291,9 @@ private fun HomeScreen(
                             "Hotspot share",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "Share the tunnel with hotspot clients " +
@@ -3236,11 +3407,23 @@ private fun DiagSessionRow(
     val healthy = pipe?.healthy ?: true
     val colors = MaterialTheme.colorScheme
     val onHero = heroForeground()
+    val healthyDot = heroAccent(
+        listOf(
+            colors.primary, colors.primaryContainer,
+            colors.inversePrimary, colors.onPrimaryContainer,
+        ),
+    )
+    val errorDot = heroAccent(
+        listOf(
+            colors.error, colors.errorContainer,
+            colors.onErrorContainer,
+        ),
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(onHero.copy(alpha = 0.14f))
+            .background(onHero.copy(alpha = 0.18f))
             .border(
                 1.dp,
                 onHero.copy(alpha = 0.20f),
@@ -3253,7 +3436,7 @@ private fun DiagSessionRow(
             Modifier
                 .size(8.dp)
                 .background(
-                    if (healthy) colors.primary else colors.error,
+                    if (healthy) healthyDot else errorDot,
                     CircleShape,
                 ),
         )
@@ -3321,7 +3504,7 @@ private fun SessionRow(session: SessionInfo) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(onHero.copy(alpha = 0.14f))
+            .background(onHero.copy(alpha = 0.18f))
             .border(
                 1.dp,
                 onHero.copy(alpha = 0.20f),
@@ -3333,7 +3516,17 @@ private fun SessionRow(session: SessionInfo) {
         Box(
             Modifier
                 .size(8.dp)
-                .background(colors.primary, CircleShape),
+                .background(
+                    heroAccent(
+                        listOf(
+                            colors.primary,
+                            colors.primaryContainer,
+                            colors.inversePrimary,
+                            colors.onPrimaryContainer,
+                        ),
+                    ),
+                    CircleShape,
+                ),
         )
         Spacer(Modifier.width(10.dp))
         Text(
@@ -3419,13 +3612,31 @@ private fun ConnectButton(
         label = "connectShapeMorph",
     )
     val discShape = RoundedCornerShape(cornerDp.dp)
+    val primaryAccent = heroAccent(
+        listOf(
+            colors.primary, colors.primaryContainer,
+            colors.inversePrimary, colors.onPrimaryContainer,
+        ),
+    )
+    val tertiaryAccent = heroAccent(
+        listOf(
+            colors.tertiary, colors.tertiaryContainer,
+            colors.onTertiaryContainer,
+        ),
+    )
+    val errorAccent = heroAccent(
+        listOf(
+            colors.error, colors.errorContainer,
+            colors.onErrorContainer,
+        ),
+    )
     val ringColor by animateColorAsState(
         targetValue = when {
-            !enabled -> colors.outline.copy(alpha = 0.40f)
-            state == TunnelState.CONNECTED -> colors.primary
-            state == TunnelState.CONNECTING -> colors.primary
-            state == TunnelState.ERROR -> colors.error
-            else -> colors.outline.copy(alpha = 0.55f)
+            !enabled -> heroForeground().copy(alpha = 0.35f)
+            state == TunnelState.CONNECTED -> primaryAccent
+            state == TunnelState.CONNECTING -> primaryAccent
+            state == TunnelState.ERROR -> errorAccent
+            else -> heroForeground().copy(alpha = 0.55f)
         },
         animationSpec = effectsSpring(),
         label = "connectRingColor",
@@ -3528,7 +3739,7 @@ private fun ConnectButton(
                             colorStops = arrayOf(
                                 0f to ringColor.copy(alpha = 0.35f),
                                 0.25f to ringColor,
-                                0.5f to colors.tertiary,
+                                0.5f to tertiaryAccent,
                                 0.75f to ringColor,
                                 1f to ringColor.copy(alpha = 0.35f),
                             ),
@@ -3557,7 +3768,7 @@ private fun ConnectButton(
                         (phase / 360f) * measure.length,
                     )
                     drawCircle(
-                        colors.tertiary.copy(alpha = 0.55f),
+                        tertiaryAccent.copy(alpha = 0.55f),
                         radius = stroke * 1.6f,
                         center = pos,
                     )
@@ -3658,7 +3869,7 @@ private fun ConnectButton(
                             tint = if (
                                 state == TunnelState.CONNECTED
                             ) {
-                                colors.primary
+                                primaryAccent
                             } else {
                                 Color.White
                             },
@@ -3734,7 +3945,7 @@ private fun HeroStat(
     Box(
         modifier
             .clip(statShape)
-            .background(onHero.copy(alpha = 0.14f))
+            .background(onHero.copy(alpha = 0.18f))
             .border(1.dp, onHero.copy(alpha = 0.20f), statShape)
             .padding(horizontal = 10.dp, vertical = 11.dp),
     ) {
@@ -3744,7 +3955,7 @@ private fun HeroStat(
                     Icon(
                         icon,
                         contentDescription = null,
-                        tint = colors.primary,
+                        tint = onHero,
                         modifier = Modifier.size(13.dp),
                     )
                     Spacer(Modifier.width(4.dp))
@@ -3801,19 +4012,30 @@ private fun InfoCard(
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val (container, onContainer) = when (tone % 3) {
-        0 -> colors.primaryContainer to colors.onPrimaryContainer
-        1 -> colors.secondaryContainer to colors.onSecondaryContainer
-        else -> colors.tertiaryContainer to colors.onTertiaryContainer
+    val (container, onContainer, family, onFamily) = when (tone % 3) {
+        0 -> listOf(
+            colors.primaryContainer, colors.onPrimaryContainer,
+            colors.primary, colors.onPrimary,
+        )
+        1 -> listOf(
+            colors.secondaryContainer, colors.onSecondaryContainer,
+            colors.secondary, colors.onSecondary,
+        )
+        else -> listOf(
+            colors.tertiaryContainer, colors.onTertiaryContainer,
+            colors.tertiary, colors.onTertiary,
+        )
     }
-    val cardColor = lerp(colors.surfaceContainerLow, container, 0.72f)
+    val cardColor = lerp(container, colors.primary, 0.10f)
     val content: @Composable () -> Unit = {
         Column(Modifier.padding(16.dp)) {
+            // Solid family badge: a container-tone badge on the
+            // container-tone card blended into it (washed out).
             IconBadge(
                 icon,
                 shapeKey = label,
-                container = container,
-                content = onContainer,
+                container = family,
+                content = onFamily,
                 accent = colors.surface.copy(alpha = 0.35f),
             )
             Spacer(Modifier.height(12.dp))
@@ -3836,7 +4058,7 @@ private fun InfoCard(
         }
     }
     val cardColors = CardDefaults.cardColors(containerColor = cardColor)
-    val border = BorderStroke(1.dp, container.copy(alpha = 0.9f))
+    val border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f))
     val shape = when (badgeShapeFor(label)) {
         BadgeShape.Arch -> RoundedCornerShape(
             topStart = 30.dp, topEnd = 30.dp,
@@ -3849,9 +4071,11 @@ private fun InfoCard(
         else -> MaterialTheme.shapes.large
     }
     if (onClick != null) {
+        val cardInteraction = remember { MutableInteractionSource() }
         Card(
             onClick = onClick,
-            modifier = modifier,
+            interactionSource = cardInteraction,
+            modifier = modifier.pressScale(cardInteraction),
             shape = shape,
             colors = cardColors,
             border = border,
@@ -3988,6 +4212,8 @@ private fun SummaryPill(icon: ImageVector, text: String, highlighted: Boolean) {
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
     }
@@ -4009,31 +4235,40 @@ private fun SelectorGroupHeader(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(colors.secondaryContainer.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+            .background(colors.secondaryContainer, RoundedCornerShape(22.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconBadge(icon, size = 40.dp, shapeKey = title)
+        IconBadge(
+            icon, size = 40.dp, shapeKey = title,
+            container = colors.secondary,
+            content = colors.onSecondary,
+            accent = colors.secondaryContainer,
+        )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.ExtraBold,
-                color = colors.onSurface,
+                color = colors.onSecondaryContainer,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+                color = colors.onSecondaryContainer.copy(alpha = 0.85f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(10.dp))
         Surface(
             shape = NitrogenPillShape,
-            color = colors.secondaryContainer,
-            contentColor = colors.onSecondaryContainer,
-            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f)),
+            color = colors.secondary,
+            contentColor = colors.onSecondary,
         ) {
             Text(
                 "$count types",
@@ -4097,8 +4332,10 @@ private fun RecordCategoryTags(
                 animationSpec = effectsSpring(),
                 label = "categoryTagContent",
             )
+            val tagInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = { onSelect(index) },
+                interactionSource = tagInteraction,
                 shape = RoundedCornerShape(percent = corner.toInt()),
                 color = container,
                 contentColor = content,
@@ -4108,7 +4345,9 @@ private fun RecordCategoryTags(
                     BorderStroke(1.dp, colors.outline.copy(alpha = 0.5f))
                 },
                 shadowElevation = if (selected) 5.dp else 0.dp,
-                modifier = Modifier.appear(index),
+                modifier = Modifier.appear(index)
+                    .pressScale(tagInteraction)
+                    .semantics { this.selected = selected },
             ) {
                 Row(
                     Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -4145,7 +4384,7 @@ private fun RecordCategoryTags(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun RecordsScreen(
     locked: Boolean = false,
@@ -4241,9 +4480,9 @@ private fun RecordsScreen(
                     onQueryChange = { query = it },
                     placeholder = "Search record types",
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // Compact count: "7/36 selected".
                     SummaryPill(
@@ -4469,7 +4708,7 @@ private fun RecordTile(
                 Surface(
                     shape = NitrogenPillShape,
                     color = if (isSelected) {
-                        colors.surfaceContainerLowest.copy(alpha = 0.55f)
+                        colors.surfaceContainerLowest
                     } else {
                         colors.surfaceContainerHigh
                     },
@@ -4483,6 +4722,8 @@ private fun RecordTile(
                         carrierShortLabel(type.carrier),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(
                             horizontal = 9.dp,
                             vertical = 3.dp,
@@ -4509,6 +4750,8 @@ private fun RecordTile(
                                 "Best",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -4698,11 +4941,19 @@ private fun ResolversScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Glass tile like HeroStat: a primary
+                            // disc blends into the rich hero in
+                            // light schemes.
                             Box(
                                 Modifier
                                     .size(52.dp)
                                     .background(
-                                        colors.primary,
+                                        onHero.copy(alpha = 0.18f),
+                                        RoundedCornerShape(17.dp),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        onHero.copy(alpha = 0.20f),
                                         RoundedCornerShape(17.dp),
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -4710,7 +4961,7 @@ private fun ResolversScreen(
                                 Icon(
                                     NitrogenIcons.Resolvers,
                                     contentDescription = null,
-                                    tint = colors.onPrimary,
+                                    tint = onHero,
                                     modifier = Modifier.size(26.dp),
                                 )
                             }
@@ -4722,6 +4973,7 @@ private fun ResolversScreen(
                                     color = onHero.copy(alpha = 0.8f),
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 AnimatedContent(
                                     targetState = profile.resolver,
@@ -4756,14 +5008,16 @@ private fun ResolversScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            // Glass pill: translucent lowest was
+                            // pale in light schemes, putting the
+                            // white hero text on a light surface.
                             Surface(
                                 shape = NitrogenPillShape,
-                                color = colors.surfaceContainerLowest
-                                    .copy(alpha = 0.65f),
+                                color = onHero.copy(alpha = 0.18f),
                                 contentColor = onHero,
                                 border = BorderStroke(
                                     1.dp,
-                                    colors.outline.copy(alpha = 0.4f),
+                                    onHero.copy(alpha = 0.20f),
                                 ),
                             ) {
                                 Row(
@@ -4782,9 +5036,9 @@ private fun ResolversScreen(
                                                         .selectedResolvers
                                                         .size > 1
                                                 ) {
-                                                    colors.primary
+                                                    onHero
                                                 } else {
-                                                    colors.tertiary
+                                                    onHero.copy(alpha = 0.45f)
                                                 },
                                                 CircleShape,
                                             ),
@@ -4972,20 +5226,28 @@ private fun ResolversScreen(
                             },
                     )
                     Spacer(Modifier.width(6.dp))
+                    // Lowest (white / near-black) so brand marks
+                    // keep contrast in both schemes; border keeps
+                    // it defined on a lowest-tone unselected card.
                     Box(
                         Modifier
-                            .size(46.dp)
+                            .size(42.dp)
                             .background(
-                                colors.surfaceContainerHighest,
-                                badgeShapeFor(entry.name).shape(46.dp),
+                                colors.surfaceContainerLowest,
+                                badgeShapeFor(entry.name).shape(42.dp),
+                            )
+                            .border(
+                                1.dp,
+                                colors.outline.copy(alpha = 0.35f),
+                                badgeShapeFor(entry.name).shape(42.dp),
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
                         ResolverProviderIcon(
-                            entry.name, entry.group, Modifier.size(30.dp),
+                            entry.name, entry.group, Modifier.size(28.dp),
                         )
                     }
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(12.dp))
                     // Name / address / kind on separate lines: the old
                     // "8.8.4.4 · built-in pr…" truncation is gone.
                     Column(
@@ -5060,32 +5322,53 @@ private fun ResolversScreen(
                             }
                         }
                     } else {
-                        FilledTonalButton(
+                        // Compact "Use" pill: the old wide
+                        // "Make primary" button starved the
+                        // name/address column to a few dp on
+                        // phone widths (row tap also sets primary).
+                        val useInteraction =
+                            remember { MutableInteractionSource() }
+                        Surface(
                             onClick = {
                                 viewModel.setPrimaryResolver(entry.address)
                             },
                             shape = NitrogenPillShape,
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.height(38.dp),
+                            color = colors.primaryContainer,
+                            contentColor = colors.onPrimaryContainer,
+                            interactionSource = useInteraction,
+                            modifier = Modifier
+                                .height(38.dp)
+                                .pressScale(useInteraction)
+                                .semantics {
+                                    contentDescription =
+                                        "Make ${entry.name} primary"
+                                },
                         ) {
-                            Icon(
-                                NitrogenIcons.Bolt,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "Make primary",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    "Use",
+                                    style = MaterialTheme.typography
+                                        .labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                     if (entry.custom) {
                         FilledTonalIconButton(
                             onClick = { viewModel.removeResolver(entry.address) },
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 NitrogenIcons.Delete,
@@ -5107,7 +5390,7 @@ private fun ResolversScreen(
                 ),
                 border = BorderStroke(
                     1.dp,
-                    colors.outlineVariant.copy(alpha = 0.7f),
+                    colors.outline.copy(alpha = 0.4f),
                 ),
             ) {
                 Column(
@@ -5225,7 +5508,9 @@ private fun ResolversScreen(
                                             selectedLabelColor =
                                                 colors.onPrimary,
                                             containerColor =
-                                                colors.surfaceContainerLow,
+                                                colors.surfaceContainerLowest,
+                                            labelColor =
+                                                colors.onSurfaceVariant,
                                         ),
                                     leadingIcon = {
                                         Icon(
@@ -5270,6 +5555,13 @@ private fun ResolversScreen(
 }
 
 
+/** Same rich-stop recipe as [heroStops], for a foreign scheme. */
+private fun richStop(container: Color, family: Color): Color {
+    var c = lerp(container, family, 0.5f)
+    if (c.luminance() > 0.12f) c = lerp(c, Color.Black, 0.38f)
+    return c
+}
+
 /**
  * Preset picker card: mini hero + chip mock rendered in the
  * preset's own scheme, shape-morph + spring overshoot when
@@ -5304,8 +5596,10 @@ private fun PresetPreviewCard(
         animationSpec = effectsSpring(),
         label = "presetCardBorder",
     )
+    val presetInteraction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = presetInteraction,
         shape = RoundedCornerShape(corner.dp),
         color = scheme?.surfaceContainerLow
             ?: MaterialTheme.colorScheme.surfaceContainerLow,
@@ -5313,10 +5607,13 @@ private fun PresetPreviewCard(
             ?: MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(if (selected) 2.5.dp else 1.dp, borderColor),
         shadowElevation = if (selected) 6.dp else 1.dp,
-        modifier = modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        },
+        modifier = modifier
+            .pressScale(presetInteraction)
+            .semantics { this.selected = selected }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
     ) {
         Box {
             Column(
@@ -5342,24 +5639,38 @@ private fun PresetPreviewCard(
                             ),
                         )
                         .background(
+                            // Rich stops, same recipe as the real
+                            // hero — pale container tones previewed
+                            // a washed-out hero that no longer
+                            // exists.
                             if (scheme != null) {
                                 Brush.linearGradient(
                                     listOf(
-                                        scheme.primaryContainer,
-                                        scheme.tertiaryContainer,
+                                        richStop(
+                                            scheme.primaryContainer,
+                                            scheme.primary,
+                                        ),
+                                        richStop(
+                                            scheme.tertiaryContainer,
+                                            scheme.tertiary,
+                                        ),
                                     ),
                                 )
                             } else {
                                 // Dynamic = wallpaper: multi-hue hint.
                                 Brush.linearGradient(
                                     listOf(
-                                        presetScheme(ColorPreset.Ocean, dark)!!
-                                            .primaryContainer,
-                                        presetScheme(ColorPreset.VioletNebula, dark)!!
-                                            .primaryContainer,
-                                        presetScheme(ColorPreset.SunsetCoral, dark)!!
-                                            .primaryContainer,
-                                    ),
+                                        ColorPreset.Ocean,
+                                        ColorPreset.VioletNebula,
+                                        ColorPreset.SunsetCoral,
+                                    ).map { preset ->
+                                        val hint =
+                                            presetScheme(preset, dark)!!
+                                        richStop(
+                                            hint.primaryContainer,
+                                            hint.primary,
+                                        )
+                                    },
                                 )
                             },
                         ),
@@ -5516,6 +5827,9 @@ private fun HwidCard(snackbarHostState: SnackbarHostState? = null) {
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "Share this HWID with whoever exports a profile " +
@@ -5665,7 +5979,10 @@ private fun SettingsScreen(
                                     style = MaterialTheme.typography
                                         .titleLarge,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = colors.onPrimaryContainer,
+                                    color = heroForeground(),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     "Add your own profile to connect — " +
@@ -5673,7 +5990,7 @@ private fun SettingsScreen(
                                         "your domain and key.",
                                     style = MaterialTheme.typography
                                         .bodySmall,
-                                    color = colors.onPrimaryContainer
+                                    color = heroForeground()
                                         .copy(alpha = 0.85f),
                                 )
                             }
@@ -5728,6 +6045,7 @@ private fun SettingsScreen(
                     },
                     isError = profile.publicKey.isNotEmpty() &&
                         !isValidPublicKey(profile.publicKey),
+                    singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -6123,7 +6441,6 @@ private fun SettingsScreen(
                 var selectedMode by remember { mutableIntStateOf(0) }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val fullWidth = maxWidth
-                    val cardWidth = (fullWidth - 10.dp) / 2
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -6143,8 +6460,11 @@ private fun SettingsScreen(
                                 ),
                                 label = "modeCardScale",
                             )
+                            val modeInteraction =
+                                remember { MutableInteractionSource() }
                             Surface(
                                 onClick = { selectedMode = index },
+                                interactionSource = modeInteraction,
                                 shape = RoundedCornerShape(corner.dp),
                                 color = if (selected) {
                                     colors.primaryContainer
@@ -6166,9 +6486,11 @@ private fun SettingsScreen(
                                 ),
                                 shadowElevation = if (selected) 5.dp else 1.dp,
                                 modifier = Modifier
-                                    .width(
-    fullWidth,
-                                    )
+                                    .width(fullWidth)
+                                    .pressScale(modeInteraction)
+                                    .semantics {
+                                        this.selected = selected
+                                    }
                                     .graphicsLayer {
                                         scaleX = cardScale
                                         scaleY = cardScale
@@ -6184,6 +6506,10 @@ private fun SettingsScreen(
                                             style = MaterialTheme.typography
                                                 .titleSmall,
                                             fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             option.plain,
@@ -6455,12 +6781,18 @@ private fun SettingsScreen(
                             "Nitrogen Tunnel",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "Version ${BuildConfig.VERSION_NAME} " +
                                 "(${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -6488,7 +6820,7 @@ private fun SettingsScreen(
                     MetaChip(NitrogenIcons.Bolt, BuildConfig.ABI)
                     MetaChip(NitrogenIcons.Records, "36 record types")
                 }
-                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+                HorizontalDivider(color = colors.outlineVariant)
                 // About as scannable icon rows, not a text wall.
                 AboutRow(
                     NitrogenIcons.Records,
@@ -6502,11 +6834,17 @@ private fun SettingsScreen(
 
 }
 
-/** About entry as a real M3 ListItem (leading badge, headline, support). */
+/**
+ * About entry: badge + headline/support row aligned with the
+ * other SettingsCard rows (stock ListItem added its own 16dp
+ * padding inside the card's 20dp, indenting it out of line).
+ */
 @Composable
 private fun AboutRow(icon: ImageVector, title: String, body: String) {
-    ListItem(
-        headlineContent = {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconBadge(icon, size = 38.dp, shapeKey = title)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleSmall,
@@ -6515,19 +6853,13 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
-        },
-        supportingContent = {
             Text(
                 body,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        },
-        leadingContent = { IconBadge(icon, size = 38.dp, shapeKey = title) },
-        colors = ListItemDefaults.colors(
-            containerColor = Color.Transparent,
-        ),
-    )
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6896,7 +7228,12 @@ handleImportBytes(bytes)
                     if (profile.isExpired()) "Profile expired ${formatExpiry(profile.expiresAtEpochMs)} — connect is refused."
                     else "Profile expires ${formatExpiry(profile.expiresAtEpochMs)}",
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold, color = colors.primary,
+                    fontWeight = FontWeight.Bold,
+                    color = if (profile.isExpired()) {
+                        colors.error
+                    } else {
+                        colors.primary
+                    },
                 )
             }
             ProfileNoteView(profile.note)
@@ -6949,12 +7286,33 @@ handleImportBytes(bytes)
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (!profile.locked) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        val plainSelected = !exportLocked && !exportServer
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    if (plainSelected) {
+                                        colors.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                )
+                                .clickable {
+                                    exportLocked = false
+                                    exportServer = false
+                                }
+                                .padding(end = 12.dp)
+                                .semantics {
+                                    selected = plainSelected
+                                },
+                        ) {
                             RadioButton(
-                                selected = !exportLocked && !exportServer,
+                                selected = plainSelected,
                                 onClick = { exportLocked = false; exportServer = false },
                             )
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text(
                                     "Plain",
                                     fontWeight = FontWeight.Bold,
@@ -6968,12 +7326,31 @@ handleImportBytes(bytes)
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    val lockedSelected = exportLocked && !exportServer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                if (lockedSelected) {
+                                    colors.primaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
+                            .clickable {
+                                exportLocked = true
+                                exportServer = false
+                            }
+                            .padding(end = 12.dp)
+                            .semantics { selected = lockedSelected },
+                    ) {
                         RadioButton(
-                            selected = exportLocked && !exportServer,
+                            selected = lockedSelected,
                             onClick = { exportLocked = true; exportServer = false },
                         )
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 "Locked",
                                 fontWeight = FontWeight.Bold,
@@ -7019,12 +7396,30 @@ handleImportBytes(bytes)
                             color = colors.onSurfaceVariant,
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                if (exportServer) {
+                                    colors.primaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
+                            .clickable {
+                                exportServer = true
+                                exportLocked = true
+                            }
+                            .padding(end = 12.dp)
+                            .semantics { selected = exportServer },
+                    ) {
                         RadioButton(
                             selected = exportServer,
                             onClick = { exportServer = true; exportLocked = true },
                         )
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text("Locked (server) — strongest",
                                 fontWeight = FontWeight.Bold)
                             Text(
@@ -7071,7 +7466,26 @@ handleImportBytes(bytes)
                             FilterChip(
                                 selected = exportDurationPreset == index,
                                 onClick = { exportDurationPreset = index },
-                                label = { Text(preset.label) },
+                                colors = FilterChipDefaults
+                                    .filterChipColors(
+                                        selectedContainerColor =
+                                            colors.primary,
+                                        selectedLabelColor =
+                                            colors.onPrimary,
+                                        selectedLeadingIconColor =
+                                            colors.onPrimary,
+                                        containerColor =
+                                            colors.surfaceContainerLowest,
+                                        labelColor =
+                                            colors.onSurfaceVariant,
+                                    ),
+                                label = {
+                                    Text(
+                                        preset.label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
                                 leadingIcon = if (exportDurationPreset == index) {
                                     {
                                         Icon(
@@ -7089,7 +7503,20 @@ handleImportBytes(bytes)
                         FilterChip(
                             selected = exportDurationPreset < 0,
                             onClick = { exportDurationPreset = -1 },
-                            label = { Text("Custom") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.primary,
+                                selectedLabelColor = colors.onPrimary,
+                                containerColor =
+                                    colors.surfaceContainerLowest,
+                                labelColor = colors.onSurfaceVariant,
+                            ),
+                            label = {
+                                Text(
+                                    "Custom",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
                             shape = NitrogenPillShape,
                         )
                     }
@@ -7159,7 +7586,7 @@ handleImportBytes(bytes)
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(
-                        text = "Save file", icon = NitrogenIcons.Download,
+                        text = "Save", icon = NitrogenIcons.Download,
                         kind = PillKind.Tonal, height = 48.dp,
                         onClick = {
                             buildExportAsync { built ->
@@ -7195,7 +7622,14 @@ handleImportBytes(bytes)
             onDismissRequest = { showRemoveConfirm = false },
             shape = RoundedCornerShape(32.dp),
             containerColor = colors.surfaceContainerHigh,
-            icon = { IconBadge(NitrogenIcons.Delete, size = 44.dp) },
+            icon = {
+                IconBadge(
+                    NitrogenIcons.Delete, size = 44.dp,
+                    container = colors.errorContainer,
+                    content = colors.onErrorContainer,
+                    accent = colors.error,
+                )
+            },
             title = { Text("Remove locked profile?") },
             text = {
                 Text(
@@ -7640,7 +8074,7 @@ private fun LogEntryRow(entry: LogEntry) {
             .clip(RoundedCornerShape(12.dp))
             .background(
                 if (entry.isError) {
-                    colors.errorContainer.copy(alpha = 0.45f)
+                    colors.errorContainer.copy(alpha = 0.6f)
                 } else {
                     Color.Transparent
                 },
@@ -7664,13 +8098,14 @@ private fun LogEntryRow(entry: LogEntry) {
             maxLines = 1,
             softWrap = false,
             modifier = Modifier
-                .width(62.dp)
+                .widthIn(min = 62.dp)
                 .padding(top = 2.dp),
         )
         Surface(
             shape = NitrogenPillShape,
             color = chipContainer,
             contentColor = chipContent,
+            modifier = Modifier.widthIn(max = 96.dp),
         ) {
             Text(
                 if (entry.isError) {
@@ -7685,6 +8120,7 @@ private fun LogEntryRow(entry: LogEntry) {
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(
                     horizontal = 7.dp, vertical = 3.dp,
                 ),
@@ -7714,14 +8150,20 @@ private fun LogEntryRow(entry: LogEntry) {
 
 @Composable
 private fun SectionHeader(icon: ImageVector, title: String) {
-    val colors = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         IconBadge(icon, size = 38.dp, shapeKey = title)
         Spacer(Modifier.width(12.dp))
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -7877,6 +8319,7 @@ private fun AddProfileWizard(
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             when (step) {
@@ -7890,6 +8333,7 @@ private fun AddProfileWizard(
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     MetaChip(
@@ -8074,15 +8518,17 @@ private fun WizardWelcome(
                 "Welcome to Nitrogen",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.ExtraBold,
-                color = colors.onPrimaryContainer,
+                color = heroForeground(),
                 textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 "Nitrogen ships with no default profile. Add your " +
                     "own — import a .nit file someone gave you, or " +
                     "enter your server domain and key.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.onPrimaryContainer.copy(alpha = 0.88f),
+                color = heroForeground().copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
             )
         }
@@ -8141,8 +8587,9 @@ private fun WizardChoiceCard(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(personality.cardRadius(26.dp)),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f)),
+        color = colors.surfaceContainer,
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f)),
         shadowElevation = 3.dp,
         interactionSource = interaction,
         modifier = Modifier
@@ -8161,6 +8608,9 @@ private fun WizardChoiceCard(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
@@ -8257,6 +8707,7 @@ private fun WizardManual(
             onValueChange = { onPublicKey(it.filter { c -> !c.isWhitespace() }) },
             label = { Text("Server public key (hex)") },
             placeholder = { Text("64 hex characters") },
+            singleLine = true,
             isError = keyClean.isNotEmpty() && !keyValid,
             supportingText = {
                 Text(
@@ -8331,6 +8782,7 @@ private fun WizardManual(
         PillButton(
             text = "Back",
             kind = PillKind.Outlined,
+            height = 54.dp,
             modifier = Modifier.weight(1f),
             onClick = onBack,
         )
@@ -8425,6 +8877,14 @@ private fun WizardQuickPick(
                         selectedLabelColor = colors.onPrimaryContainer,
                         selectedLeadingIconColor =
                             colors.onPrimaryContainer,
+                        containerColor = colors.surfaceContainerLowest,
+                        labelColor = colors.onSurfaceVariant,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = colors.outline.copy(alpha = 0.5f),
+                        selectedBorderColor = colors.primary,
                     ),
                     label = {
                         Text(
@@ -8493,6 +8953,7 @@ private fun WizardQuickPick(
         PillButton(
             text = "Back",
             kind = PillKind.Outlined,
+            height = 54.dp,
             modifier = Modifier.weight(1f),
             onClick = onBack,
         )
@@ -8543,13 +9004,18 @@ private fun WizardSummary(
                         "My profile",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
-                        color = colors.onPrimaryContainer,
+                        color = heroForeground(),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "Ready to create",
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.onPrimaryContainer
-                            .copy(alpha = 0.85f),
+                        color = heroForeground().copy(alpha = 0.85f),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconBadge(
@@ -8598,6 +9064,7 @@ private fun WizardSummary(
         PillButton(
             text = "Back",
             kind = PillKind.Outlined,
+            height = 56.dp,
             modifier = Modifier.weight(1f),
             onClick = onBack,
         )
@@ -8661,7 +9128,10 @@ private fun WizardSuccess(name: String?, onDone: () -> Unit) {
                             scaleY = checkScale
                         }
                         .clip(personality.nav())
-                        .background(colors.primary),
+                        .background(colors.primary)
+                        .border(
+                            2.dp, heroForeground(), personality.nav(),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -8676,14 +9146,17 @@ private fun WizardSuccess(name: String?, onDone: () -> Unit) {
                 "Profile ready",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.ExtraBold,
-                color = colors.onPrimaryContainer,
+                color = heroForeground(),
                 textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 (name?.let { "$it is saved. " } ?: "") +
                     "Tap Connect on Home to start the tunnel.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.onPrimaryContainer.copy(alpha = 0.88f),
+                color = heroForeground().copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
             )
             FlowRow(
@@ -8875,6 +9348,7 @@ private fun UpdateSheet(
                                             "Asking both update channels…",
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = colors.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
@@ -8935,7 +9409,7 @@ private fun UpdateSheet(
                                             size = 44.dp,
                                             container = colors.errorContainer,
                                             content = colors.onErrorContainer,
-                                            accent = colors.errorContainer,
+                                            accent = colors.error,
                                         )
                                         Text(
                                             current.message,
@@ -8996,7 +9470,7 @@ private fun UpdateSheet(
                                             size = 44.dp,
                                             container = colors.errorContainer,
                                             content = colors.onErrorContainer,
-                                            accent = colors.errorContainer,
+                                            accent = colors.error,
                                         )
                                         Text(
                                             "This build is signed with a different " +
@@ -9286,6 +9760,7 @@ private fun DownloadProgressExpressive(
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
@@ -9299,6 +9774,9 @@ private fun DownloadProgressExpressive(
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -9460,15 +9938,14 @@ private fun UpdateHero(
                         title,
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = colors.onPrimaryContainer,
+                        color = heroForeground(),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.onPrimaryContainer
-                            .copy(alpha = 0.85f),
+                        color = heroForeground().copy(alpha = 0.85f),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -9486,13 +9963,18 @@ private fun UpdateHero(
                             rotationZ = badgeRotation
                         }
                         .clip(personality.nav())
-                        .background(colors.primary),
+                        .background(heroForeground().copy(alpha = 0.18f))
+                        .border(
+                            1.dp,
+                            heroForeground().copy(alpha = 0.25f),
+                            personality.nav(),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         badgeIcon,
                         contentDescription = null,
-                        tint = colors.onPrimary,
+                        tint = heroForeground(),
                         modifier = Modifier.size(28.dp),
                     )
                 }
@@ -9646,6 +10128,11 @@ private fun UpdateDetails(info: UpdateInfo) {
                             .appear(index)
                             .clip(RoundedCornerShape(20.dp))
                             .background(colors.surfaceContainer)
+                            .border(
+                                1.dp,
+                                colors.outline.copy(alpha = 0.3f),
+                                RoundedCornerShape(20.dp),
+                            )
                             .padding(14.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
@@ -9656,6 +10143,8 @@ private fun UpdateDetails(info: UpdateInfo) {
                                 item.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (item.body.isNotBlank()) {
                                 Spacer(Modifier.height(2.dp))

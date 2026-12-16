@@ -17,22 +17,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.core.HotspotDetector
 import com.trigco.nitrogen.core.HotspotInterface
@@ -150,31 +146,53 @@ fun HotspotShareScreen(
         Column(
             Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            colors.primaryContainer.copy(
+                                alpha = personality.backgroundTint,
+                            ),
+                            colors.background,
+                        ),
+                        endY = 1000f,
+                    ),
+                )
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) {
+                FilledTonalIconButton(
+                    onClick = onClose,
+                    shape = personality.chip(),
+                    modifier = Modifier.size(44.dp),
+                ) {
                     Icon(
                         NitrogenIcons.Close,
                         contentDescription = "Close hotspot share",
                     )
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         "Hotspot share",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "Share the tunnel with hotspot clients",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconBadgeLike(NitrogenIcons.Router)
+                Spacer(Modifier.width(10.dp))
+                IconBadge(NitrogenIcons.Router, size = 44.dp)
             }
 
             // Hero: honest framing + live status.
@@ -182,14 +200,7 @@ fun HotspotShareScreen(
                 Modifier
                     .fillMaxWidth()
                     .clip(personality.heroShape())
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                colors.primaryContainer,
-                                colors.tertiaryContainer,
-                            ),
-                        ),
-                    )
+                    .background(heroBrush(active = true))
                     .border(
                         1.dp,
                         colors.outline.copy(alpha = 0.35f),
@@ -213,7 +224,10 @@ fun HotspotShareScreen(
                                 },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = colors.onPrimaryContainer,
+                                color = heroForeground(),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "Tunnel: " + when (tunnelState) {
@@ -226,8 +240,10 @@ fun HotspotShareScreen(
                                         "${it.name} ${it.address.hostAddress}"
                                     } ?: "not detected"),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = colors.onPrimaryContainer
+                                color = heroForeground()
                                     .copy(alpha = 0.85f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -238,7 +254,7 @@ fun HotspotShareScreen(
                             "that set a proxy through Nitrogen; root " +
                             "mode routes the whole hotspot subnet.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.onPrimaryContainer.copy(alpha = 0.9f),
+                        color = heroForeground().copy(alpha = 0.9f),
                     )
                 }
             }
@@ -261,19 +277,13 @@ fun HotspotShareScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    Button(
-                        onClick = onConnectTunnel,
+                    PillButton(
+                        text = "Connect tunnel",
+                        icon = NitrogenIcons.Power,
+                        height = 54.dp,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(percent = 50),
-                    ) {
-                        Icon(
-                            NitrogenIcons.Power,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Connect tunnel", fontWeight = FontWeight.Bold)
-                    }
+                        onClick = onConnectTunnel,
+                    )
                 }
             }
 
@@ -304,30 +314,22 @@ fun HotspotShareScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(
+                    PillButton(
+                        text = "Refresh",
+                        icon = NitrogenIcons.Refresh,
+                        kind = PillKind.Tonal,
+                        height = 50.dp,
+                        modifier = Modifier.weight(1f),
                         onClick = { refreshTick++ },
-                        shape = RoundedCornerShape(percent = 50),
-                    ) {
-                        Icon(
-                            NitrogenIcons.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Refresh")
-                    }
-                    OutlinedButton(
+                    )
+                    PillButton(
+                        text = "Hotspot settings",
+                        icon = NitrogenIcons.Settings,
+                        kind = PillKind.Outlined,
+                        height = 50.dp,
+                        modifier = Modifier.weight(1.4f),
                         onClick = { openHotspotSettings() },
-                        shape = RoundedCornerShape(percent = 50),
-                    ) {
-                        Icon(
-                            NitrogenIcons.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Hotspot settings")
-                    }
+                    )
                 }
             }
 
@@ -357,6 +359,9 @@ fun HotspotShareScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "Host ${proxyState.bindAddress} · " +
@@ -371,27 +376,26 @@ fun HotspotShareScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilledTonalButton(
+                        PillButton(
+                            text = if (copiedLabel == "endpoint") {
+                                "Copied"
+                            } else {
+                                "Copy IP:port"
+                            },
+                            icon = NitrogenIcons.Copy,
+                            kind = PillKind.Tonal,
+                            height = 50.dp,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 copy("endpoint", proxyState.endpoint)
                             },
-                            shape = RoundedCornerShape(percent = 50),
-                        ) {
-                            Icon(
-                                NitrogenIcons.Copy,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (copiedLabel == "endpoint") {
-                                    "Copied"
-                                } else {
-                                    "Copy IP:port"
-                                },
-                            )
-                        }
-                        FilledTonalButton(
+                        )
+                        PillButton(
+                            text = "Share details",
+                            icon = NitrogenIcons.Share,
+                            kind = PillKind.Tonal,
+                            height = 50.dp,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 val text = "Nitrogen hotspot proxy\n" +
                                     "Host: ${proxyState.bindAddress}\n" +
@@ -411,27 +415,40 @@ fun HotspotShareScreen(
                                 } catch (_: Exception) {
                                 }
                             },
-                            shape = RoundedCornerShape(percent = 50),
+                        )
+                    }
+                    // Destructive stop keeps the error family
+                    // (PillButton has no error kind).
+                    Surface(
+                        onClick = { HotspotProxy.stop() },
+                        shape = RoundedCornerShape(percent = 50),
+                        color = colors.error,
+                        contentColor = colors.onError,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                NitrogenIcons.Share,
+                                NitrogenIcons.Power,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(19.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Share details")
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Stop proxy",
+                                style = MaterialTheme.typography
+                                    .labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
-                    }
-                    Button(
-                        onClick = { HotspotProxy.stop() },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.error,
-                            contentColor = colors.onError,
-                        ),
-                    ) {
-                        Text("Stop proxy", fontWeight = FontWeight.Bold)
                     }
                 } else {
                     if (proxyState.lastError.isNotBlank()) {
@@ -441,32 +458,22 @@ fun HotspotShareScreen(
                             color = colors.error,
                         )
                     }
-                    Button(
+                    PillButton(
+                        text = when {
+                            hotspot == null -> "Waiting for hotspot…"
+                            !tunnelActive -> "Connect tunnel first"
+                            tunnelState == TunnelState.CONNECTING ->
+                                "Start proxy (tunnel connecting)"
+                            else -> "Start proxy"
+                        },
+                        icon = NitrogenIcons.Bolt,
+                        height = 54.dp,
+                        enabled = hotspot != null && tunnelActive,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             hotspot?.let { HotspotProxy.start(it) }
                         },
-                        enabled = hotspot != null && tunnelActive,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(percent = 50),
-                    ) {
-                        Icon(
-                            NitrogenIcons.Bolt,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            when {
-                                hotspot == null ->
-                                    "Waiting for hotspot…"
-                                !tunnelActive -> "Connect tunnel first"
-                                tunnelState == TunnelState.CONNECTING ->
-                                    "Start proxy (tunnel connecting)"
-                                else -> "Start proxy"
-                            },
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    )
                 }
                 Text(
                     "Client setup: join this hotspot, then set a proxy —\n" +
@@ -519,22 +526,28 @@ fun HotspotShareScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { showRootConfirm = true },
+                        PillButton(
+                            text = if (rootApplied) {
+                                "Root routing on"
+                            } else {
+                                "Enable root routing"
+                            },
+                            icon = NitrogenIcons.Shield,
+                            height = 52.dp,
                             enabled = !rootBusy && !rootApplied &&
                                 hotspot != null && tunInterface != null,
-                            shape = RoundedCornerShape(percent = 50),
-                        ) {
-                            Text(
-                                if (rootApplied) {
-                                    "Root routing on"
-                                } else {
-                                    "Enable root routing"
-                                },
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        OutlinedButton(
+                            modifier = Modifier.weight(1.2f),
+                            onClick = { showRootConfirm = true },
+                        )
+                        PillButton(
+                            text = "Remove root rules",
+                            icon = NitrogenIcons.Delete,
+                            kind = PillKind.Outlined,
+                            height = 52.dp,
+                            enabled = !rootBusy &&
+                                (hotspot ?: lastHotspot) != null &&
+                                (tunInterface ?: lastTunInterface) != null,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 val detected = hotspot ?: lastHotspot
                                 val tun = tunInterface ?: lastTunInterface
@@ -560,13 +573,7 @@ fun HotspotShareScreen(
                                     }
                                 }
                             },
-                            enabled = !rootBusy &&
-                                (hotspot ?: lastHotspot) != null &&
-                                (tunInterface ?: lastTunInterface) != null,
-                            shape = RoundedCornerShape(percent = 50),
-                        ) {
-                            Text("Remove root rules")
-                        }
+                        )
                     }
                     Text(
                         "Best-effort: some OEM kernels/routing policies " +
@@ -586,7 +593,24 @@ fun HotspotShareScreen(
     if (showRootConfirm) {
         AlertDialog(
             onDismissRequest = { showRootConfirm = false },
-            title = { Text("Enable root routing?") },
+            shape = RoundedCornerShape(32.dp),
+            containerColor = colors.surfaceContainerHigh,
+            icon = {
+                IconBadge(
+                    NitrogenIcons.Shield, size = 44.dp,
+                    container = colors.errorContainer,
+                    content = colors.onErrorContainer,
+                    accent = colors.error,
+                )
+            },
+            title = {
+                Text(
+                    "Enable root routing?",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             text = {
                 Text(
                     "This asks for root and adds iptables NAT rules " +
@@ -599,7 +623,10 @@ fun HotspotShareScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                PillButton(
+                    text = "Ask root & enable",
+                    icon = NitrogenIcons.Shield,
+                    height = 48.dp,
                     onClick = {
                         showRootConfirm = false
                         val detected = hotspot
@@ -623,12 +650,15 @@ fun HotspotShareScreen(
                             }
                         }
                     },
-                ) { Text("Ask root & enable") }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showRootConfirm = false }) {
-                    Text("Cancel")
-                }
+                PillButton(
+                    text = "Cancel",
+                    kind = PillKind.Outlined,
+                    height = 48.dp,
+                    onClick = { showRootConfirm = false },
+                )
             },
         )
     }
@@ -641,8 +671,10 @@ private fun HotspotCard(content: @Composable () -> Unit) {
         Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.elevatedCardColors(
-            containerColor = colors.surfaceContainerLow,
+            containerColor = colors.surfaceContainer,
+            contentColor = colors.onSurface,
         ),
+        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f)),
         elevation = CardDefaults.elevatedCardElevation(
             defaultElevation = 2.dp,
         ),
@@ -661,34 +693,20 @@ private fun SectionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconBadgeLike(icon)
-        Spacer(Modifier.width(10.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconBadge(icon, size = 38.dp, shapeKey = title)
+        Spacer(Modifier.width(12.dp))
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.ExtraBold,
-        )
-    }
-}
-
-@Composable
-private fun IconBadgeLike(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(colors.primaryContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = colors.onPrimaryContainer,
-            modifier = Modifier.size(20.dp),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }

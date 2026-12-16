@@ -47,6 +47,10 @@ data class PresetPersonality(
     val labelWeight: FontWeight,
     /** Extra letter-spacing (sp) on display/headline type. */
     val headlineTracking: Float,
+    /** Spatial-spring damping for shape/radius morphs: lower =
+     *  bouncier (expressive presets), ~0.95 = near-critically
+     *  damped (Graphite/Amber). See NitrogenMotion. */
+    val motionDamping: Float = 0.82f,
 ) {
     fun heroShape(): Shape = RoundedCornerShape(
         topStart = 32.dp * heroCorners[0],
@@ -98,6 +102,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.ExtraBold,
         labelWeight = FontWeight.Bold,
         headlineTracking = 0f,
+        motionDamping = 0.82f,
     )
     ColorPreset.NitrogenEmerald -> PresetPersonality(
         gradient = HeroGradient.DeepPrimary,
@@ -111,6 +116,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.ExtraBold,
         labelWeight = FontWeight.ExtraBold,
         headlineTracking = -0.2f,
+        motionDamping = 0.78f,
     )
     ColorPreset.Ocean -> PresetPersonality(
         gradient = HeroGradient.TertiaryPrimary,
@@ -124,6 +130,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.Bold,
         labelWeight = FontWeight.Bold,
         headlineTracking = 0.1f,
+        motionDamping = 0.85f,
     )
     ColorPreset.VioletNebula -> PresetPersonality(
         gradient = HeroGradient.PrimaryGlow,
@@ -137,6 +144,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.ExtraBold,
         labelWeight = FontWeight.Bold,
         headlineTracking = 0.3f,
+        motionDamping = 0.72f,
     )
     ColorPreset.SunsetCoral -> PresetPersonality(
         gradient = HeroGradient.SecondaryTertiary,
@@ -150,6 +158,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.ExtraBold,
         labelWeight = FontWeight.ExtraBold,
         headlineTracking = 0f,
+        motionDamping = 0.76f,
     )
     ColorPreset.Rose -> PresetPersonality(
         gradient = HeroGradient.PrimarySecondary,
@@ -161,8 +170,9 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         discCornerPercent = 48f,
         backgroundTint = 0.4f,
         headlineWeight = FontWeight.Bold,
-        labelWeight = FontWeight.SemiBold,
+        labelWeight = FontWeight.Bold,
         headlineTracking = 0.2f,
+        motionDamping = 0.80f,
     )
     ColorPreset.AmberGold -> PresetPersonality(
         gradient = HeroGradient.DeepPrimary,
@@ -176,6 +186,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.ExtraBold,
         labelWeight = FontWeight.ExtraBold,
         headlineTracking = -0.3f,
+        motionDamping = 0.92f,
     )
     ColorPreset.TealLagoon -> PresetPersonality(
         gradient = HeroGradient.TertiaryPrimary,
@@ -189,6 +200,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.Bold,
         labelWeight = FontWeight.Bold,
         headlineTracking = 0f,
+        motionDamping = 0.84f,
     )
     ColorPreset.IndigoNight -> PresetPersonality(
         gradient = HeroGradient.PrimaryGlow,
@@ -198,10 +210,11 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         chipShape = ShapeKind.Sharp,
         navIndicator = ShapeKind.Sharp,
         discCornerPercent = 30f,
-        backgroundTint = 0.52f,
+        backgroundTint = 0.45f,
         headlineWeight = FontWeight.Bold,
-        labelWeight = FontWeight.SemiBold,
+        labelWeight = FontWeight.Bold,
         headlineTracking = 0.4f,
+        motionDamping = 0.88f,
     )
     ColorPreset.Sakura -> PresetPersonality(
         gradient = HeroGradient.PrimarySecondary,
@@ -212,9 +225,10 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         navIndicator = ShapeKind.Arch,
         discCornerPercent = 50f,
         backgroundTint = 0.34f,
-        headlineWeight = FontWeight.SemiBold,
+        headlineWeight = FontWeight.Bold,
         labelWeight = FontWeight.Bold,
         headlineTracking = 0.3f,
+        motionDamping = 0.70f,
     )
     ColorPreset.Forest -> PresetPersonality(
         gradient = HeroGradient.DeepPrimary,
@@ -228,6 +242,7 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.ExtraBold,
         labelWeight = FontWeight.Bold,
         headlineTracking = -0.1f,
+        motionDamping = 0.86f,
     )
     ColorPreset.Graphite -> PresetPersonality(
         gradient = HeroGradient.SecondaryTertiary,
@@ -239,8 +254,9 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         discCornerPercent = 22f,
         backgroundTint = 0.18f,
         headlineWeight = FontWeight.Bold,
-        labelWeight = FontWeight.SemiBold,
+        labelWeight = FontWeight.Bold,
         headlineTracking = 0.5f,
+        motionDamping = 0.95f,
     )
     ColorPreset.Berry -> PresetPersonality(
         gradient = HeroGradient.PrimaryTertiary,
@@ -254,5 +270,6 @@ fun personalityFor(preset: ColorPreset): PresetPersonality = when (preset) {
         headlineWeight = FontWeight.ExtraBold,
         labelWeight = FontWeight.Bold,
         headlineTracking = 0.1f,
+        motionDamping = 0.74f,
     )
 }
