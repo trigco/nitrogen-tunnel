@@ -14,10 +14,25 @@ data class ResolverEntry(
 )
 
 data class TunnelProfile(
-    val name: String = "Nitrogen (SOCKS)",
-    val domain: String = "v.nitrogen.bond",
-    val publicKey: String =
-        "66202ea88608386a234708d20d3d265ac54598b4e1131d87131028036b54fe39",
+    val name: String = "My profile",
+    // No default/factory profile (v0.8.15): a fresh install starts
+    // empty and the owner adds their own domain/key or imports a
+    // .nit file. Nothing is prefilled or shown.
+    val domain: String = "",
+    val publicKey: String = "",
+    /**
+     * True once a real profile exists (entered manually, imported,
+     * locked or server-locked). False = empty/onboarding state:
+     * Connect and Export stay disabled.
+     */
+    val profileSet: Boolean = false,
+    /**
+     * Provenance: true when the domain/key were entered manually or
+     * arrived via .nit import. The v0.8.15 migration uses it to tell
+     * a deliberately-kept profile apart from the untouched factory
+     * defaults older versions prefilled (see [ProfileMigration]).
+     */
+    val profileCustomized: Boolean = false,
     /**
      * Primary resolver address. Kept as a plain string for compatibility
      * with the engine config; always one of [selectedResolvers] when that
@@ -76,6 +91,14 @@ data class TunnelProfile(
      */
     val boundHwid: String = "",
 ) {
+    /** Domain + key look usable (server-locked key lives server-side). */
+    val hasUsableCredentials: Boolean
+        get() = domain.isNotBlank() && domain.none { it.isWhitespace() } &&
+            (serverProfileId.isNotEmpty() || isValidPublicKey(publicKey))
+
+    /** A real, connectable profile exists (not the empty state). */
+    val isConfigured: Boolean get() = profileSet && hasUsableCredentials
+
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtEpochMs > 0 && nowMs > expiresAtEpochMs
 
@@ -156,5 +179,74 @@ object Resolvers {
             byAddress[entry.address] ?: entry.takeIf { it.custom }
         }
         return ordered + presetEntries.filter { it.address !in seen }
+    }
+}
+
+
+/** 64-hex server public key check, shared by UI validation/migration. */
+fun isValidPublicKey(key: String): Boolean =
+    key.length == 64 && key.all {
+        it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F'
+    }
+
+/** Plausible tunnel domain: labels of letters/digits/hyphens + a dot. */
+fun isValidTunnelDomain(domain: String): Boolean {
+    val d = domain.trim()
+    if (d.length !in 4..253 || d.any { it.isWhitespace() }) return false
+    val labels = d.split('.')
+    if (labels.size < 2) return false
+    return labels.all { label ->
+        label.length in 1..63 &&
+            !label.startsWith('-') && !label.endsWith('-') &&
+            label.all { it.isLetterOrDigit() || it == '-' }
+    } && labels.last().length >= 2 && labels.last().all { it.isLetter() }
+}
+
+/**
+ * v0.8.15 no-default-profile migration. Older versions prefilled a
+ * factory domain/key and persisted them on first launch, so a stored
+ * profile is not proof the owner ever set one up.
+ *
+ * Rule (owner-specified): a stored profile is treated as UNSET only
+ * when it still exactly equals the old factory domain+key AND was
+ * never imported/customized (no provenance flag, not locked, not
+ * server-locked). Everything else is preserved untouched:
+ *  - own domain and/or key (even one field changed) -> kept, set
+ *  - factory values re-entered manually / imported -> kept, set
+ *    (provenance flag present)
+ *  - locked / server-locked imported profile -> kept, set
+ *  - partial/invalid entry -> kept as-is but not connectable
+ * Other settings (resolvers, records, transport...) always survive,
+ * including on the unset path — only domain/key are cleared.
+ */
+object ProfileMigration {
+    // Old factory defaults, kept ONLY to recognise untouched
+    // pre-v0.8.15 installs. Never prefilled or shown in the UI.
+    const val FACTORY_DOMAIN = "v.nitrogen.bond"
+    const val FACTORY_PUBLIC_KEY =
+        "66202ea88608386a234708d20d3d265ac54598b4e1131d87131028036b54fe39"
+
+    fun isUntouchedFactory(profile: TunnelProfile): Boolean =
+        !profile.locked &&
+            profile.serverProfileId.isEmpty() &&
+            !profile.profileCustomized &&
+            profile.domain.trim().equals(FACTORY_DOMAIN, ignoreCase = true) &&
+            profile.publicKey.trim().equals(
+                FACTORY_PUBLIC_KEY, ignoreCase = true,
+            )
+
+    /** Migrate a stored profile; null (nothing saved) stays null. */
+    fun migrate(stored: TunnelProfile?): TunnelProfile? {
+        if (stored == null) return null
+        return when {
+            isUntouchedFactory(stored) -> stored.copy(
+                domain = "",
+                publicKey = "",
+                profileSet = false,
+                profileCustomized = false,
+            )
+            stored.hasUsableCredentials -> stored.copy(profileSet = true)
+            else -> stored.copy(profileSet = false)
+        }
     }
 }

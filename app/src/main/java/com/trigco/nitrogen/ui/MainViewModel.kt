@@ -15,6 +15,8 @@ import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
+import com.trigco.nitrogen.model.isValidPublicKey
+import com.trigco.nitrogen.model.isValidTunnelDomain
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -261,9 +263,77 @@ class MainViewModel(
         it.copy(mtu = if (mtu in MTU_OPTIONS) mtu else 0)
     }
 
-    fun setDomain(domain: String) = update { it.copy(domain = domain.trim()) }
+    fun setDomain(domain: String) = update {
+        val next = it.copy(
+            domain = domain.trim(),
+            profileCustomized = true,
+        )
+        next.copy(profileSet = next.hasUsableCredentials)
+    }
 
-    fun setPublicKey(key: String) = update { it.copy(publicKey = key.trim()) }
+    fun setPublicKey(key: String) = update {
+        val next = it.copy(
+            publicKey = key.trim(),
+            profileCustomized = true,
+        )
+        next.copy(profileSet = next.hasUsableCredentials)
+    }
+
+    /**
+     * Add-Profile wizard manual path: creates/replaces the profile
+     * with the owner's own domain/key plus quick-picked resolver and
+     * record types, keeping other settings. Only valid input lands
+     * (wizard validates too); returns false on invalid input.
+     */
+    fun createManualProfile(
+        domain: String,
+        publicKey: String,
+        resolver: String?,
+        recordTypes: Set<String>?,
+    ): Boolean {
+        val cleanDomain = domain.trim().lowercase()
+        val cleanKey = publicKey.trim().lowercase()
+        if (!isValidTunnelDomain(cleanDomain) ||
+            !isValidPublicKey(cleanKey)
+        ) {
+            return false
+        }
+        val base = _profile.value
+        val withResolver = if (resolver.isNullOrBlank()) {
+            base
+        } else {
+            base.copy(
+                resolver = resolver,
+                selectedResolvers = base.selectedResolvers + resolver,
+                resolvers = if (base.resolvers.any {
+                        it.address.equals(resolver, ignoreCase = true)
+                    }
+                ) {
+                    base.resolvers
+                } else {
+                    base.resolvers + ResolverEntry(
+                        name = resolver, address = resolver, custom = true,
+                    )
+                },
+            )
+        }
+        val next = withResolver.copy(
+            domain = cleanDomain,
+            publicKey = cleanKey,
+            profileSet = true,
+            profileCustomized = true,
+            locked = false,
+            serverProfileId = "",
+            note = "",
+            expiresAtEpochMs = 0,
+            boundHwid = "",
+            recordTypes = recordTypes?.takeIf { it.isNotEmpty() }
+                ?: base.recordTypes,
+        )
+        _profile.value = next
+        if (loaded) persist(next) else editedBeforeLoad = true
+        return true
+    }
 
     /**
      * Replaces the current profile with an imported `.nit` profile.
@@ -272,11 +342,17 @@ class MainViewModel(
      * responsible for disconnecting first if connected.
      */
     fun importProfile(profile: TunnelProfile) {
-        _profile.value = profile
-        if (loaded) persist(profile) else editedBeforeLoad = true
+        // Imported = a real profile with provenance, whatever the
+        // file said (also protects the factory migration).
+        val imported = profile.copy(
+            profileSet = true,
+            profileCustomized = true,
+        )
+        _profile.value = imported
+        if (loaded) persist(imported) else editedBeforeLoad = true
     }
 
-    /** Removes a locked profile and restores the unlocked defaults. */
+    /** Removes a locked profile back to the empty (no-profile) state. */
     fun resetToDefaultProfile() = importProfile(TunnelProfile())
 
     /** Drag reorder resolvers; order persists and drives rotation. */
@@ -291,6 +367,15 @@ class MainViewModel(
     }
 
     fun toggleConnection() {
+        if (!_profile.value.isConfigured &&
+            status.value.state != TunnelState.CONNECTED &&
+            status.value.state != TunnelState.CONNECTING
+        ) {
+            com.trigco.nitrogen.core.AppLog.add(
+                "profile", "Connect refused: no profile set up",
+            )
+            return
+        }
         if (!Hwid.matches(
                 _profile.value.boundHwid,
                 DeviceHwid.current(getApplication()),

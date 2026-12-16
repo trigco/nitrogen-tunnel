@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -15,6 +16,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,6 +25,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
@@ -70,6 +74,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -201,6 +206,8 @@ import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
+import com.trigco.nitrogen.model.isValidPublicKey
+import com.trigco.nitrogen.model.isValidTunnelDomain
 import com.trigco.nitrogen.data.DeviceHwid
 import com.trigco.nitrogen.data.ExportDuration
 import com.trigco.nitrogen.data.Hwid
@@ -210,7 +217,12 @@ import com.trigco.nitrogen.data.ServerKeyClient
 import android.widget.Toast
 import com.trigco.nitrogen.service.NitrogenVpnService
 import com.trigco.nitrogen.ui.theme.ColorPreset
+import com.trigco.nitrogen.ui.theme.HeroGradient
+import com.trigco.nitrogen.ui.theme.HeroPattern
+import com.trigco.nitrogen.ui.theme.LocalPresetPersonality
 import com.trigco.nitrogen.ui.theme.NitrogenBrand
+import com.trigco.nitrogen.ui.theme.ShapeKind
+import com.trigco.nitrogen.ui.theme.personalityFor
 import com.trigco.nitrogen.ui.theme.presetScheme
 import com.trigco.nitrogen.ui.theme.NitrogenPillShape
 import com.trigco.nitrogen.ui.theme.ThemeMode
@@ -234,18 +246,186 @@ import kotlinx.coroutines.withContext
 @Composable
 private fun heroBrush(active: Boolean): Brush {
     val colors = MaterialTheme.colorScheme
-    return Brush.linearGradient(
-        colors = if (active) {
-            listOf(colors.primaryContainer, colors.tertiaryContainer)
-        } else {
-            listOf(
+    val personality = LocalPresetPersonality.current
+    if (!active) {
+        return Brush.linearGradient(
+            colors = listOf(
                 colors.surfaceContainerHigh,
                 colors.secondaryContainer,
-            )
-        },
-    )
+            ),
+        )
+    }
+    // Gradient stops/direction are personality tokens (v0.8.15);
+    // every stop is a container role, so onPrimaryContainer text
+    // keeps AA contrast on all of them.
+    val stops = when (personality.gradient) {
+        HeroGradient.PrimaryTertiary -> listOf(
+            colors.primaryContainer, colors.tertiaryContainer,
+        )
+        HeroGradient.TertiaryPrimary -> listOf(
+            colors.tertiaryContainer, colors.primaryContainer,
+        )
+        HeroGradient.PrimarySecondary -> listOf(
+            colors.primaryContainer, colors.secondaryContainer,
+            colors.tertiaryContainer,
+        )
+        HeroGradient.SecondaryTertiary -> listOf(
+            colors.secondaryContainer, colors.primaryContainer,
+            colors.tertiaryContainer,
+        )
+        HeroGradient.DeepPrimary -> listOf(
+            lerp(colors.primaryContainer, colors.primary, 0.28f),
+            colors.primaryContainer, colors.tertiaryContainer,
+        )
+        HeroGradient.PrimaryGlow -> listOf(
+            colors.primaryContainer,
+            lerp(colors.tertiaryContainer, colors.tertiary, 0.22f),
+            colors.secondaryContainer,
+        )
+    }
+    return Brush.linearGradient(colors = stops)
 }
 
+/**
+ * Personality pattern overlay for hero surfaces (v0.8.15): dots,
+ * waves, rings, bands... drawn in onPrimaryContainer at low alpha
+ * so text contrast is unaffected. One Canvas, no animation.
+ */
+@Composable
+private fun HeroPatternOverlay(modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val pattern = LocalPresetPersonality.current.pattern
+    val ink = colors.onPrimaryContainer
+    Canvas(modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        when (pattern) {
+            HeroPattern.GlowCircles -> {
+                drawCircle(ink.copy(alpha = 0.06f), w * 0.30f,
+                    Offset(w * 0.92f, -h * 0.10f))
+                drawCircle(colors.primary.copy(alpha = 0.10f), w * 0.26f,
+                    Offset(-w * 0.05f, h * 1.02f))
+            }
+            HeroPattern.Dots -> {
+                val step = 34f
+                var row = 0
+                var y = step / 2
+                while (y < h) {
+                    var x = if (row % 2 == 0) step / 2 else step
+                    while (x < w) {
+                        drawCircle(ink.copy(alpha = 0.10f), 3.2f, Offset(x, y))
+                        x += step
+                    }
+                    y += step; row++
+                }
+            }
+            HeroPattern.Rings -> {
+                for (i in 1..4) {
+                    drawCircle(
+                        ink.copy(alpha = 0.10f - i * 0.015f),
+                        w * 0.14f * i,
+                        Offset(w * 0.88f, h * 0.08f),
+                        style = DrawStroke(width = 5f),
+                    )
+                }
+            }
+            HeroPattern.DiagonalBands -> {
+                var x = -h
+                while (x < w) {
+                    drawLine(
+                        ink.copy(alpha = 0.07f),
+                        Offset(x, h), Offset(x + h, 0f), strokeWidth = 16f,
+                    )
+                    x += 52f
+                }
+            }
+            HeroPattern.Waves -> {
+                for (band in 0..3) {
+                    val baseY = h * (0.18f + band * 0.22f)
+                    val path = androidx.compose.ui.graphics.Path()
+                    path.moveTo(0f, baseY)
+                    var x = 0f
+                    while (x < w) {
+                        path.quadraticBezierTo(
+                            x + w * 0.08f, baseY - 22f,
+                            x + w * 0.16f, baseY,
+                        )
+                        path.quadraticBezierTo(
+                            x + w * 0.24f, baseY + 22f,
+                            x + w * 0.32f, baseY,
+                        )
+                        x += w * 0.32f
+                    }
+                    drawPath(path, ink.copy(alpha = 0.09f),
+                        style = DrawStroke(width = 5f))
+                }
+            }
+            HeroPattern.Grid -> {
+                var x = 36f
+                while (x < w) {
+                    drawLine(ink.copy(alpha = 0.06f),
+                        Offset(x, 0f), Offset(x, h), strokeWidth = 2f)
+                    x += 36f
+                }
+                var y = 36f
+                while (y < h) {
+                    drawLine(ink.copy(alpha = 0.06f),
+                        Offset(0f, y), Offset(w, y), strokeWidth = 2f)
+                    y += 36f
+                }
+            }
+            HeroPattern.Sunburst -> {
+                val cx = w * 0.90f; val cy = -h * 0.05f
+                for (i in 0..11) {
+                    val a = Math.PI * i / 12.0
+                    drawLine(
+                        ink.copy(alpha = 0.08f),
+                        Offset(cx, cy),
+                        Offset(
+                            cx + (kotlin.math.cos(a) * w * 0.55f).toFloat(),
+                            cy + (kotlin.math.sin(a) * w * 0.55f).toFloat(),
+                        ),
+                        strokeWidth = 7f,
+                    )
+                }
+            }
+            HeroPattern.Petals -> {
+                val spots = listOf(
+                    0.88f to 0.10f, 0.70f to 0.30f, 0.08f to 0.88f,
+                    0.24f to 0.70f, 0.95f to 0.55f,
+                )
+                spots.forEach { (fx, fy) ->
+                    drawOval(
+                        ink.copy(alpha = 0.08f),
+                        topLeft = Offset(w * fx - 34f, h * fy - 18f),
+                        size = Size(68f, 36f),
+                    )
+                }
+            }
+            HeroPattern.Peaks -> {
+                val path = androidx.compose.ui.graphics.Path()
+                path.moveTo(0f, h)
+                val peaks = listOf(0.16f, 0.42f, 0.30f, 0.58f, 0.40f, 0.66f)
+                peaks.forEachIndexed { i, fy ->
+                    path.lineTo(w * (i + 1) / (peaks.size + 1), h * (1f - fy * 0.55f))
+                }
+                path.lineTo(w, h)
+                path.close()
+                drawPath(path, ink.copy(alpha = 0.08f))
+            }
+            HeroPattern.Crosshatch -> {
+                var x = -h
+                while (x < w) {
+                    drawLine(ink.copy(alpha = 0.05f),
+                        Offset(x, h), Offset(x + h, 0f), strokeWidth = 2.5f)
+                    drawLine(ink.copy(alpha = 0.05f),
+                        Offset(x, 0f), Offset(x + h, h), strokeWidth = 2.5f)
+                    x += 30f
+                }
+            }
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // M3 Expressive motion + pill system (v0.8.9)
@@ -516,7 +696,28 @@ private fun PillButton(
         animationSpec = expressiveSpring(),
         label = "pillMorph",
     )
-    val morphShape = RoundedCornerShape(percent = cornerPercent.toInt())
+    // Chip/button shape is a personality token: pill presets keep
+    // the morphing pill, leaf/arch/sharp presets reshape every
+    // button (press morph still tightens the corners).
+    val personality = LocalPresetPersonality.current
+    val morphShape = when (personality.chipShape) {
+        ShapeKind.Pill, ShapeKind.Cookie ->
+            RoundedCornerShape(percent = cornerPercent.toInt())
+        ShapeKind.Leaf -> RoundedCornerShape(
+            topStartPercent = cornerPercent.toInt(),
+            topEndPercent = 18,
+            bottomEndPercent = cornerPercent.toInt(),
+            bottomStartPercent = 18,
+        )
+        ShapeKind.Arch -> RoundedCornerShape(
+            topStartPercent = cornerPercent.toInt(),
+            topEndPercent = cornerPercent.toInt(),
+            bottomEndPercent = 20,
+            bottomStartPercent = 20,
+        )
+        ShapeKind.Squircle -> RoundedCornerShape(percent = 34)
+        ShapeKind.Sharp -> RoundedCornerShape(percent = 18)
+    }
     val content: @Composable () -> Unit = {
         if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -639,17 +840,8 @@ private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
             colors.tertiary,
         )
     }
-    val shape = when (index % 3) {
-        0 -> NitrogenPillShape
-        1 -> RoundedCornerShape(
-            topStartPercent = 50, topEndPercent = 22,
-            bottomEndPercent = 50, bottomStartPercent = 22,
-        )
-        else -> RoundedCornerShape(
-            topStartPercent = 34, topEndPercent = 50,
-            bottomEndPercent = 34, bottomStartPercent = 50,
-        )
-    }
+    // Shape follows the preset personality; tonal family rotates.
+    val shape = LocalPresetPersonality.current.chip()
     Surface(
         shape = shape,
         color = container,
@@ -1124,6 +1316,20 @@ fun NitrogenApp(
     }
 
     fun toggleConnection() {
+        // No profile set up: Connect is disabled in the UI; this is
+        // the belt-and-braces guard for every other entry point.
+        if (!profile.isConfigured &&
+            status.state != TunnelState.CONNECTED &&
+            status.state != TunnelState.CONNECTING
+        ) {
+            Toast.makeText(
+                context,
+                "Add a profile first — import a .nit file or enter " +
+                    "your domain and key.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         val connecting = status.state != TunnelState.CONNECTED &&
             status.state != TunnelState.CONNECTING
         if (connecting && !Hwid.matches(
@@ -1184,6 +1390,8 @@ fun NitrogenApp(
     // Premium in-app launch surface after the system splash; dismisses
     // itself via callback (~1.5s) and never blocks the tunnel state.
     var showLaunch by remember { mutableStateOf(true) }
+    var showAddProfile by remember { mutableStateOf(false) }
+    val personality = LocalPresetPersonality.current
     // Auto updater sheet on app open (v0.8.11): the silent launch
     // check above fills availableUpdate; once Home is loaded (splash
     // done, not mid-connect) show the sheet once per session.
@@ -1230,7 +1438,9 @@ fun NitrogenApp(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            colors.primaryContainer.copy(alpha = 0.35f),
+                            colors.primaryContainer.copy(
+                                alpha = personality.backgroundTint,
+                            ),
                             colors.background,
                         ),
                         endY = 900f,
@@ -1280,6 +1490,7 @@ fun NitrogenApp(
                         autoUpdateShown = true
                         showUpdateSheet = true
                     },
+                    onAddProfile = { showAddProfile = true },
                 )
                 1 -> RecordsScreen(
                     locked = profile.locked,
@@ -1310,6 +1521,7 @@ fun NitrogenApp(
                     onThemeModeChange = onThemeModeChange,
                     onColorPresetChange = onColorPresetChange,
                     snackbarHostState = snackbarHostState,
+                    onAddProfile = { showAddProfile = true },
                 )
                 else -> LogsScreen(
                     locked = profile.locked,
@@ -1329,6 +1541,25 @@ fun NitrogenApp(
             onInstallLaunched = {
                 installLaunched = true
                 availableUpdate = null
+            },
+        )
+    }
+    AnimatedVisibility(
+        visible = showAddProfile,
+        enter = fadeIn(effectsSpring()) +
+            slideInVertically(expressiveSpring()) { it / 8 } +
+            scaleIn(expressiveSpring(), initialScale = 0.97f),
+        exit = fadeOut(effectsSpring()) +
+            slideOutVertically(expressiveSpring()) { it / 10 },
+    ) {
+        AddProfileWizard(
+            profile = profile,
+            viewModel = viewModel,
+            onDisconnect = ::disconnectIfConnected,
+            onClose = { showAddProfile = false },
+            onDone = {
+                showAddProfile = false
+                tab = 0
             },
         )
     }
@@ -1362,6 +1593,7 @@ private fun SheetNavBar(
     updateAvailable: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
     val items = listOf(
         NitrogenIcons.Home to "Home",
         NitrogenIcons.Records to "Records",
@@ -1369,40 +1601,89 @@ private fun SheetNavBar(
         NitrogenIcons.Settings to "Settings",
         NitrogenIcons.Logs to "Logs",
     )
+    // Sheet bar with a personality-shaped indicator (v0.8.15): the
+    // stock NavigationBarItem indicator is always a pill, so the
+    // bar is hand-built — same 80dp M3 height/insets, indicator
+    // shape (pill/arch/leaf/cookie/sharp) follows the preset and
+    // springs in on selection.
     Surface(
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        shape = RoundedCornerShape(
+            topStart = personality.cardRadius(32.dp),
+            topEnd = personality.cardRadius(32.dp),
+        ),
         color = colors.surfaceContainer,
         shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        NavigationBar(
-            containerColor = Color.Transparent,
-            tonalElevation = 0.dp,
-            windowInsets = WindowInsets.navigationBars,
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(80.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEachIndexed { index, (icon, label) ->
-                NavigationBarItem(
-                    selected = tab == index,
-                    onClick = { onSelect(index) },
-                    icon = {
-                        val selected = tab == index
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.05f else 1f,
-                            animationSpec = expressiveSpring(),
-                            label = "navIconScale",
+                val selected = tab == index
+                val indicatorScale by animateFloatAsState(
+                    targetValue = if (selected) 1f else 0.6f,
+                    animationSpec = expressiveSpring(),
+                    label = "navIndicatorScale",
+                )
+                val indicatorAlpha by animateFloatAsState(
+                    targetValue = if (selected) 1f else 0f,
+                    animationSpec = effectsSpring(),
+                    label = "navIndicatorAlpha",
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.08f else 1f,
+                    animationSpec = expressiveSpring(),
+                    label = "navIconScale",
+                )
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onSelect(index) }
+                        .padding(vertical = 6.dp)
+                        .semantics {
+                            contentDescription = label
+                            this.selected = selected
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.size(width = 58.dp, height = 34.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    scaleX = indicatorScale
+                                    scaleY = indicatorScale
+                                    alpha = indicatorAlpha
+                                }
+                                .background(
+                                    colors.primaryContainer,
+                                    personality.nav(),
+                                ),
                         )
                         BadgedBox(
                             badge = {
                                 if (label == "Settings" && updateAvailable) {
-                                    Badge(
-                                        containerColor = colors.error,
-                                    )
+                                    Badge(containerColor = colors.error)
                                 }
                             },
                         ) {
                             Icon(
                                 icon,
                                 contentDescription = label,
+                                tint = if (selected) {
+                                    colors.onPrimaryContainer
+                                } else {
+                                    colors.onSurfaceVariant
+                                },
                                 modifier = Modifier
                                     .size(24.dp)
                                     .graphicsLayer {
@@ -1411,32 +1692,26 @@ private fun SheetNavBar(
                                     },
                             )
                         }
-                    },
-                    label = {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = if (tab == index) {
-                                FontWeight.Bold
-                            } else {
-                                FontWeight.Medium
-                            },
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        // primaryContainer indicator: the default
-                        // secondaryContainer blended into the
-                        // surfaceContainer bar in both themes.
-                        selectedIconColor = colors.onPrimaryContainer,
-                        selectedTextColor = colors.onSurface,
-                        indicatorColor = colors.primaryContainer,
-                        unselectedIconColor = colors.onSurfaceVariant,
-                        unselectedTextColor = colors.onSurfaceVariant,
-                    ),
-                )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (selected) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.Medium
+                        },
+                        color = if (selected) {
+                            colors.onSurface
+                        } else {
+                            colors.onSurfaceVariant
+                        },
+                    )
+                }
             }
         }
     }
@@ -1676,7 +1951,7 @@ private fun StatusPill(state: TunnelState) {
         label = "statusDot",
     )
     Surface(
-        shape = NitrogenPillShape,
+        shape = LocalPresetPersonality.current.chip(),
         color = colors.surfaceContainerLowest.copy(alpha = 0.65f),
         contentColor = colors.onPrimaryContainer,
         border = BorderStroke(
@@ -1731,9 +2006,12 @@ private fun HomeScreen(
     onToggleMode: () -> Unit,
     availableUpdate: UpdateInfo? = null,
     onOpenUpdate: () -> Unit = {},
+    onAddProfile: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val locked = profile.locked
+    val configured = profile.isConfigured
+    val personality = LocalPresetPersonality.current
     // Tidy per-session rows parsed from the engine status string;
     // the raw string itself now lives only in Logs.
     val sessions = remember(message, locked) {
@@ -1777,11 +2055,12 @@ private fun HomeScreen(
     val elapsedSeconds = connectedSinceMs?.let {
         ((nowMs - it) / 1_000).coerceAtLeast(0)
     }
-    val headline = when (state) {
-        TunnelState.CONNECTED -> "Connected"
-        TunnelState.CONNECTING -> "Connecting…"
-        TunnelState.ERROR -> "Connection error"
-        TunnelState.DISCONNECTED -> "Disconnected"
+    val headline = when {
+        !configured -> "Add a profile"
+        state == TunnelState.CONNECTED -> "Connected"
+        state == TunnelState.CONNECTING -> "Connecting…"
+        state == TunnelState.ERROR -> "Connection error"
+        else -> "Disconnected"
     }
     val resolverSummary = remember(profile) {
         val active = profile.activeResolvers()
@@ -1805,40 +2084,22 @@ private fun HomeScreen(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(32.dp))
+                    .clip(personality.heroShape())
                     .background(
                         heroBrush(
-                            active = state == TunnelState.CONNECTED ||
-                                state == TunnelState.CONNECTING,
+                            active = configured &&
+                                (state == TunnelState.CONNECTED ||
+                                    state == TunnelState.CONNECTING),
                         ),
                     )
                     .border(
                         1.dp,
                         colors.outline.copy(alpha = 0.35f),
-                        RoundedCornerShape(32.dp),
+                        personality.heroShape(),
                     ),
             ) {
-                // Decorative glow circles in scheme roles.
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 60.dp, y = (-70).dp)
-                        .size(210.dp)
-                        .background(
-                            colors.onPrimaryContainer.copy(alpha = 0.06f),
-                            CircleShape,
-                        ),
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .offset(x = (-70).dp, y = 80.dp)
-                        .size(190.dp)
-                        .background(
-                            colors.primary.copy(alpha = 0.10f),
-                            CircleShape,
-                        ),
-                )
+                // Personality pattern (dots/waves/rings/bands...).
+                HeroPatternOverlay()
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -1864,7 +2125,17 @@ private fun HomeScreen(
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (locked) {
+                            if (!configured) {
+                                Text(
+                                    "No profile yet · set one up to connect",
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = onHero.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else if (locked) {
                                 Text(
                                     "Locked profile · details hidden",
                                     style = MaterialTheme.typography
@@ -1923,7 +2194,7 @@ private fun HomeScreen(
                     }
 
                     Spacer(Modifier.height(20.dp))
-                    ConnectButton(state = state, onToggle = onToggle)
+                    ConnectButton(state = state, onToggle = onToggle, enabled = configured)
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(
                         targetState = headline,
@@ -1948,6 +2219,9 @@ private fun HomeScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         when {
+                            !configured ->
+                                "Import a .nit profile or enter your own " +
+                                    "domain and key to start tunnelling."
                             locked && state == TunnelState.CONNECTED ->
                                 "Connected with locked profile"
                             locked && state == TunnelState.CONNECTING ->
@@ -1979,6 +2253,25 @@ private fun HomeScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp),
                     )
+                    if (!configured) {
+                        Spacer(Modifier.height(18.dp))
+                        PillButton(
+                            text = "Add profile",
+                            icon = NitrogenIcons.Add,
+                            height = 56.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onAddProfile,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Import .nit  ·  Enter manually",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = onHero.copy(alpha = 0.75f),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                     if (diagSessions.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
                         Column(
@@ -2083,7 +2376,11 @@ private fun HomeScreen(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Globe,
                         label = "Domain",
                         tone = 0,
-                        value = if (locked) "Hidden" else profile.domain,
+                        value = when {
+                            locked -> "Hidden"
+                            profile.domain.isBlank() -> "Not set"
+                            else -> profile.domain
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
@@ -2169,7 +2466,7 @@ private fun HomeScreen(
                             FilterChip(
                                 selected = true,
                                 onClick = onOpenRecords,
-                                shape = NitrogenPillShape,
+                                shape = personality.chip(),
                                 colors = FilterChipDefaults
                                     .filterChipColors(
                                         selectedContainerColor =
@@ -2407,8 +2704,13 @@ private fun SessionRow(session: SessionInfo) {
  *  - Disconnect: every spring runs in reverse to the resting disc.
  */
 @Composable
-private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
+private fun ConnectButton(
+    state: TunnelState,
+    onToggle: () -> Unit,
+    enabled: Boolean = true,
+) {
     val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
     val interaction = remember { MutableInteractionSource() }
     val discScale by animateFloatAsState(
         targetValue = when (state) {
@@ -2419,140 +2721,188 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
         animationSpec = expressiveSpring(),
         label = "connectDiscScale",
     )
-    // Expressive shape morph: disconnected = circle, connecting =
-    // soft squircle, connected = arch-squircle. Springs, never snaps.
-    val cornerPercent by animateFloatAsState(
-        targetValue = when (state) {
-            TunnelState.CONNECTED -> 36f
-            TunnelState.CONNECTING -> 43f
-            else -> 50f
+    // Disc corner: personality base, morphing tighter while
+    // connecting/connected. Expressed in dp (not percent) so the
+    // ring can be the EXACT same geometry offset by a fixed gap —
+    // the old percent ring + circular sweep arc were two mismatched
+    // offset rings (owner screenshot).
+    val discSize = 168.dp
+    val ringGap = 9.dp
+    val cornerDp by animateFloatAsState(
+        targetValue = discSize.value * when {
+            !enabled -> personality.discCornerPercent / 100f
+            state == TunnelState.CONNECTED ->
+                (personality.discCornerPercent - 12f).coerceAtLeast(18f) / 100f
+            state == TunnelState.CONNECTING ->
+                (personality.discCornerPercent - 6f).coerceAtLeast(20f) / 100f
+            else -> personality.discCornerPercent / 100f
         },
         animationSpec = expressiveSpring(),
         label = "connectShapeMorph",
     )
-    val discShape = RoundedCornerShape(percent = cornerPercent.toInt())
+    val discShape = RoundedCornerShape(cornerDp.dp)
     val ringColor by animateColorAsState(
-        targetValue = when (state) {
-            TunnelState.CONNECTED -> colors.primary
-            TunnelState.CONNECTING -> colors.primary
-            TunnelState.ERROR -> colors.error
-            TunnelState.DISCONNECTED -> colors.outline.copy(alpha = 0.55f)
+        targetValue = when {
+            !enabled -> colors.outline.copy(alpha = 0.40f)
+            state == TunnelState.CONNECTED -> colors.primary
+            state == TunnelState.CONNECTING -> colors.primary
+            state == TunnelState.ERROR -> colors.error
+            else -> colors.outline.copy(alpha = 0.55f)
         },
         animationSpec = effectsSpring(),
         label = "connectRingColor",
     )
-    // Infinite motion ONLY while connecting.
+    // Infinite motion ONLY while connecting/connected (shimmer).
     val transition = rememberInfiniteTransition(label = "connectPulse")
-    val pulse by transition.animateFloat(
+    val chase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = LinearEasing),
+            animation = tween(1500, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "connectPulsePhase",
+        label = "connectChase",
     )
-    val arcRotation by transition.animateFloat(
+    val shimmer by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 360f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
+            animation = tween(4200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "connectArcRotation",
-    )
-    val ringRotation by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(9000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "connectedRingRotation",
+        label = "connectedShimmer",
     )
 
     Box(
         Modifier.size(212.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // Two staggered pulse rings while connecting, in the
-        // disc's own morph shape.
-        if (state == TunnelState.CONNECTING) {
-            listOf(pulse, (pulse + 0.5f) % 1f).forEach { phase ->
-                Box(
-                    Modifier
-                        .size(192.dp)
-                        .graphicsLayer {
-                            val sc = 1f + phase * 0.09f
-                            scaleX = sc
-                            scaleY = sc
-                            alpha = (1f - phase) * 0.45f
-                        }
-                        .border(2.dp, ringColor, discShape),
+        // THE single ring: same rounded-rect geometry as the disc,
+        // radius = disc radius + gap, centred on the disc — always
+        // concentric and parallel, in every state.
+        //  - Connecting: a bright segment chases along the ring path.
+        //  - Connected: the ring itself carries a slow shimmer
+        //    (sweep gradient rotating in place, geometry fixed).
+        //  - Idle/error/no-profile: quiet solid ring.
+        Canvas(Modifier.size(discSize + ringGap * 2)) {
+            val stroke = 3.5.dp.toPx()
+            val inset = stroke / 2f
+            val ringSize = Size(size.width - stroke, size.height - stroke)
+            val radius = cornerDp.dp.toPx() + ringGap.toPx()
+            val corner = androidx.compose.ui.geometry.CornerRadius(
+                radius, radius,
+            )
+            // Faint full ring underneath in active states.
+            if (state == TunnelState.CONNECTING ||
+                state == TunnelState.CONNECTED
+            ) {
+                drawRoundRect(
+                    color = ringColor.copy(alpha = 0.22f),
+                    topLeft = Offset(inset, inset),
+                    size = ringSize,
+                    cornerRadius = corner,
+                    style = DrawStroke(width = stroke),
                 )
             }
-            // Rotating arc chasing around the ring.
-            Canvas(Modifier.size(204.dp)) {
-                val stroke = 4.dp.toPx()
-                drawArc(
-                    color = ringColor,
-                    startAngle = arcRotation,
-                    sweepAngle = 110f,
-                    useCenter = false,
-                    topLeft = Offset(stroke / 2, stroke / 2),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    style = DrawStroke(width = stroke, cap = StrokeCap.Round),
-                )
-                drawArc(
-                    color = ringColor.copy(alpha = 0.45f),
-                    startAngle = arcRotation + 180f,
-                    sweepAngle = 60f,
-                    useCenter = false,
-                    topLeft = Offset(stroke / 2, stroke / 2),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    style = DrawStroke(width = stroke, cap = StrokeCap.Round),
-                )
-            }
-        }
-        // Connected: slow rotating gradient ring (shimmer sweep).
-        if (state == TunnelState.CONNECTED) {
-            Canvas(Modifier.size(204.dp)) {
-                val stroke = 3.5.dp.toPx()
-                drawArc(
-                    brush = Brush.sweepGradient(
-                        colors = listOf(
-                            ringColor.copy(alpha = 0.15f),
-                            ringColor,
-                            colors.tertiary,
-                            ringColor.copy(alpha = 0.15f),
-                        ),
-                        center = Offset(size.width / 2, size.height / 2),
-                    ),
-                    startAngle = ringRotation,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = Offset(stroke / 2, stroke / 2),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    style = DrawStroke(width = stroke, cap = StrokeCap.Round),
-                )
-            }
-        }
-        // The single state ring, aligned with the disc morph.
-        Box(
-            Modifier
-                .size(192.dp)
-                .border(
-                    width = if (state == TunnelState.CONNECTED) {
-                        3.5.dp
+            when (state) {
+                TunnelState.CONNECTING -> {
+                    // Chase segment following the ring path itself.
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        addRoundRect(
+                            androidx.compose.ui.geometry.RoundRect(
+                                left = inset, top = inset,
+                                right = inset + ringSize.width,
+                                bottom = inset + ringSize.height,
+                                cornerRadius = corner,
+                            ),
+                        )
+                    }
+                    val measure = androidx.compose.ui.graphics
+                        .PathMeasure()
+                    measure.setPath(path, false)
+                    val length = measure.length
+                    val segment = androidx.compose.ui.graphics.Path()
+                    val start = chase * length
+                    val segLen = length * 0.28f
+                    if (start + segLen <= length) {
+                        measure.getSegment(start, start + segLen, segment)
                     } else {
-                        3.dp
-                    },
-                    color = ringColor,
-                    shape = discShape,
-                ),
-        )
+                        measure.getSegment(start, length, segment)
+                        val wrap = androidx.compose.ui.graphics.Path()
+                        measure.getSegment(
+                            0f, start + segLen - length, wrap,
+                        )
+                        segment.addPath(wrap)
+                    }
+                    drawPath(
+                        segment, ringColor,
+                        style = DrawStroke(
+                            width = stroke, cap = StrokeCap.Round,
+                        ),
+                    )
+                }
+                TunnelState.CONNECTED -> {
+                    // Shimmer travels around the fixed ring: sweep
+                    // gradient phase rotates, ring never moves.
+                    val phase = shimmer * 360f
+                    drawRoundRect(
+                        brush = Brush.sweepGradient(
+                            colorStops = arrayOf(
+                                0f to ringColor.copy(alpha = 0.35f),
+                                0.25f to ringColor,
+                                0.5f to colors.tertiary,
+                                0.75f to ringColor,
+                                1f to ringColor.copy(alpha = 0.35f),
+                            ),
+                            center = Offset(size.width / 2, size.height / 2),
+                        ),
+                        topLeft = Offset(inset, inset),
+                        size = ringSize,
+                        cornerRadius = corner,
+                        style = DrawStroke(width = stroke),
+                    )
+                    // A soft bright bead rides the ring path.
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        addRoundRect(
+                            androidx.compose.ui.geometry.RoundRect(
+                                left = inset, top = inset,
+                                right = inset + ringSize.width,
+                                bottom = inset + ringSize.height,
+                                cornerRadius = corner,
+                            ),
+                        )
+                    }
+                    val measure = androidx.compose.ui.graphics
+                        .PathMeasure()
+                    measure.setPath(path, false)
+                    val pos = measure.getPosition(
+                        (phase / 360f) * measure.length,
+                    )
+                    drawCircle(
+                        colors.tertiary.copy(alpha = 0.55f),
+                        radius = stroke * 1.6f,
+                        center = pos,
+                    )
+                    drawCircle(
+                        Color.White.copy(alpha = 0.85f),
+                        radius = stroke * 0.7f,
+                        center = pos,
+                    )
+                }
+                else -> {
+                    drawRoundRect(
+                        color = ringColor,
+                        topLeft = Offset(inset, inset),
+                        size = ringSize,
+                        cornerRadius = corner,
+                        style = DrawStroke(width = stroke),
+                    )
+                }
+            }
+        }
         Surface(
             onClick = onToggle,
+            enabled = enabled,
             shape = discShape,
             color = Color.Transparent,
             contentColor = Color.White,
@@ -2563,11 +2913,19 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                 8.dp
             },
             modifier = Modifier
-                .size(168.dp)
+                .size(discSize)
                 .pressScale(interaction)
                 .graphicsLayer {
                     scaleX = discScale
                     scaleY = discScale
+                    alpha = if (enabled) 1f else 0.62f
+                }
+                .semantics {
+                    contentDescription = if (enabled) {
+                        "Connect or disconnect"
+                    } else {
+                        "Add a profile to connect"
+                    }
                 },
         ) {
             Box(
@@ -2582,9 +2940,18 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                                     Color(0xFF17100F),
                                 )
                                 else -> listOf(
-                                    Color(0xFF2B2B2E),
-                                    Color(0xFF1E1E20),
-                                    Color(0xFF141415),
+                                    lerp(
+                                        Color(0xFF2B2B2E),
+                                        colors.primary, 0.14f,
+                                    ),
+                                    lerp(
+                                        Color(0xFF1E1E20),
+                                        colors.primary, 0.08f,
+                                    ),
+                                    lerp(
+                                        Color(0xFF141415),
+                                        colors.tertiary, 0.07f,
+                                    ),
                                 )
                             },
                         ),
@@ -2596,9 +2963,6 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    // Always full brightness — the washed-out mark
-                    // was the #1 Home defect. Vector shards animate
-                    // with connection state (v0.8.14).
                     NitrogenLogoAnimated(
                         size = 66.dp,
                         motion = when (state) {
@@ -2616,7 +2980,7 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                             tint = if (
                                 state == TunnelState.CONNECTED
                             ) {
-                                NitrogenBrand.Mint
+                                colors.primary
                             } else {
                                 Color.White
                             },
@@ -2624,13 +2988,11 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                         )
                         Spacer(Modifier.width(7.dp))
                         AnimatedContent(
-                            targetState = if (
+                            targetState = when {
+                                !enabled -> "No profile"
                                 state == TunnelState.DISCONNECTED ||
-                                state == TunnelState.ERROR
-                            ) {
-                                "Connect"
-                            } else {
-                                "Disconnect"
+                                    state == TunnelState.ERROR -> "Connect"
+                                else -> "Disconnect"
                             },
                             transitionSpec = {
                                 (fadeIn(effectsSpring()) +
@@ -2688,15 +3050,14 @@ private fun HeroStat(
 ) {
     val colors = MaterialTheme.colorScheme
     val onHero = colors.onPrimaryContainer
+    val statShape = RoundedCornerShape(
+        LocalPresetPersonality.current.cardRadius(18.dp),
+    )
     Box(
         modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(statShape)
             .background(onHero.copy(alpha = 0.08f))
-            .border(
-                1.dp,
-                onHero.copy(alpha = 0.20f),
-                RoundedCornerShape(18.dp),
-            )
+            .border(1.dp, onHero.copy(alpha = 0.20f), statShape)
             .padding(horizontal = 10.dp, vertical = 11.dp),
     ) {
         Column {
@@ -4245,6 +4606,7 @@ private fun PresetPreviewCard(
     onClick: () -> Unit,
 ) {
     val scheme = presetScheme(preset, dark)
+    val previewPersonality = personalityFor(preset)
     val corner by animateFloatAsState(
         targetValue = if (selected) 34f else 22f,
         animationSpec = expressiveSpring(),
@@ -4283,12 +4645,24 @@ private fun PresetPreviewCard(
                 Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Mini hero mock in preset colors.
+                // Mini hero mock in preset colors + personality
+                // shape, so the grid previews the transformation.
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .height(46.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(
+                            RoundedCornerShape(
+                                topStart = 16.dp *
+                                    previewPersonality.heroCorners[0],
+                                topEnd = 16.dp *
+                                    previewPersonality.heroCorners[1],
+                                bottomEnd = 16.dp *
+                                    previewPersonality.heroCorners[2],
+                                bottomStart = 16.dp *
+                                    previewPersonality.heroCorners[3],
+                            ),
+                        )
                         .background(
                             if (scheme != null) {
                                 Brush.linearGradient(
@@ -4316,7 +4690,12 @@ private fun PresetPreviewCard(
                     Box(
                         Modifier
                             .size(26.dp)
-                            .clip(CircleShape)
+                            .clip(
+                                RoundedCornerShape(
+                                    percent = previewPersonality
+                                        .discCornerPercent.toInt(),
+                                ),
+                            )
                             .background(
                                 scheme?.primary
                                     ?: MaterialTheme.colorScheme.primary,
@@ -4342,7 +4721,7 @@ private fun PresetPreviewCard(
                             Modifier
                                 .weight(1f)
                                 .height(12.dp)
-                                .clip(NitrogenPillShape)
+                                .clip(previewPersonality.chip())
                                 .background(
                                     chipColor
                                         ?: MaterialTheme.colorScheme
@@ -4510,6 +4889,7 @@ private fun SettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onColorPresetChange: (ColorPreset) -> Unit = {},
     snackbarHostState: SnackbarHostState? = null,
+    onAddProfile: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -4550,6 +4930,57 @@ private fun SettingsScreen(
                 )
             }
         } else {
+        if (!profile.isConfigured) {
+            item {
+                // Onboarding CTA (v0.8.15): no default profile —
+                // the wizard imports a .nit or takes domain/key.
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(LocalPresetPersonality.current.heroShape())
+                        .background(heroBrush(active = true)),
+                ) {
+                    HeroPatternOverlay()
+                    Column(
+                        Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.spacedBy(14.dp),
+                        ) {
+                            NitrogenLogoPremium(48.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "No profile yet",
+                                    style = MaterialTheme.typography
+                                        .titleLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = colors.onPrimaryContainer,
+                                )
+                                Text(
+                                    "Add your own profile to connect — " +
+                                        "import a .nit file or enter " +
+                                        "your domain and key.",
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = colors.onPrimaryContainer
+                                        .copy(alpha = 0.85f),
+                                )
+                            }
+                        }
+                        PillButton(
+                            text = "Add profile",
+                            icon = NitrogenIcons.Add,
+                            height = 54.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onAddProfile,
+                        )
+                    }
+                }
+            }
+        }
         item { SectionHeader(NitrogenIcons.Globe, "Profile") }
         item {
             SettingsCard {
@@ -4557,6 +4988,13 @@ private fun SettingsScreen(
                     value = profile.domain,
                     onValueChange = viewModel::setDomain,
                     label = { Text("Tunnel domain") },
+                    placeholder = { Text("e.g. tunnel.example.com") },
+                    supportingText = {
+                        Text(
+                            "Your server's tunnel domain — from your " +
+                                "provider or your own vaydns server.",
+                        )
+                    },
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -4565,6 +5003,23 @@ private fun SettingsScreen(
                     value = profile.publicKey,
                     onValueChange = viewModel::setPublicKey,
                     label = { Text("Server public key (hex)") },
+                    placeholder = { Text("64 hex characters") },
+                    supportingText = {
+                        Text(
+                            when {
+                                profile.publicKey.isEmpty() ->
+                                    "Paste the 64-character hex key " +
+                                        "that matches your domain."
+                                isValidPublicKey(profile.publicKey) ->
+                                    "Key looks valid."
+                                else ->
+                                    "Needs exactly 64 hex characters " +
+                                        "(${profile.publicKey.length}/64)."
+                            },
+                        )
+                    },
+                    isError = profile.publicKey.isNotEmpty() &&
+                        !isValidPublicKey(profile.publicKey),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -4735,12 +5190,13 @@ private fun SettingsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "13 complete expressive schemes. Dynamic " +
+                        "13 expressive personalities. Dynamic " +
                             "follows your wallpaper (Android 12+, " +
-                            "default); any other preset overrides " +
-                            "it everywhere — hero, chips, cards, " +
-                            "navigation and sheets morph to the " +
-                            "new colors.",
+                            "default); each preset reshapes the " +
+                            "whole app — hero gradient and pattern, " +
+                            "card corners, chips, navigation " +
+                            "indicator, connect disc and type " +
+                            "emphasis morph with the colors.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -5306,10 +5762,11 @@ private fun SettingsScreen(
                     } else {
                         "Check for updates"
                     },
-                    icon = if (availableUpdate != null) {
-                        NitrogenIcons.Update
+                    icon = NitrogenIcons.Update,
+                    kind = if (availableUpdate != null) {
+                        PillKind.Filled
                     } else {
-                        NitrogenIcons.Refresh
+                        PillKind.Tonal
                     },
                     height = 56.dp,
                     modifier = Modifier.fillMaxWidth(),
@@ -5506,7 +5963,12 @@ private fun ProfileFileCard(
         "$base.nit"
     }
 
-    fun buildExport(): Pair<ByteArray, String>? = try {
+    fun buildExport(): Pair<ByteArray, String>? {
+        if (!profile.isConfigured) {
+            statusMessage = "Add a profile before exporting."
+            return null
+        }
+        return try {
         val bytes = ProfileNit.encode(
             profile = profile,
             locked = exportLocked,
@@ -5517,8 +5979,9 @@ private fun ProfileFileCard(
         )
         bytes to exportFileName(exportLocked)
     } catch (e: Exception) {
-        statusMessage = e.message ?: "Export failed."
-        null
+            statusMessage = e.message ?: "Export failed."
+            null
+        }
     }
 
     fun buildExportAsync(onBuilt: (Pair<ByteArray, String>) -> Unit) {
@@ -5652,7 +6115,11 @@ handleImportBytes(bytes)
         SectionHeader(NitrogenIcons.Share, "Profile file (.nit)")
         SettingsCard {
             Text(
-                if (profile.locked) {
+                if (!profile.isConfigured) {
+                    "No profile to export yet. Add a profile above " +
+                        "or import a .nit file — export unlocks once " +
+                        "a profile exists."
+                } else if (profile.locked) {
                     "This locked profile can be exported locked again " +
                         "(never unlocked), or replaced by importing " +
                         "another .nit file."
@@ -5677,6 +6144,7 @@ handleImportBytes(bytes)
                         text = "Export .nit",
                         icon = NitrogenIcons.Export,
                         height = 54.dp,
+                        enabled = profile.isConfigured,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             exportLocked = profile.locked
@@ -5687,6 +6155,7 @@ handleImportBytes(bytes)
                     Box {
                         FilledTonalIconButton(
                             onClick = { exportMenuOpen = true },
+                            enabled = profile.isConfigured,
                             shape = RoundedCornerShape(
                                 topStart = 10.dp, bottomStart = 10.dp,
                                 topEnd = 27.dp, bottomEnd = 27.dp,
@@ -6743,6 +7212,1078 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 }
 
 // ---------------------------------------------------------------------------
+// Add Profile wizard (v0.8.15): no default profile, so first run (and
+// every empty state) leads here. Welcome hero with assembling logo,
+// Import .nit / Enter manually choices, expressive manual form with
+// validation + help, resolver/record quick pick, summary card,
+// spring step transitions, shape-morph progress, success animation.
+// ---------------------------------------------------------------------------
+
+private enum class WizardStep { Welcome, Manual, QuickPick, Summary, Success }
+
+@Composable
+private fun AddProfileWizard(
+    profile: TunnelProfile,
+    viewModel: MainViewModel,
+    onDisconnect: () -> Unit,
+    onClose: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var step by remember { mutableStateOf(WizardStep.Welcome) }
+    var domain by remember { mutableStateOf(profile.domain) }
+    var publicKey by remember { mutableStateOf(profile.publicKey) }
+    var resolverPick by remember { mutableStateOf(profile.resolver) }
+    var recordPick by remember { mutableIntStateOf(0) } // 0 rec, 1 all, 2 keep
+    var error by remember { mutableStateOf<String?>(null) }
+    var importedName by remember { mutableStateOf<String?>(null) }
+    var pendingPasswordBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var importPassword by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+
+    fun succeed(name: String?) {
+        importedName = name
+        error = null
+        step = WizardStep.Success
+    }
+
+    fun applyImported(imported: TunnelProfile) {
+        onDisconnect()
+        viewModel.importProfile(imported)
+        AppLog.add(
+            "profile",
+            if (imported.locked) {
+                "Imported locked profile via wizard (details hidden)"
+            } else {
+                "Imported plain profile via wizard"
+            },
+        )
+        succeed(
+            if (imported.locked) "Locked profile" else imported.name,
+        )
+    }
+
+    fun handleImportBytes(bytes: ByteArray) {
+        try {
+            applyImported(
+                ProfileNit.decode(
+                    bytes, deviceHwid = DeviceHwid.current(context),
+                ),
+            )
+        } catch (e: ProfileNit.ServerKeyRequiredException) {
+            if (!Hwid.matches(e.boundHwid, DeviceHwid.current(context))) {
+                error = ProfileNit.HwidMismatchException().message
+                return
+            }
+            error = "Fetching profile key from server…"
+            scope.launch {
+                try {
+                    val key = ServerKeyClient.cachedKey(context, e.profileId)
+                        ?: withContext(Dispatchers.IO) {
+                            ServerKeyClient.fetchKey(context, e.profileId)
+                        }
+                    val imported = ProfileNit.decodeServer(
+                        bytes, key, DeviceHwid.current(context),
+                    )
+                    key.fill(0)
+                    applyImported(imported)
+                } catch (ex: Exception) {
+                    error = ex.message ?: "Server key fetch failed."
+                }
+            }
+        } catch (e: ProfileNit.HwidMismatchException) {
+            error = e.message
+        } catch (_: ProfileNit.PasswordRequiredException) {
+            pendingPasswordBytes = bytes
+            importPassword = ""
+            passwordError = null
+        } catch (e: Exception) {
+            error = e.message ?: "Import failed."
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        val data = it.readBytes()
+                        if (data.size > ProfileNit.MAX_FILE_BYTES) {
+                            throw ProfileNit.NitException(
+                                "File is too large to be a .nit profile.",
+                            )
+                        }
+                        data
+                    } ?: throw IllegalStateException("Could not open file")
+                }
+                handleImportBytes(bytes)
+            } catch (e: Exception) {
+                error = e.message ?: "Import failed."
+            }
+        }
+    }
+
+    BackHandler {
+        when (step) {
+            WizardStep.Welcome, WizardStep.Success -> onClose()
+            WizardStep.Manual -> step = WizardStep.Welcome
+            WizardStep.QuickPick -> step = WizardStep.Manual
+            WizardStep.Summary -> step = WizardStep.QuickPick
+        }
+    }
+
+    val stepIndex = when (step) {
+        WizardStep.Welcome -> 0
+        WizardStep.Manual -> 1
+        WizardStep.QuickPick -> 2
+        WizardStep.Summary -> 3
+        WizardStep.Success -> 4
+    }
+
+    Surface(
+        Modifier.fillMaxSize(),
+        color = colors.background,
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            colors.primaryContainer.copy(
+                                alpha = personality.backgroundTint,
+                            ),
+                            colors.background,
+                        ),
+                        endY = 1000f,
+                    ),
+                ),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // Header: close + shape-morph progress.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalIconButton(
+                        onClick = onClose,
+                        shape = personality.chip(),
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            NitrogenIcons.Close,
+                            contentDescription = "Close add profile",
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Add profile",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            when (step) {
+                                WizardStep.Welcome -> "Choose how to start"
+                                WizardStep.Manual -> "Your domain and key"
+                                WizardStep.QuickPick -> "Resolver and records"
+                                WizardStep.Summary -> "Check and create"
+                                WizardStep.Success -> "All set"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    MetaChip(
+                        NitrogenIcons.Sparkles,
+                        "Step ${stepIndex + 1}/5",
+                        index = stepIndex,
+                    )
+                }
+                // Progress: segments morph shape/width on springs.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    repeat(5) { index ->
+                        val active = index <= stepIndex
+                        val weight by animateFloatAsState(
+                            targetValue = if (index == stepIndex) 2.2f else 1f,
+                            animationSpec = expressiveSpring(),
+                            label = "wizardProgressWeight",
+                        )
+                        val segmentColor by animateColorAsState(
+                            targetValue = if (active) {
+                                colors.primary
+                            } else {
+                                colors.surfaceContainerHighest
+                            },
+                            animationSpec = effectsSpring(),
+                            label = "wizardProgressColor",
+                        )
+                        Box(
+                            Modifier
+                                .weight(weight)
+                                .height(10.dp)
+                                .clip(personality.chip())
+                                .background(segmentColor),
+                        )
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = step,
+                    transitionSpec = {
+                        val forward =
+                            targetState.ordinal >= initialState.ordinal
+                        (fadeIn(effectsSpring()) +
+                            slideInHorizontally(expressiveSpring()) {
+                                if (forward) it / 5 else -it / 5
+                            } +
+                            scaleIn(
+                                expressiveSpring(), initialScale = 0.98f,
+                            )).togetherWith(
+                            fadeOut(effectsSpring()) +
+                                slideOutHorizontally(
+                                    expressiveSpring(),
+                                ) { if (forward) -it / 6 else it / 6 },
+                        )
+                    },
+                    label = "wizardStep",
+                    modifier = Modifier.weight(1f),
+                ) { current ->
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        when (current) {
+                            WizardStep.Welcome -> WizardWelcome(
+                                error = error,
+                                onImport = {
+                                    error = null
+                                    importLauncher.launch(arrayOf("*/*"))
+                                },
+                                onManual = {
+                                    error = null
+                                    step = WizardStep.Manual
+                                },
+                            )
+                            WizardStep.Manual -> WizardManual(
+                                domain = domain,
+                                onDomain = { domain = it },
+                                publicKey = publicKey,
+                                onPublicKey = { publicKey = it },
+                                onBack = { step = WizardStep.Welcome },
+                                onNext = { step = WizardStep.QuickPick },
+                            )
+                            WizardStep.QuickPick -> WizardQuickPick(
+                                resolverPick = resolverPick,
+                                onResolver = { resolverPick = it },
+                                recordPick = recordPick,
+                                onRecordPick = { recordPick = it },
+                                onBack = { step = WizardStep.Manual },
+                                onNext = { step = WizardStep.Summary },
+                            )
+                            WizardStep.Summary -> WizardSummary(
+                                domain = domain.trim().lowercase(),
+                                resolver = resolverPick,
+                                recordPick = recordPick,
+                                error = error,
+                                onBack = { step = WizardStep.QuickPick },
+                                onCreate = {
+                                    onDisconnect()
+                                    val records = when (recordPick) {
+                                        0 -> RecordTypes.recommended
+                                        1 -> RecordTypes.all
+                                            .map { it.name }.toSet()
+                                        else -> null
+                                    }
+                                    if (viewModel.createManualProfile(
+                                            domain = domain,
+                                            publicKey = publicKey,
+                                            resolver = resolverPick,
+                                            recordTypes = records,
+                                        )
+                                    ) {
+                                        succeed("My profile")
+                                    } else {
+                                        error = "Domain or key is not " +
+                                            "valid — go back and check."
+                                    }
+                                },
+                            )
+                            WizardStep.Success -> WizardSuccess(
+                                name = importedName,
+                                onDone = onDone,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (pendingPasswordBytes != null) {
+        AlertDialog(
+            onDismissRequest = { pendingPasswordBytes = null },
+            shape = RoundedCornerShape(
+                personality.cardRadius(32.dp),
+            ),
+            containerColor = colors.surfaceContainerHigh,
+            icon = { IconBadge(NitrogenIcons.Lock, size = 44.dp) },
+            title = { Text("Locked profile password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "This .nit profile was exported with a " +
+                            "password. Enter it to import; the " +
+                            "profile stays locked afterwards.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = importPassword,
+                        onValueChange = {
+                            importPassword = it
+                            passwordError = null
+                        },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation =
+                            PasswordVisualTransformation(),
+                        isError = passwordError != null,
+                        supportingText = passwordError?.let {
+                            { Text(it) }
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                PillButton(
+                    text = "Import",
+                    icon = NitrogenIcons.Import,
+                    height = 48.dp,
+                    onClick = {
+                        val bytes = pendingPasswordBytes
+                            ?: return@PillButton
+                        try {
+                            val imported = ProfileNit.decode(
+                                bytes,
+                                password = importPassword,
+                                deviceHwid =
+                                    DeviceHwid.current(context),
+                            )
+                            pendingPasswordBytes = null
+                            applyImported(imported)
+                        } catch (e: Exception) {
+                            passwordError = e.message
+                                ?: "Wrong password."
+                        }
+                    },
+                )
+            },
+            dismissButton = {
+                PillButton(
+                    text = "Cancel",
+                    kind = PillKind.Outlined,
+                    height = 48.dp,
+                    onClick = { pendingPasswordBytes = null },
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun WizardWelcome(
+    error: String?,
+    onImport: () -> Unit,
+    onManual: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    val assemble by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "wizardLogoAssemble",
+    )
+    val heroScale by animateFloatAsState(
+        targetValue = if (started) 1f else 0.92f,
+        animationSpec = expressiveSpring(),
+        label = "wizardHeroScale",
+    )
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = heroScale
+                scaleY = heroScale
+            }
+            .clip(personality.heroShape())
+            .background(heroBrush(active = true))
+            .border(
+                1.dp, colors.outline.copy(alpha = 0.30f),
+                personality.heroShape(),
+            ),
+    ) {
+        HeroPatternOverlay()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            NitrogenLogoPremium(size = 96.dp, assemble = assemble)
+            Text(
+                "Welcome to Nitrogen",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.onPrimaryContainer,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                "Nitrogen ships with no default profile. Add your " +
+                    "own — import a .nit file someone gave you, or " +
+                    "enter your server domain and key.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onPrimaryContainer.copy(alpha = 0.88f),
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+    if (error != null) {
+        Text(
+            error,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = colors.error,
+            modifier = Modifier.appear(0),
+        )
+    }
+    WizardChoiceCard(
+        icon = NitrogenIcons.Import,
+        title = "Import .nit profile",
+        body = "Pick a profile file. Locked profiles stay hidden " +
+            "and connect-only, exactly as exported.",
+        index = 0,
+        onClick = onImport,
+    )
+    WizardChoiceCard(
+        icon = NitrogenIcons.Globe,
+        title = "Enter manually",
+        body = "Type your tunnel domain and server public key, " +
+            "then quick-pick resolver and record types.",
+        index = 1,
+        onClick = onManual,
+    )
+    Text(
+        "Your profile is stored only on this device.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun WizardChoiceCard(
+    icon: ImageVector,
+    title: String,
+    body: String,
+    index: Int,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(personality.cardRadius(26.dp)),
+        color = colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f)),
+        shadowElevation = 3.dp,
+        interactionSource = interaction,
+        modifier = Modifier
+            .fillMaxWidth()
+            .appear(index)
+            .pressScale(interaction),
+    ) {
+        Row(
+            Modifier.padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            IconBadge(icon, size = 52.dp, shapeKey = title)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Icon(
+                NitrogenIcons.Sparkles,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WizardManual(
+    domain: String,
+    onDomain: (String) -> Unit,
+    publicKey: String,
+    onPublicKey: (String) -> Unit,
+    onBack: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val domainClean = domain.trim()
+    val keyClean = publicKey.trim()
+    val domainValid = isValidTunnelDomain(domainClean)
+    val keyValid = isValidPublicKey(keyClean)
+    var showHelp by remember { mutableStateOf(false) }
+    SettingsCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            IconBadge(NitrogenIcons.Globe, size = 46.dp, shapeKey = "wizard-domain")
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Your server",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    "Domain + key must match the same server.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        OutlinedTextField(
+            value = domain,
+            onValueChange = { onDomain(it.trimStart()) },
+            label = { Text("Tunnel domain") },
+            placeholder = { Text("e.g. tunnel.example.com") },
+            singleLine = true,
+            isError = domainClean.isNotEmpty() && !domainValid,
+            supportingText = {
+                Text(
+                    when {
+                        domainClean.isEmpty() ->
+                            "The domain delegated to your tunnel server."
+                        domainValid -> "Domain looks valid."
+                        else -> "Enter a domain like tunnel.example.com " +
+                            "(no https://, no spaces)."
+                    },
+                )
+            },
+            leadingIcon = {
+                Icon(NitrogenIcons.Globe, contentDescription = null)
+            },
+            trailingIcon = if (domainValid) {
+                {
+                    Icon(
+                        NitrogenIcons.CheckCircle,
+                        contentDescription = "Valid",
+                        tint = colors.primary,
+                    )
+                }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                imeAction = ImeAction.Next,
+            ),
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = publicKey,
+            onValueChange = { onPublicKey(it.filter { c -> !c.isWhitespace() }) },
+            label = { Text("Server public key (hex)") },
+            placeholder = { Text("64 hex characters") },
+            isError = keyClean.isNotEmpty() && !keyValid,
+            supportingText = {
+                Text(
+                    when {
+                        keyClean.isEmpty() ->
+                            "Paste the 64-character hex key for this domain."
+                        keyValid -> "Key looks valid (64 hex)."
+                        else -> "${keyClean.length}/64 characters — " +
+                            "hex only (0-9, a-f)."
+                    },
+                )
+            },
+            leadingIcon = {
+                Icon(NitrogenIcons.Lock, contentDescription = null)
+            },
+            trailingIcon = if (keyValid) {
+                {
+                    Icon(
+                        NitrogenIcons.CheckCircle,
+                        contentDescription = "Valid",
+                        tint = colors.primary,
+                    )
+                }
+            } else {
+                null
+            },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        PillButton(
+            text = if (showHelp) "Hide help" else "Where do I get these?",
+            icon = NitrogenIcons.Info,
+            kind = PillKind.Outlined,
+            height = 46.dp,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { showHelp = !showHelp },
+        )
+        AnimatedVisibility(
+            visible = showHelp,
+            enter = fadeIn(effectsSpring()) +
+                expandVertically(expressiveSpring()),
+            exit = fadeOut(effectsSpring()) +
+                shrinkVertically(expressiveSpring()),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                WizardHelpRow(
+                    NitrogenIcons.Globe,
+                    "Domain",
+                    "Whoever runs your tunnel server gives you a " +
+                        "domain delegated to it (NS records point at " +
+                        "the server). It is not a website address — " +
+                        "no https://, no port, no path.",
+                )
+                WizardHelpRow(
+                    NitrogenIcons.Lock,
+                    "Public key",
+                    "The server prints a 64-character hex public " +
+                        "key when it starts. Paste it exactly; it " +
+                        "proves you are talking to your server, " +
+                        "not an impostor resolver.",
+                )
+                WizardHelpRow(
+                    NitrogenIcons.Import,
+                    "Got a .nit file instead?",
+                    "Go back and choose Import — the file already " +
+                        "carries domain, key, resolvers and records.",
+                )
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PillButton(
+            text = "Back",
+            kind = PillKind.Outlined,
+            modifier = Modifier.weight(1f),
+            onClick = onBack,
+        )
+        PillButton(
+            text = "Continue",
+            icon = NitrogenIcons.Check,
+            height = 54.dp,
+            enabled = domainValid && keyValid,
+            modifier = Modifier.weight(1.4f),
+            onClick = onNext,
+        )
+    }
+}
+
+@Composable
+private fun WizardHelpRow(icon: ImageVector, title: String, body: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        IconBadge(icon, size = 38.dp, shapeKey = title)
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                body,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WizardQuickPick(
+    resolverPick: String,
+    onResolver: (String) -> Unit,
+    recordPick: Int,
+    onRecordPick: (Int) -> Unit,
+    onBack: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    val resolvers = listOf(
+        "8.8.8.8" to "Google",
+        "1.1.1.1" to "Cloudflare",
+        "9.9.9.9" to "Quad9",
+        "58.145.191.174" to "Robi1",
+    )
+    SettingsCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            IconBadge(
+                NitrogenIcons.Resolvers, size = 46.dp,
+                shapeKey = "wizard-resolver",
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Primary resolver",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    "First tried on connect; change anytime in " +
+                        "the Resolvers tab.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            resolvers.forEachIndexed { index, (address, name) ->
+                val selected = resolverPick == address
+                FilterChip(
+                    selected = selected,
+                    onClick = { onResolver(address) },
+                    shape = personality.chip(),
+                    modifier = Modifier.appear(index),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.primaryContainer,
+                        selectedLabelColor = colors.onPrimaryContainer,
+                        selectedLeadingIconColor =
+                            colors.onPrimaryContainer,
+                    ),
+                    label = {
+                        Text(
+                            "$name · $address",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    leadingIcon = if (selected) {
+                        {
+                            Icon(
+                                NitrogenIcons.Check,
+                                contentDescription = "Selected",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+    SettingsCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            IconBadge(
+                NitrogenIcons.Records, size = 46.dp,
+                shapeKey = "wizard-records",
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Record types",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    "Which DNS records carry the tunnel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        ExpressiveSegmented(
+            options = listOf("Recommended", "All types", "Keep mine"),
+            selectedIndex = recordPick,
+            onSelect = onRecordPick,
+        )
+        Text(
+            when (recordPick) {
+                0 -> "Recommended set (${RecordTypes.recommended.size} " +
+                    "types) — best balance of speed and reach."
+                1 -> "Every type (${RecordTypes.all.size}) — widest " +
+                    "fallback, slower first connect."
+                else -> "Keep your current Records tab selection."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PillButton(
+            text = "Back",
+            kind = PillKind.Outlined,
+            modifier = Modifier.weight(1f),
+            onClick = onBack,
+        )
+        PillButton(
+            text = "Review",
+            icon = NitrogenIcons.Check,
+            height = 54.dp,
+            modifier = Modifier.weight(1.4f),
+            onClick = onNext,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WizardSummary(
+    domain: String,
+    resolver: String,
+    recordPick: Int,
+    error: String?,
+    onBack: () -> Unit,
+    onCreate: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(personality.heroShape())
+            .background(heroBrush(active = true))
+            .border(
+                1.dp, colors.outline.copy(alpha = 0.30f),
+                personality.heroShape(),
+            ),
+    ) {
+        HeroPatternOverlay()
+        Column(
+            Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                NitrogenLogoPremium(52.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "My profile",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.onPrimaryContainer,
+                    )
+                    Text(
+                        "Ready to create",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onPrimaryContainer
+                            .copy(alpha = 0.85f),
+                    )
+                }
+                IconBadge(
+                    NitrogenIcons.CheckCircle, size = 44.dp,
+                    shapeKey = "wizard-summary",
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MetaChip(NitrogenIcons.Globe, domain, index = 0)
+                MetaChip(NitrogenIcons.Resolvers, resolver, index = 1)
+                MetaChip(
+                    NitrogenIcons.Records,
+                    when (recordPick) {
+                        0 -> "Recommended records"
+                        1 -> "All record types"
+                        else -> "Current records"
+                    },
+                    index = 2,
+                )
+                MetaChip(NitrogenIcons.Lock, "Key set", index = 3)
+            }
+        }
+    }
+    SettingsCard {
+        WizardHelpRow(
+            NitrogenIcons.Shield,
+            "What happens next",
+            "The profile is saved on this device and Connect " +
+                "unlocks on Home. You can edit domain/key, " +
+                "resolvers and records anytime in Settings, or " +
+                "export it as a .nit file.",
+        )
+    }
+    if (error != null) {
+        Text(
+            error,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = colors.error,
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PillButton(
+            text = "Back",
+            kind = PillKind.Outlined,
+            modifier = Modifier.weight(1f),
+            onClick = onBack,
+        )
+        PillButton(
+            text = "Create profile",
+            icon = NitrogenIcons.Check,
+            height = 56.dp,
+            modifier = Modifier.weight(1.6f),
+            onClick = onCreate,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WizardSuccess(name: String?, onDone: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    val assemble by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "wizardSuccessAssemble",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "wizardSuccessCheck",
+    )
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(personality.heroShape())
+            .background(heroBrush(active = true))
+            .border(
+                1.dp, colors.outline.copy(alpha = 0.30f),
+                personality.heroShape(),
+            ),
+    ) {
+        HeroPatternOverlay()
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 34.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                NitrogenLogoPremium(size = 104.dp, assemble = assemble)
+                Box(
+                    Modifier
+                        .offset(x = 10.dp, y = 10.dp)
+                        .size(42.dp)
+                        .graphicsLayer {
+                            scaleX = checkScale
+                            scaleY = checkScale
+                        }
+                        .clip(personality.nav())
+                        .background(colors.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        NitrogenIcons.Check,
+                        contentDescription = "Profile created",
+                        tint = colors.onPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+            Text(
+                "Profile ready",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.onPrimaryContainer,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                (name?.let { "$it is saved. " } ?: "") +
+                    "Tap Connect on Home to start the tunnel.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onPrimaryContainer.copy(alpha = 0.88f),
+                textAlign = TextAlign.Center,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MetaChip(NitrogenIcons.Shield, "Saved on device", index = 0)
+                MetaChip(NitrogenIcons.Bolt, "Connect unlocked", index = 1)
+            }
+        }
+    }
+    PillButton(
+        text = "Done",
+        icon = NitrogenIcons.Check,
+        height = 56.dp,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onDone,
+    )
+}
+
+// ---------------------------------------------------------------------------
 // In-app updater sheet
 // ---------------------------------------------------------------------------
 
@@ -6854,7 +8395,10 @@ private fun UpdateSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        shape = RoundedCornerShape(
+            topStart = LocalPresetPersonality.current.cardRadius(32.dp),
+            topEnd = LocalPresetPersonality.current.cardRadius(32.dp),
+        ),
         containerColor = colors.surfaceContainerLow,
     ) {
         Column(
@@ -6894,6 +8438,12 @@ private fun UpdateSheet(
                                         title = "Checking for updates",
                                         subtitle = "Installed version " +
                                             BuildConfig.VERSION_NAME,
+                                        pills = listOf(
+                                            NitrogenIcons.Update to
+                                                "v${BuildConfig.VERSION_NAME}",
+                                            NitrogenIcons.Refresh to
+                                                "Both channels",
+                                        ),
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -6912,10 +8462,18 @@ private fun UpdateSheet(
                                         title = "You're up to date",
                                         subtitle = "Installed version " +
                                             BuildConfig.VERSION_NAME,
+                                        badgeIcon = NitrogenIcons.CheckCircle,
+                                        pills = listOf(
+                                            NitrogenIcons.Check to
+                                                "v${BuildConfig.VERSION_NAME}",
+                                            NitrogenIcons.Shield to
+                                                "Latest build",
+                                        ),
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        modifier = Modifier.appear(1),
                                     ) {
                                         IconBadge(
                                             NitrogenIcons.CheckCircle,
@@ -6941,6 +8499,11 @@ private fun UpdateSheet(
                                         title = "Update check failed",
                                         subtitle = "Installed version " +
                                             BuildConfig.VERSION_NAME,
+                                        badgeIcon = NitrogenIcons.Error,
+                                        pills = listOf(
+                                            NitrogenIcons.Update to
+                                                "v${BuildConfig.VERSION_NAME}",
+                                        ),
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -7421,62 +8984,108 @@ private fun WaveProgressBar(
 }
 
 /** Gradient hero for the updater sheet: logo, title, version line. */
+/**
+ * Premium updater hero (v0.8.15): personality gradient + pattern,
+ * assembling logo, expressive update badge that springs/morphs in,
+ * and fact pills under the title. Used by every sheet state
+ * (checking / up-to-date / available / error) so manual check
+ * feels like the same premium surface, not a plain dialog.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UpdateHero(title: String, subtitle: String) {
+private fun UpdateHero(
+    title: String,
+    subtitle: String,
+    badgeIcon: ImageVector = NitrogenIcons.Update,
+    pills: List<Pair<ImageVector, String>> = emptyList(),
+) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val badgeScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.4f,
+        animationSpec = spring(
+            dampingRatio = 0.5f, stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "updateBadgePop",
+    )
+    val badgeRotation by animateFloatAsState(
+        targetValue = if (entered) 0f else -28f,
+        animationSpec = expressiveSpring(),
+        label = "updateBadgeTilt",
+    )
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
-            .background(heroBrush(active = true)),
+            .appear(0)
+            .clip(personality.heroShape())
+            .background(heroBrush(active = true))
+            .border(
+                1.dp, colors.outline.copy(alpha = 0.30f),
+                personality.heroShape(),
+            ),
     ) {
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                            .copy(alpha = 0.07f),
-                            Color.Transparent,
-                        ),
-                        center = androidx.compose.ui.geometry.Offset(880f, -60f),
-                        radius = 500f,
-                    ),
-                ),
-        )
-        Row(
+        HeroPatternOverlay()
+        Column(
             Modifier.padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            NitrogenLogoPremium(56.dp)
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    // Emphasized headline for the updater hero.
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme
-                        .onPrimaryContainer,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme
-                        .onPrimaryContainer.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                NitrogenLogoPremium(56.dp)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.onPrimaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onPrimaryContainer
+                            .copy(alpha = 0.85f),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                // Expressive badge: personality shape, primary disc,
+                // spring pop + tilt-in.
+                Box(
+                    Modifier
+                        .size(52.dp)
+                        .graphicsLayer {
+                            scaleX = badgeScale
+                            scaleY = badgeScale
+                            rotationZ = badgeRotation
+                        }
+                        .clip(personality.nav())
+                        .background(colors.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        badgeIcon,
+                        contentDescription = null,
+                        tint = colors.onPrimary,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
             }
-            Icon(
-                NitrogenIcons.Update,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp),
-            )
+            if (pills.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pills.forEachIndexed { index, (icon, text) ->
+                        MetaChip(icon, text, index = index)
+                    }
+                }
+            }
         }
     }
 }

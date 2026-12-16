@@ -15,6 +15,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ColorScheme
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
@@ -199,6 +200,38 @@ val NitrogenPillShape = RoundedCornerShape(percent = 50)
  * medium 16 (text fields, pipe rows) · large 24 (cards, tiles) ·
  * extraLarge 32 (hero, bottom sheets) · pill (buttons, chips).
  */
+/** Typography emphasis follows the preset personality (v0.8.15). */
+private fun typographyFor(personality: PresetPersonality): Typography {
+    val h = personality.headlineWeight
+    val l = personality.labelWeight
+    val t = personality.headlineTracking
+    return Typography(
+        displayLarge = textStyle(57.0, 64.0, h, -0.25 + t),
+        displayMedium = textStyle(45.0, 52.0, h, t.toDouble()),
+        displaySmall = textStyle(36.0, 44.0, h, t.toDouble()),
+        headlineLarge = textStyle(32.0, 40.0, h, t.toDouble()),
+        headlineMedium = textStyle(28.0, 36.0, h, t.toDouble()),
+        headlineSmall = textStyle(24.0, 32.0, h, t.toDouble()),
+        titleLarge = textStyle(22.0, 28.0, h),
+        titleMedium = textStyle(16.0, 24.0, l, 0.15),
+        titleSmall = textStyle(14.0, 20.0, l, 0.1),
+        bodyLarge = textStyle(16.0, 24.0, FontWeight.Normal, 0.5),
+        bodyMedium = textStyle(14.0, 20.0, FontWeight.Normal, 0.25),
+        bodySmall = textStyle(12.0, 16.0, FontWeight.Normal, 0.4),
+        labelLarge = textStyle(15.0, 20.0, l, 0.1),
+        labelMedium = textStyle(12.0, 16.0, l, 0.5),
+        labelSmall = textStyle(11.0, 16.0, l, 0.5),
+    )
+}
+
+private fun shapesFor(radiusScale: Float) = Shapes(
+    extraSmall = RoundedCornerShape(10.dp * radiusScale),
+    small = RoundedCornerShape(14.dp * radiusScale),
+    medium = RoundedCornerShape(18.dp * radiusScale),
+    large = RoundedCornerShape(26.dp * radiusScale),
+    extraLarge = RoundedCornerShape(32.dp * radiusScale),
+)
+
 private val NitrogenShapes = Shapes(
     // M3 Expressive-leaning scale: rounder cards/tiles/sheets, pill
     // buttons/chips via NitrogenPillShape.
@@ -392,6 +425,17 @@ fun NitrogenTheme(
         else -> NitrogenLight
     }
     val colorScheme = targetScheme.animated()
+    // Personality morphs with the palette: card radii spring to the
+    // new preset's scale while colors sweep (transition retained).
+    val personality = personalityFor(preset)
+    val radiusScale by animateFloatAsState(
+        targetValue = personality.cardRadiusScale,
+        animationSpec = spring(
+            dampingRatio = 0.82f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "personalityRadius",
+    )
     // Keep system-bar icons readable when the user forces Light/Dark
     // against the system setting (edge-to-edge draws behind them).
     val view = LocalView.current
@@ -403,8 +447,8 @@ fun NitrogenTheme(
     }
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = NitrogenTypography,
-        shapes = NitrogenShapes,
+        typography = typographyFor(personality),
+        shapes = shapesFor(radiusScale),
     ) {
         // Root cause of "custom font not applied": the typography
         // styles above carry Plus Jakarta Sans, but every Text()
@@ -414,6 +458,7 @@ fun NitrogenTheme(
         // LocalTextStyle with the brand family makes the WHOLE UI
         // use Plus Jakarta Sans, styled or not.
         CompositionLocalProvider(
+            LocalPresetPersonality provides personality,
             LocalTextStyle provides TextStyle(
                 fontFamily = NitrogenFontFamily,
                 fontWeight = FontWeight.Normal,

@@ -461,7 +461,7 @@ class NitrogenVpnService : VpnService() {
                 listOf(intent.getStringExtra(EXTRA_RESOLVER) ?: "8.8.8.8")
             }
         return VpnConfig(
-            domain = intent.getStringExtra(EXTRA_DOMAIN) ?: "v.nitrogen.bond",
+            domain = intent.getStringExtra(EXTRA_DOMAIN)?.takeIf { it.isNotBlank() } ?: return null,
             publicKey = intent.getStringExtra(EXTRA_PUBLIC_KEY) ?: "",
             resolvers = resolvers,
             transport = intent.getStringExtra(EXTRA_TRANSPORT) ?: "udp",
@@ -493,7 +493,7 @@ class NitrogenVpnService : VpnService() {
                 listOf(obj.optString("resolver", "8.8.8.8"))
             }
             VpnConfig(
-                domain = obj.optString("domain", "v.nitrogen.bond"),
+                domain = obj.optString("domain", "").takeIf { it.isNotBlank() } ?: return null,
                 publicKey = obj.optString("publicKey", ""),
                 resolvers = resolvers,
                 transport = obj.optString("transport", "udp"),

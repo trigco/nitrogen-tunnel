@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.Resolvers
+import com.trigco.nitrogen.model.ProfileMigration
 import com.trigco.nitrogen.model.TunnelProfile
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -48,6 +49,11 @@ class ProfileStore(context: Context) {
         val expiresAt = longPreferencesKey("expires_at")
         val serverProfileId = stringPreferencesKey("server_profile_id")
         val boundHwid = stringPreferencesKey("bound_hwid")
+        // v0.8.15 no-default-profile provenance. Absent on older
+        // installs -> false, which is exactly what lets the factory
+        // migration recognise an untouched prefilled profile.
+        val profileSet = booleanPreferencesKey("profile_set")
+        val profileCustomized = booleanPreferencesKey("profile_customized")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
@@ -55,7 +61,11 @@ class ProfileStore(context: Context) {
         val prefs = dataStore.data.first()
         if (prefs[Keys.domain] == null && prefs[Keys.recordTypes] == null) return null
         val defaults = TunnelProfile()
-        return TunnelProfile(
+        // Migrate on load: untouched factory defaults become the
+        // empty state; any real profile is preserved (see
+        // ProfileMigration). The ViewModel re-persists the result,
+        // so cleared factory values also leave storage.
+        return ProfileMigration.migrate(TunnelProfile(
             name = prefs[Keys.name] ?: defaults.name,
             domain = prefs[Keys.domain] ?: defaults.domain,
             publicKey = prefs[Keys.publicKey] ?: defaults.publicKey,
@@ -77,7 +87,9 @@ class ProfileStore(context: Context) {
             expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
             serverProfileId = prefs[Keys.serverProfileId] ?: "",
             boundHwid = prefs[Keys.boundHwid] ?: "",
-        )
+            profileSet = prefs[Keys.profileSet] ?: false,
+            profileCustomized = prefs[Keys.profileCustomized] ?: false,
+        ))
     }
 
     suspend fun save(profile: TunnelProfile) {
@@ -98,6 +110,8 @@ class ProfileStore(context: Context) {
             prefs[Keys.expiresAt] = profile.expiresAtEpochMs
             prefs[Keys.serverProfileId] = profile.serverProfileId
             prefs[Keys.boundHwid] = profile.boundHwid
+            prefs[Keys.profileSet] = profile.profileSet
+            prefs[Keys.profileCustomized] = profile.profileCustomized
         }
     }
 

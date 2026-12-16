@@ -340,29 +340,42 @@ object NitrogenIcons {
         }
     }
 
-    /** Update: two chasing arcs (circular flow) with arrowheads. */
+    /**
+     * Update (v0.8.15 redesign): a bold upward arrow rising out of
+     * an arch tray with a sparkle — "new version landing" — instead
+     * of the old generic chasing-arcs glyph that read as refresh.
+     * Duotone: tray at 35% alpha, arrow + sparkle solid.
+     */
     val Update: ImageVector by lazy {
         icon("NitrogenUpdate") {
-            stroke(width = 3f) {
-                moveTo(19.4f, 9.2f)
-                arcTo(8f, 8f, 0f, true, false, 8.6f, 5.4f)
+            // Arch tray the update lands in.
+            fill(0.35f) {
+                moveTo(3.4f, 15.2f)
+                quadTo(3.4f, 20.6f, 8.8f, 20.6f)
+                horizontalLineTo(15.2f)
+                quadTo(20.6f, 20.6f, 20.6f, 15.2f)
+                verticalLineTo(13.4f)
+                horizontalLineTo(17.4f)
+                verticalLineTo(15.2f)
+                quadTo(17.4f, 17.4f, 15.2f, 17.4f)
+                horizontalLineTo(8.8f)
+                quadTo(6.6f, 17.4f, 6.6f, 15.2f)
+                verticalLineTo(13.4f)
+                horizontalLineTo(3.4f)
+                close()
             }
+            // Rising arrow.
             fill {
-                moveTo(20.8f, 3.6f)
-                lineTo(20.9f, 10.2f)
-                lineTo(14.6f, 8.2f)
+                rrect(10.3f, 8.6f, 3.4f, 7.6f, 1.7f)
+                moveTo(12f, 2.6f)
+                lineTo(17.6f, 9.2f)
+                quadTo(18.1f, 9.8f, 17.3f, 9.8f)
+                horizontalLineTo(6.7f)
+                quadTo(5.9f, 9.8f, 6.4f, 9.2f)
                 close()
             }
-            stroke(width = 3f, alpha = 0.4f) {
-                moveTo(4.6f, 14.8f)
-                arcTo(8f, 8f, 0f, true, false, 15.4f, 18.6f)
-            }
-            fill(0.4f) {
-                moveTo(3.2f, 20.4f)
-                lineTo(3.1f, 13.8f)
-                lineTo(9.4f, 15.8f)
-                close()
-            }
+            // Sparkle: the "new" beat.
+            fill { sparkle(19.2f, 4.6f, 2.5f) }
         }
     }
 

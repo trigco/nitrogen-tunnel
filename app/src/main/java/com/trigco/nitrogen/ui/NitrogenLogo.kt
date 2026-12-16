@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +38,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.trigco.nitrogen.ui.theme.LocalPresetPersonality
 import com.trigco.nitrogen.ui.theme.NitrogenBrand
 import com.trigco.nitrogen.ui.theme.NitrogenFontFamily
 import kotlinx.coroutines.delay
@@ -60,15 +64,76 @@ import kotlin.math.min
  * (res/drawable/ic_launcher_foreground.xml, ic_splash.xml), drawn with
  * Canvas so the gradients render identically in-app.
  */
+/**
+ * Shard colors from the CURRENT scheme (preset or dynamic wallpaper,
+ * v0.8.15): left shard = primary family, right = tertiary family,
+ * value-boosted so the mark stays bright on the charcoal tile/disc
+ * in light schemes too (primary T40 would wash into the tile).
+ * Scheme colors already color-morph on preset change, so the logo
+ * sweeps with the app.
+ */
 @Composable
-fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
-    // Expressive arch-squircle tile (matches IconBadge arch shape).
-    val shape = RoundedCornerShape(
-        topStart = size * 0.42f,
-        topEnd = size * 0.42f,
-        bottomEnd = size * 0.28f,
-        bottomStart = size * 0.28f,
+private fun markColors(): Pair<Color, Color> {
+    val colors = MaterialTheme.colorScheme
+    return colors.primary.boostedForMark() to
+        colors.tertiary.boostedForMark()
+}
+
+private fun Color.boostedForMark(): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(toArgb(), hsv)
+    if (hsv[1] < 0.08f) {
+        // Near-neutral preset (Graphite): keep it silver-bright.
+        hsv[2] = maxOf(hsv[2], 0.82f)
+    } else {
+        hsv[1] = hsv[1].coerceIn(0.55f, 0.95f)
+        hsv[2] = maxOf(hsv[2], 0.88f)
+    }
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+@Composable
+fun NitrogenLogoPremium(
+    size: Dp = 46.dp,
+    modifier: Modifier = Modifier,
+    /** 0 = shards split apart, 1 = settled (splash/welcome). */
+    assemble: Float = 1f,
+) {
+    val colors = MaterialTheme.colorScheme
+    val personality = LocalPresetPersonality.current
+    val (left, right) = markColors()
+    // Shape-morph container: tile corners follow the preset
+    // personality and spring between presets (arch/squircle/leaf...).
+    val base = personality.heroCorners
+    val tl by animateFloatAsState(
+        size.value * 0.30f * base[0] + size.value * 0.10f,
+        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "logoCornerTl",
     )
+    val tr by animateFloatAsState(
+        size.value * 0.30f * base[1] + size.value * 0.10f,
+        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "logoCornerTr",
+    )
+    val br by animateFloatAsState(
+        size.value * 0.30f * base[2] + size.value * 0.10f,
+        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "logoCornerBr",
+    )
+    val bl by animateFloatAsState(
+        size.value * 0.30f * base[3] + size.value * 0.10f,
+        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "logoCornerBl",
+    )
+    val shape = RoundedCornerShape(
+        topStart = tl.dp, topEnd = tr.dp,
+        bottomEnd = br.dp, bottomStart = bl.dp,
+    )
+    // Charcoal tile tinted toward the scheme so it belongs to the
+    // preset instead of sitting on it as a fixed black square.
+    val tileTop = lerp(Color(0xFF2B2B2E), colors.primary, 0.16f)
+    val tileMid = lerp(Color(0xFF1E1E20), colors.primary, 0.10f)
+    val tileBottom = lerp(Color(0xFF141415), colors.tertiary, 0.08f)
     Box(
         modifier
             .size(size)
@@ -77,22 +142,18 @@ fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
                 shape = shape,
                 clip = false,
                 ambientColor = Color(0xFF141415).copy(alpha = 0.55f),
-                spotColor = NitrogenBrand.Emerald.copy(alpha = 0.45f),
+                spotColor = left.copy(alpha = 0.45f),
             )
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF2B2B2E),
-                        Color(0xFF1E1E20),
-                        Color(0xFF141415),
-                    ),
+                    colors = listOf(tileTop, tileMid, tileBottom),
                 ),
             )
     ) {
         Canvas(Modifier.fillMaxSize()) {
             drawTileGloss()
-            drawShieldN(markScale = 1.08f)
+            drawShieldN(markScale = 1.08f, leftColor = left, rightColor = right, assemble = assemble)
         }
     }
 }
@@ -103,8 +164,9 @@ fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
  */
 @Composable
 fun NitrogenLogoMark(size: Dp = 46.dp, modifier: Modifier = Modifier) {
+    val (left, right) = markColors()
     Canvas(modifier.size(size)) {
-        drawShieldN(markScale = 1.18f)
+        drawShieldN(markScale = 1.18f, leftColor = left, rightColor = right)
     }
 }
 
@@ -168,6 +230,7 @@ fun NitrogenLogoAnimated(
         LogoMotion.Connected -> 1f + settle * 0.04f
         else -> 1f
     }
+    val (left, right) = markColors()
     Canvas(
         modifier.size(size).graphicsLayer {
             scaleX = logoScale
@@ -178,6 +241,8 @@ fun NitrogenLogoAnimated(
             markScale = 1.18f,
             spread = spread,
             shimmer = if (motion == LogoMotion.Connected) shimmerPhase else -1f,
+            leftColor = left,
+            rightColor = right,
         )
     }
 }
@@ -197,22 +262,31 @@ fun NitrogenLaunchScreen(
     modifier: Modifier = Modifier,
     onAnimationFinished: (() -> Unit)? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val (left, right) = markColors()
     var started by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         started = true
-        // Brief brand beat only: the system splash already showed the
-        // mark, so a long in-app splash felt like a hard, jarring
-        // second splash. Exit is a soft fade/scale (AnimatedVisibility
-        // in NitrogenApp), never a cut.
-        delay(950)
+        // Fast brand beat (<900ms total): shards assemble, gradient
+        // sweeps, wordmark lands, then the caller fades/scales this
+        // surface out — one continuous motion, no hard cut and no
+        // long second splash.
+        delay(780)
         onAnimationFinished?.invoke()
     }
-    // M3 expressive springs, not tweens: logo settles with a gentle
-    // overshoot, alpha is critically damped.
-    val logoScale by animateFloatAsState(
-        targetValue = if (started) 1f else 0.86f,
+    // Shards assemble: split -> settled on an expressive spring.
+    val assemble by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
         animationSpec = spring(
-            dampingRatio = 0.72f,
+            dampingRatio = 0.62f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "splashAssemble",
+    )
+    val logoScale by animateFloatAsState(
+        targetValue = if (started) 1f else 0.82f,
+        animationSpec = spring(
+            dampingRatio = 0.68f,
             stiffness = Spring.StiffnessMediumLow,
         ),
         label = "launchLogoScale",
@@ -225,9 +299,19 @@ fun NitrogenLaunchScreen(
         ),
         label = "launchLogoAlpha",
     )
+    // Gradient sweep following the preset/dynamic scheme: a soft
+    // primary->tertiary wash travels across the charcoal ground.
+    val sweep by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessVeryLow,
+        ),
+        label = "splashSweep",
+    )
     var textStarted by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay(180)
+        delay(240)
         textStarted = true
     }
     val textAlpha by animateFloatAsState(
@@ -238,27 +322,41 @@ fun NitrogenLaunchScreen(
         ),
         label = "launchTextAlpha",
     )
+    // Ground follows the scheme: charcoal tinted primary->tertiary.
+    val groundTop = lerp(Color(0xFF2B2B2E), colors.primary, 0.20f)
+    val groundMid = lerp(Color(0xFF1A1A1C), colors.primary, 0.10f)
+    val groundBottom = lerp(Color(0xFF101011), colors.tertiary, 0.10f)
 
     Box(
         modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF2B2B2E),
-                        Color(0xFF1A1A1C),
-                        Color(0xFF101011),
-                    ),
+                    colors = listOf(groundTop, groundMid, groundBottom),
                 ),
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // Soft radial glow behind the mark.
         Canvas(Modifier.fillMaxSize()) {
+            // Travelling gradient sweep band.
+            val bandX = (sweep * 1.6f - 0.3f) * size.width
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        left.copy(alpha = 0.16f),
+                        right.copy(alpha = 0.12f),
+                        Color.Transparent,
+                    ),
+                    start = Offset(bandX - size.width * 0.45f, size.height),
+                    end = Offset(bandX + size.width * 0.45f, 0f),
+                ),
+            )
+            // Soft radial glow behind the mark, in scheme hues.
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        NitrogenBrand.Mint.copy(alpha = 0.20f),
+                        left.copy(alpha = 0.22f),
                         Color.Transparent,
                     ),
                     center = Offset(size.width / 2f, size.height * 0.42f),
@@ -272,14 +370,20 @@ fun NitrogenLaunchScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.offset(y = (-24).dp),
         ) {
-            NitrogenLogoPremium(
-                size = 104.dp,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = logoScale
-                    scaleY = logoScale
-                    alpha = logoAlpha
-                },
-            )
+            // Assembling shards on the morphing tile: tile springs
+            // in while the two shards fly together into the N.
+            Box(
+                Modifier
+                    .size(112.dp)
+                    .graphicsLayer {
+                        scaleX = logoScale
+                        scaleY = logoScale
+                        alpha = logoAlpha
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                NitrogenLogoPremium(size = 112.dp, assemble = assemble)
+            }
             Spacer(Modifier.height(28.dp))
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -302,8 +406,7 @@ fun NitrogenLaunchScreen(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                     letterSpacing = 6.sp,
-                    color = NitrogenBrand.Mint,
-                    // letterSpacing adds trailing space; nudge back to centre.
+                    color = left,
                     modifier = Modifier.offset(x = 3.dp),
                 )
             }
@@ -319,6 +422,7 @@ fun NitrogenLaunchScreen(
 
 @Composable
 private fun LoadingDots(modifier: Modifier = Modifier) {
+    val (dotColor, _) = markColors()
     val transition = rememberInfiniteTransition(label = "launchDots")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -337,7 +441,7 @@ private fun LoadingDots(modifier: Modifier = Modifier) {
                 Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(NitrogenBrand.Mint.copy(alpha = alpha)),
+                    .background(dotColor.copy(alpha = alpha)),
             )
         }
     }
@@ -364,6 +468,9 @@ private fun DrawScope.drawShieldN(
     markScale: Float,
     spread: Float = 0f,
     shimmer: Float = -1f,
+    leftColor: Color = NitrogenBrand.MarkEmerald,
+    rightColor: Color = NitrogenBrand.MarkCyan,
+    assemble: Float = 1f,
 ) {
     val u = size.minDimension / 108f * markScale
     val cx = size.width / 2f
@@ -378,7 +485,7 @@ private fun DrawScope.drawShieldN(
     ): Path {
         val path = Path()
         points.forEachIndexed { index, (x, y) ->
-            val p = point(x + dx * spread, y + dy * spread)
+            val p = point(x + dx, y + dy)
             if (index == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
@@ -396,26 +503,37 @@ private fun DrawScope.drawShieldN(
     )
     val rightFacet = listOf(55f to 23f, 78f to 32f, 78f to 49f, 61f to 37f)
 
-    val leftPath = shard(left, dx = -5f, dy = 2.5f)
-    val rightPath = shard(right, dx = 5f, dy = -2.5f)
+    // Assemble (splash/welcome): shards fly in from a wider split
+    // and settle together as assemble goes 0 -> 1.
+    val split = spread + (1f - assemble) * 2.2f
+    val leftPath = shard(left, dx = -5f * split, dy = 2.5f * split)
+    val rightPath = shard(right, dx = 5f * split, dy = -2.5f * split)
     drawPath(
         path = leftPath,
         brush = Brush.linearGradient(
-            colors = listOf(NitrogenBrand.MarkEmerald, Color(0xFF00C46A), Color(0xFF00A86B)),
+            colors = listOf(
+                lerp(leftColor, Color.White, 0.18f),
+                leftColor,
+                lerp(leftColor, Color.Black, 0.22f),
+            ),
             start = point(28f, 24f),
             end = point(58f, 80f),
         ),
     )
-    drawPath(path = shard(leftFacet, dx = -5f, dy = 2.5f), color = Color(0x33004D33))
+    drawPath(path = shard(leftFacet, dx = -5f * split, dy = 2.5f * split), color = Color.Black.copy(alpha = 0.20f))
     drawPath(
         path = rightPath,
         brush = Brush.linearGradient(
-            colors = listOf(NitrogenBrand.MarkCyan, Color(0xFF00C2C8), Color(0xFF00B39A)),
+            colors = listOf(
+                lerp(rightColor, Color.White, 0.18f),
+                rightColor,
+                lerp(rightColor, Color.Black, 0.22f),
+            ),
             start = point(52f, 22f),
             end = point(80f, 74f),
         ),
     )
-    drawPath(path = shard(rightFacet, dx = 5f, dy = -2.5f), color = Color(0x40FFFFFF))
+    drawPath(path = shard(rightFacet, dx = 5f * split, dy = -2.5f * split), color = Color(0x40FFFFFF))
     if (shimmer in 0f..1f) {
         // Connected shimmer: a soft diagonal light band sweeping
         // the mark, clipped to the two shards. Alpha envelopes so

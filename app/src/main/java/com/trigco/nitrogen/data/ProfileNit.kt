@@ -767,6 +767,9 @@ object ProfileNit {
             note = str("note"),
             expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
             boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+            // Imported profiles are real profiles by definition.
+            profileSet = true,
+            profileCustomized = true,
         )
     }
 }

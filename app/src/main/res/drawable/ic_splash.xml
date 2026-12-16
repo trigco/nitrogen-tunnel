@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash icon: Shield N centred with padding for the Android 12+ circular
-     mask. Transparent; splash background colour is the charcoal tile. -->
+<!-- Splash icon (v0.8.15): Shield N centred in the 288 viewport with
+     padding for the Android 12+ circular mask (previous paths sat at
+     negative coordinates, off-centre). Transparent; splash background
+     colour is the charcoal tile. The in-app launch surface then
+     animates the same shards assembling in preset colours. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="288dp" android:height="288dp"
     android:viewportWidth="288" android:viewportHeight="288">
-    <path android:pathData="M-70.7,-80.2L-51.7,-80.2L-9.9,-32.7L-46.0,-42.2L-25.1,20.5L-40.3,11.0L-66.9,-15.6L-70.7,-55.5Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="-76.39999999999998" android:startY="-84.0" android:endX="-19.400000000000006" android:endY="22.400000000000006"><item android:offset="0" android:color="#FF00C46A"/><item android:offset="0.55" android:color="#FF00A86B"/><item android:offset="1" android:color="#FF00916E"/></gradient></aapt:attr></path>
-    <path android:pathData="M-70.7,-80.2L-65.0,-76.4L-40.3,11.0L-66.9,-15.6L-70.7,-55.5Z" android:fillColor="#33004D33"/>
-    <path android:pathData="M-25.1,-85.9L18.6,-68.8L18.6,-36.5L-8.0,7.2L-36.5,-34.6L-2.3,-23.2L-13.7,-59.3Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="-30.799999999999983" android:startY="-87.79999999999998" android:endX="22.400000000000006" android:endY="11.0"><item android:offset="0" android:color="#FF00C2C8"/><item android:offset="0.55" android:color="#FF00AFA8"/><item android:offset="1" android:color="#FF009E8C"/></gradient></aapt:attr></path>
-    <path android:pathData="M-25.1,-85.9L18.6,-68.8L18.6,-36.5L-13.7,-59.3Z" android:fillColor="#26FFFFFF"/>
+    <path android:pathData="M105.6,97.2L122.3,97.2L159.0,139.0L127.3,130.7L145.7,185.8L132.2,177.5L108.8,154.1L105.6,118.9Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="100.6" android:startY="94.4" android:endX="150.2" android:endY="187.4"><item android:offset="0" android:color="#FF00C46A"/><item android:offset="0.55" android:color="#FF00A86B"/><item android:offset="1" android:color="#FF00916E"/></gradient></aapt:attr></path>
+    <path android:pathData="M105.6,97.2L110.5,100.4L132.2,177.5L108.8,154.1L105.6,118.9Z" android:fillColor="#33004D33"/>
+    <path android:pathData="M145.7,92.1L184.1,107.1L184.1,135.6L160.7,174.1L135.6,137.3L165.7,147.4L155.8,115.5Z"><aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="140.9" android:startY="89.8" android:endX="187.4" android:endY="178.1"><item android:offset="0" android:color="#FF00C2C8"/><item android:offset="0.55" android:color="#FF00AFA8"/><item android:offset="1" android:color="#FF009E8C"/></gradient></aapt:attr></path>
+    <path android:pathData="M145.7,92.1L184.1,107.1L184.1,135.6L155.8,115.5Z" android:fillColor="#26FFFFFF"/>
 </vector>
