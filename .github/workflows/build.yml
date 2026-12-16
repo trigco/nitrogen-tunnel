@@ -198,12 +198,11 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "update", "title": "Updater sheet fixed + auto on open", "body": "The update sheet now opens automatically and displays correctly."},
-                  {"icon": "palette", "title": "13 color presets", "body": "Choose from 13 color presets to personalize the app theme."},
-                  {"icon": "shield", "title": "Stable custom signing key (one-time uninstall)", "body": "CI builds now use a stable custom signing key, so a one-time uninstall is needed when upgrading from the previous build."},
-                  {"icon": "speed", "title": "Robi resolvers + fetch local DNS", "body": "Added Robi resolvers and an option to fetch your local DNS."},
-                  {"icon": "sparkles", "title": "Expressive segmented + tinted cards", "body": "Segmented controls and tinted cards now use a more expressive style."},
-                  {"icon": "bug", "title": "Network band tool in Settings Tools", "body": "A new network band tool is available under Settings Tools."},
+                  {"icon": "lock", "title": "Profile note + expiry", "body": "Profiles can now include a note and an expiry date."},
+                  {"icon": "shield", "title": "Stronger locked profiles", "body": "Locked profiles are now better protected against unwanted changes."},
+                  {"icon": "update", "title": "Open .nit files directly", "body": "You can now open .nit files directly in the app."},
+                  {"icon": "speed", "title": "Drag resolvers + provider icons", "body": "Resolvers can now be reordered by dragging and show provider icons."},
+                  {"icon": "sparkles", "title": "Simpler records + settings", "body": "Records and settings have been simplified for easier use."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
