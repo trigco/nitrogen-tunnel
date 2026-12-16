@@ -17,9 +17,21 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * `.nit` profile file format (version 1).
+ * `.nit` profile file format (version 4).
  *
- * A `.nit` file is UTF-8 JSON with a small header. Three kinds:
+ * Plain files are UTF-8 JSON. Locked files (app-key, password and
+ * server) are BINARY and opaque since v4: magic + version/kind
+ * bytes, randomized padding, salt+IV, an obfuscated header segment
+ * (note/expiry/HWID-binding/profile-id, XOR-keystream, no readable
+ * field names or cipher/KDF labels anywhere) and one AES-256-GCM
+ * ciphertext blob. The whole prefix is GCM additional authenticated
+ * data, so flipping any header/padding byte fails decryption.
+ * Old JSON locked files (v1-v3) still import unchanged.
+ *
+ * Honest limit: binary opacity is not extra cryptography. A basic
+ * locked (app-key) file is still reversible by anyone who extracts
+ * the app key from the APK; password and server locks are the
+ * strong options. Kinds:
  *
  *  - `plain`: the profile object is readable JSON. Anyone with the
  *    file can read domain / resolvers / record types / key.
@@ -52,7 +64,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 object ProfileNit {
     const val FORMAT = "nitrogen-profile"
-    const val FORMAT_VERSION = 3
+    const val FORMAT_VERSION = 4
     const val MIN_FORMAT_VERSION = 1
     const val MAX_FILE_BYTES = 1024 * 1024
 
@@ -62,6 +74,19 @@ object ProfileNit {
     private const val KIND_LOCKED_SERVER = "locked-server"
 
     private const val PBKDF2_ITERATIONS = 600_000
+    // Binary v4 layout (locked kinds only):
+    //   magic(4) version(1)=4 kind(1) padLen(1) padding(padLen)
+    //   salt(32) iv(12) headerLen(2 BE) headerObf(headerLen)
+    //   ciphertext(rest, GCM tag included)
+    // headerObf = XOR-keystream(salt) over:
+    //   expiry(8 BE) noteLen(2 BE) note hwidLen(1) hwid
+    //   profileIdLen(1) profileId
+    // AAD = every byte before the ciphertext.
+    private val BINARY_MAGIC = byteArrayOf(0x89.toByte(), 0x4E, 0x54, 0x0A)
+    private const val BINARY_VERSION = 4
+    private const val BIN_KIND_APPKEY = 2
+    private const val BIN_KIND_PASSWORD = 3
+    private const val BIN_KIND_SERVER = 4
     private const val SALT_BYTES = 32
     private const val IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
@@ -76,23 +101,41 @@ object ProfileNit {
     class WrongPasswordException :
         Exception("Wrong password for this locked profile.")
 
-    class ServerKeyRequiredException(val profileId: String, val note: String, val expiresAtEpochMs: Long) :
-        Exception("This profile is server-locked. Internet is needed to fetch its key.")
+    class ServerKeyRequiredException(
+        val profileId: String, val note: String,
+        val expiresAtEpochMs: Long, val boundHwid: String = "",
+    ) : Exception("This profile is server-locked. Internet is needed to fetch its key.")
+    /** Thrown when a HWID-bound profile is used on another device. */
+    class HwidMismatchException :
+        Exception(
+            "This profile is bound to a different device (HWID mismatch) " +
+                "and cannot be imported or used here. Ask the sender to " +
+                "export it for this device's HWID (Settings).",
+        )
     class ExpiredException(val note: String, val expiresAtEpochMs: Long) :
         Exception("This profile expired on " +
             java.time.Instant.ofEpochMilli(expiresAtEpochMs).toString() + ".")
-    data class Meta(val kind: Kind, val note: String, val expiresAtEpochMs: Long, val profileId: String = "")
+    data class Meta(
+        val kind: Kind, val note: String, val expiresAtEpochMs: Long,
+        val profileId: String = "", val boundHwid: String = "",
+    )
     fun peekMeta(bytes: ByteArray): Meta {
+        if (isBinary(bytes)) {
+            val b = parseBinary(bytes)
+            return Meta(b.kind, b.note, b.expiresAtEpochMs, b.profileId, b.boundHwid)
+        }
         val h = parseHeader(bytes)
         return Meta(peekKind(bytes), h.str("note").orEmpty(),
             (h["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
-            h.str("profileId").orEmpty())
+            h.str("profileId").orEmpty(),
+            Hwid.normalize(h.str("boundHwid")).orEmpty())
     }
 
     enum class Kind { PLAIN, LOCKED_APPKEY, LOCKED_PASSWORD, LOCKED_SERVER }
 
     /** Header info readable without decrypting (for import prompts). */
     fun peekKind(bytes: ByteArray): Kind {
+        if (isBinary(bytes)) return parseBinary(bytes).kind
         val header = parseHeader(bytes)
         return when (header.str("kind")) {
             KIND_PLAIN -> Kind.PLAIN
@@ -116,8 +159,13 @@ object ProfileNit {
         password: String? = null,
         note: String = profile.note,
         expiresAtEpochMs: Long = profile.expiresAtEpochMs,
+        boundHwid: String = profile.boundHwid,
     ): ByteArray {
-        val effective = profile.copy(note = note, expiresAtEpochMs = expiresAtEpochMs)
+        val bound = Hwid.normalize(boundHwid)
+            ?: throw NitException("That HWID is not valid. Paste the full HWID from Settings.")
+        val effective = profile.copy(
+            note = note, expiresAtEpochMs = expiresAtEpochMs, boundHwid = bound,
+        )
         if (!locked && profile.locked) {
             throw NitException(
                 "A locked profile cannot be exported unlocked.",
@@ -132,59 +180,25 @@ object ProfileNit {
                     "kind" to KIND_PLAIN,
                     "note" to note,
                     "expiresAtEpochMs" to expiresAtEpochMs,
+                    "boundHwid" to bound,
                     "profile" to payload,
                 ),
                 pretty = true,
             ).toByteArray(Charsets.UTF_8)
         }
         val plainBytes = NitJson.write(payload).toByteArray(Charsets.UTF_8)
-        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
+        val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
         return if (password.isNullOrEmpty()) {
-            val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
-            val ciphertext = aesGcmEncrypt(
-                appKey(salt, PBKDF2_ITERATIONS), iv,
-                aad(KIND_LOCKED_APPKEY, note, expiresAtEpochMs), plainBytes,
+            writeBinary(
+                BIN_KIND_APPKEY, appKey(salt, PBKDF2_ITERATIONS), salt,
+                note, expiresAtEpochMs, bound, "", plainBytes,
             )
-            NitJson.write(
-                linkedMapOf(
-                    "format" to FORMAT,
-                    "formatVersion" to FORMAT_VERSION,
-                    "kind" to KIND_LOCKED_APPKEY,
-                    "cipher" to "AES-256-GCM",
-                    "kdf" to "PBKDF2WithHmacSHA256",
-                    "kdfIterations" to PBKDF2_ITERATIONS,
-                    "salt" to b64(salt),
-                    "note" to note,
-                    "expiresAtEpochMs" to expiresAtEpochMs,
-                    "iv" to b64(iv),
-                    "ciphertext" to b64(ciphertext),
-                ),
-                pretty = true,
-            ).toByteArray(Charsets.UTF_8)
         } else {
-            val salt = ByteArray(SALT_BYTES).also {
-                SecureRandom().nextBytes(it)
-            }
-            val key = passwordKey(password, salt, PBKDF2_ITERATIONS)
-            val ciphertext = aesGcmEncrypt(
-                key, iv, aad(KIND_LOCKED_PASSWORD, note, expiresAtEpochMs), plainBytes,
+            writeBinary(
+                BIN_KIND_PASSWORD,
+                passwordKey(password, salt, PBKDF2_ITERATIONS), salt,
+                note, expiresAtEpochMs, bound, "", plainBytes,
             )
-            NitJson.write(
-                linkedMapOf(
-                    "format" to FORMAT,
-                    "formatVersion" to FORMAT_VERSION,
-                    "kind" to KIND_LOCKED_PASSWORD,
-                    "cipher" to "AES-256-GCM",
-                    "kdf" to "PBKDF2WithHmacSHA256",
-                    "kdfIterations" to PBKDF2_ITERATIONS,
-                    "salt" to b64(salt),
-                    "note" to note,
-                    "expiresAtEpochMs" to expiresAtEpochMs,
-                    "iv" to b64(iv),
-                    "ciphertext" to b64(ciphertext),
-                ),
-                pretty = true,
-            ).toByteArray(Charsets.UTF_8)
         }
     }
 
@@ -196,11 +210,18 @@ object ProfileNit {
      * @throws WrongPasswordException if the password is wrong
      * @throws NitException on malformed / tampered / invalid files
      */
-    fun decode(bytes: ByteArray, password: String? = null): TunnelProfile {
+    fun decode(
+        bytes: ByteArray,
+        password: String? = null,
+        deviceHwid: String = "",
+    ): TunnelProfile {
+        if (isBinary(bytes)) return decodeBinary(bytes, password, deviceHwid)
         val header = parseHeader(bytes)
         val version = (header["formatVersion"] as? Number)?.toInt() ?: 1
         val note = header.str("note").orEmpty()
         val expiry = (header["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L
+        val bound = Hwid.normalize(header.str("boundHwid")).orEmpty()
+        if (!Hwid.matches(bound, deviceHwid)) throw HwidMismatchException()
         val decoded = when (val kind = header.str("kind")) {
             KIND_PLAIN -> {
                 val profileObj = header["profile"] as? Map<*, *>
@@ -233,12 +254,49 @@ object ProfileNit {
                 lockedProfile(plain)
             }
             KIND_LOCKED_SERVER -> throw ServerKeyRequiredException(
-                header.str("profileId").orEmpty(), note, expiry)
+                header.str("profileId").orEmpty(), note, expiry, bound)
             else -> throw NitException("Unknown .nit profile kind.")
         }
         val result = decoded.copy(
             note = note.ifEmpty { decoded.note },
             expiresAtEpochMs = if (expiry > 0) expiry else decoded.expiresAtEpochMs,
+            boundHwid = bound.ifEmpty { decoded.boundHwid },
+        )
+        if (!Hwid.matches(result.boundHwid, deviceHwid)) {
+            throw HwidMismatchException()
+        }
+        if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
+        return result
+    }
+
+    private fun decodeBinary(
+        bytes: ByteArray,
+        password: String?,
+        deviceHwid: String,
+    ): TunnelProfile {
+        val b = parseBinary(bytes)
+        if (!Hwid.matches(b.boundHwid, deviceHwid)) {
+            throw HwidMismatchException()
+        }
+        val key = when (b.kind) {
+            Kind.LOCKED_APPKEY -> appKey(b.salt, PBKDF2_ITERATIONS)
+            Kind.LOCKED_PASSWORD -> {
+                if (password.isNullOrEmpty()) throw PasswordRequiredException()
+                passwordKey(password, b.salt, PBKDF2_ITERATIONS)
+            }
+            Kind.LOCKED_SERVER -> throw ServerKeyRequiredException(
+                b.profileId, b.note, b.expiresAtEpochMs, b.boundHwid)
+            Kind.PLAIN -> throw NitException("Unknown .nit profile kind.")
+        }
+        val plain = try {
+            aesGcmDecrypt(key, b.iv, b.prefix, b.ciphertext)
+        } catch (_: AEADBadTagException) {
+            if (b.kind == Kind.LOCKED_PASSWORD) throw WrongPasswordException()
+            throw NitException("Locked profile is damaged or was tampered with.")
+        }
+        val result = lockedProfile(plain).copy(
+            note = b.note, expiresAtEpochMs = b.expiresAtEpochMs,
+            boundHwid = b.boundHwid,
         )
         if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
         return result
@@ -253,45 +311,204 @@ object ProfileNit {
         profile: TunnelProfile, profileId: String, key: ByteArray,
         note: String = profile.note,
         expiresAtEpochMs: Long = profile.expiresAtEpochMs,
+        boundHwid: String = profile.boundHwid,
     ): ByteArray {
         require(key.size == 32) { "server key must be 32 bytes" }
-        val effective = profile.copy(note = note, expiresAtEpochMs = expiresAtEpochMs)
+        val bound = Hwid.normalize(boundHwid)
+            ?: throw NitException("That HWID is not valid. Paste the full HWID from Settings.")
+        val effective = profile.copy(
+            note = note, expiresAtEpochMs = expiresAtEpochMs, boundHwid = bound,
+        )
         val plainBytes = NitJson.write(profileToJson(effective)).toByteArray(Charsets.UTF_8)
-        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
         val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
-        val ciphertext = aesGcmEncrypt(
-            SecretKeySpec(key, "AES"), iv,
-            aad(KIND_LOCKED_SERVER, note, expiresAtEpochMs) +
-                "|$profileId".toByteArray(Charsets.UTF_8), plainBytes)
-        return NitJson.write(linkedMapOf(
-            "format" to FORMAT, "formatVersion" to FORMAT_VERSION,
-            "kind" to KIND_LOCKED_SERVER, "cipher" to "AES-256-GCM",
-            "profileId" to profileId, "salt" to b64(salt),
-            "note" to note, "expiresAtEpochMs" to expiresAtEpochMs,
-            "iv" to b64(iv), "ciphertext" to b64(ciphertext),
-        ), pretty = true).toByteArray(Charsets.UTF_8)
+        return writeBinary(
+            BIN_KIND_SERVER, SecretKeySpec(key, "AES"), salt,
+            note, expiresAtEpochMs, bound, profileId, plainBytes,
+        )
     }
 
     /** Decrypt a server-locked file with the key fetched from the server. */
-    fun decodeServer(bytes: ByteArray, key: ByteArray): TunnelProfile {
+    fun decodeServer(
+        bytes: ByteArray, key: ByteArray, deviceHwid: String = "",
+    ): TunnelProfile {
+        if (isBinary(bytes)) {
+            val b = parseBinary(bytes)
+            if (b.kind != Kind.LOCKED_SERVER) {
+                throw NitException("Not a server-locked profile.")
+            }
+            if (!Hwid.matches(b.boundHwid, deviceHwid)) {
+                throw HwidMismatchException()
+            }
+            val plain = try {
+                aesGcmDecrypt(SecretKeySpec(key, "AES"), b.iv, b.prefix, b.ciphertext)
+            } catch (_: AEADBadTagException) {
+                throw NitException("Server key does not match this profile file.")
+            }
+            val result = lockedProfile(plain).copy(
+                note = b.note, expiresAtEpochMs = b.expiresAtEpochMs,
+                serverProfileId = b.profileId, boundHwid = b.boundHwid)
+            if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
+            return result
+        }
+        // Legacy JSON server file (v3).
         val header = parseHeader(bytes)
         if (header.str("kind") != KIND_LOCKED_SERVER)
             throw NitException("Not a server-locked profile.")
         val note = header.str("note").orEmpty()
         val expiry = (header["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L
         val profileId = header.str("profileId").orEmpty()
+        val bound = Hwid.normalize(header.str("boundHwid")).orEmpty()
+        if (!Hwid.matches(bound, deviceHwid)) throw HwidMismatchException()
         val iv = header.b64Field("iv"); val ct = header.b64Field("ciphertext")
         val plain = try {
             aesGcmDecrypt(SecretKeySpec(key, "AES"), iv,
-                aad(KIND_LOCKED_SERVER, note, expiry) +
+                aad(KIND_LOCKED_SERVER, note, expiry,
+                    (header["formatVersion"] as? Number)?.toInt() ?: 3) +
                     "|$profileId".toByteArray(Charsets.UTF_8), ct)
         } catch (_: AEADBadTagException) {
             throw NitException("Server key does not match this profile file.")
         }
         val result = lockedProfile(plain).copy(
-            note = note, expiresAtEpochMs = expiry, serverProfileId = profileId)
+            note = note, expiresAtEpochMs = expiry,
+            serverProfileId = profileId, boundHwid = bound)
         if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
         return result
+    }
+
+
+    // ---- binary v4 ---------------------------------------------------
+
+    private class BinaryFile(
+        val kind: Kind, val note: String, val expiresAtEpochMs: Long,
+        val boundHwid: String, val profileId: String,
+        val salt: ByteArray, val iv: ByteArray,
+        val prefix: ByteArray, val ciphertext: ByteArray,
+    )
+
+    private fun isBinary(bytes: ByteArray): Boolean =
+        bytes.size > BINARY_MAGIC.size &&
+            BINARY_MAGIC.indices.all { bytes[it] == BINARY_MAGIC[it] }
+
+    private fun writeBinary(
+        kindByte: Int, key: SecretKeySpec, salt: ByteArray,
+        note: String, expiresAtEpochMs: Long, boundHwid: String,
+        profileId: String, plainBytes: ByteArray,
+    ): ByteArray {
+        val random = SecureRandom()
+        val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
+        // Randomized padding (16..80 bytes): file size and offsets
+        // differ every export, nothing sits at a fixed position.
+        val padding = ByteArray(16 + random.nextInt(65))
+            .also { random.nextBytes(it) }
+        val noteBytes = note.toByteArray(Charsets.UTF_8)
+        require(noteBytes.size <= 0xFFFF) { "note too long" }
+        val hwidBytes = boundHwid.toByteArray(Charsets.US_ASCII)
+        val idBytes = profileId.toByteArray(Charsets.US_ASCII)
+        val headerPlain = java.io.ByteArrayOutputStream().apply {
+            for (shift in 56 downTo 0 step 8) {
+                write(((expiresAtEpochMs ushr shift) and 0xFF).toInt())
+            }
+            write((noteBytes.size ushr 8) and 0xFF)
+            write(noteBytes.size and 0xFF)
+            write(noteBytes)
+            write(hwidBytes.size); write(hwidBytes)
+            write(idBytes.size); write(idBytes)
+        }.toByteArray()
+        val headerObf = xorKeystream(headerPlain, salt)
+        val prefix = java.io.ByteArrayOutputStream().apply {
+            write(BINARY_MAGIC)
+            write(BINARY_VERSION)
+            write(kindByte)
+            write(padding.size)
+            write(padding)
+            write(salt)
+            write(iv)
+            write((headerObf.size ushr 8) and 0xFF)
+            write(headerObf.size and 0xFF)
+            write(headerObf)
+        }.toByteArray()
+        // AAD = whole prefix: magic, kind, padding, salt, IV and the
+        // obfuscated header are all authenticated.
+        val ciphertext = aesGcmEncrypt(key, iv, prefix, plainBytes)
+        return prefix + ciphertext
+    }
+
+    private fun parseBinary(bytes: ByteArray): BinaryFile {
+        fun damaged(): Nothing =
+            throw NitException("Locked profile is damaged or was tampered with.")
+        if (bytes.size > MAX_FILE_BYTES) {
+            throw NitException("File is too large to be a .nit profile.")
+        }
+        if (!isBinary(bytes) || bytes.size < 7) damaged()
+        if ((bytes[4].toInt() and 0xFF) != BINARY_VERSION) {
+            throw NitException(
+                "Unsupported .nit format version. " +
+                    "Update Nitrogen Tunnel and try again.",
+            )
+        }
+        val kind = when (bytes[5].toInt() and 0xFF) {
+            BIN_KIND_APPKEY -> Kind.LOCKED_APPKEY
+            BIN_KIND_PASSWORD -> Kind.LOCKED_PASSWORD
+            BIN_KIND_SERVER -> Kind.LOCKED_SERVER
+            else -> damaged()
+        }
+        val padLen = bytes[6].toInt() and 0xFF
+        var pos = 7 + padLen
+        if (bytes.size < pos + SALT_BYTES + IV_BYTES + 2 + 17) damaged()
+        val salt = bytes.copyOfRange(pos, pos + SALT_BYTES); pos += SALT_BYTES
+        val iv = bytes.copyOfRange(pos, pos + IV_BYTES); pos += IV_BYTES
+        val headerLen = ((bytes[pos].toInt() and 0xFF) shl 8) or
+            (bytes[pos + 1].toInt() and 0xFF); pos += 2
+        if (headerLen < 12 || bytes.size < pos + headerLen + 17) damaged()
+        val headerObf = bytes.copyOfRange(pos, pos + headerLen); pos += headerLen
+        val prefix = bytes.copyOfRange(0, pos)
+        val ciphertext = bytes.copyOfRange(pos, bytes.size)
+        val header = xorKeystream(headerObf, salt)
+        var hp = 0
+        var expiry = 0L
+        repeat(8) { expiry = (expiry shl 8) or (header[hp++].toLong() and 0xFF) }
+        val noteLen = ((header[hp].toInt() and 0xFF) shl 8) or
+            (header[hp + 1].toInt() and 0xFF); hp += 2
+        if (hp + noteLen + 2 > header.size) damaged()
+        val note = header.copyOfRange(hp, hp + noteLen)
+            .toString(Charsets.UTF_8); hp += noteLen
+        val hwidLen = header[hp++].toInt() and 0xFF
+        if (hp + hwidLen + 1 > header.size) damaged()
+        val bound = Hwid.normalize(
+            header.copyOfRange(hp, hp + hwidLen).toString(Charsets.US_ASCII),
+        ) ?: damaged(); hp += hwidLen
+        val idLen = header[hp++].toInt() and 0xFF
+        if (hp + idLen != header.size) damaged()
+        val profileId = header.copyOfRange(hp, hp + idLen)
+            .toString(Charsets.US_ASCII)
+        return BinaryFile(
+            kind, note, expiry, bound, profileId, salt, iv, prefix, ciphertext,
+        )
+    }
+
+    /**
+     * Header obfuscation only (note/expiry must be readable before
+     * import prompts): XOR with a SHA-256 keystream seeded by the
+     * per-file salt. No readable strings, but not encryption — the
+     * GCM AAD is what makes the header tamper-proof.
+     */
+    private fun xorKeystream(data: ByteArray, salt: ByteArray): ByteArray {
+        val out = ByteArray(data.size)
+        var offset = 0
+        var counter = 0
+        while (offset < data.size) {
+            val block = MessageDigest.getInstance("SHA-256").digest(
+                salt + byteArrayOf(0x48, counter.toByte()),
+            )
+            val take = minOf(block.size, data.size - offset)
+            for (i in 0 until take) {
+                out[offset + i] = (data[offset + i].toInt() xor
+                    block[i].toInt()).toByte()
+            }
+            offset += take
+            counter++
+        }
+        return out
     }
 
     // ---- internals ---------------------------------------------------
@@ -469,6 +686,7 @@ object ProfileNit {
             "mtu" to profile.mtu,
             "note" to profile.note,
             "expiresAtEpochMs" to profile.expiresAtEpochMs,
+            "boundHwid" to profile.boundHwid,
         )
 
     private fun profileFromJson(obj: Map<*, *>): TunnelProfile {
@@ -548,6 +766,7 @@ object ProfileNit {
             mtu = if (mtu in MTU_OPTIONS) mtu else 0,
             note = str("note"),
             expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
+            boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
         )
     }
 }

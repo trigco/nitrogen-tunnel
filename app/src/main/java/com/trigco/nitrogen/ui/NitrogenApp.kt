@@ -114,9 +114,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.TextButton as M3TextButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -151,6 +148,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
@@ -173,6 +171,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -202,7 +201,11 @@ import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
+import com.trigco.nitrogen.data.DeviceHwid
+import com.trigco.nitrogen.data.ExportDuration
+import com.trigco.nitrogen.data.Hwid
 import com.trigco.nitrogen.data.ProfileNit
+import com.trigco.nitrogen.model.PresetGrid
 import com.trigco.nitrogen.data.ServerKeyClient
 import android.widget.Toast
 import com.trigco.nitrogen.service.NitrogenVpnService
@@ -613,31 +616,73 @@ private fun IconBadge(
     }
 }
 
-/** Small tonal chip (size/channel/ABI/preset facts). Single line. */
+/**
+ * Premium expressive fact pill (updater sheet, v0.8.14): each pill
+ * gets a deterministic shape (pill / leaf / squircle-arch) and
+ * tonal family by [index], an icon in its own mini disc, a soft
+ * shadow and a staggered spring entrance — instead of identical
+ * flat secondaryContainer chips. Single line, never wraps.
+ */
 @Composable
-private fun MetaChip(icon: ImageVector?, text: String) {
+private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
     val colors = MaterialTheme.colorScheme
+    val (container, content, disc) = when (index % 3) {
+        0 -> Triple(
+            colors.primaryContainer, colors.onPrimaryContainer, colors.primary,
+        )
+        1 -> Triple(
+            colors.secondaryContainer, colors.onSecondaryContainer,
+            colors.secondary,
+        )
+        else -> Triple(
+            colors.tertiaryContainer, colors.onTertiaryContainer,
+            colors.tertiary,
+        )
+    }
+    val shape = when (index % 3) {
+        0 -> NitrogenPillShape
+        1 -> RoundedCornerShape(
+            topStartPercent = 50, topEndPercent = 22,
+            bottomEndPercent = 50, bottomStartPercent = 22,
+        )
+        else -> RoundedCornerShape(
+            topStartPercent = 34, topEndPercent = 50,
+            bottomEndPercent = 34, bottomStartPercent = 50,
+        )
+    }
     Surface(
-        shape = NitrogenPillShape,
-        color = colors.secondaryContainer,
-        contentColor = colors.onSecondaryContainer,
-        border = BorderStroke(
-            1.dp,
-            colors.outline.copy(alpha = 0.45f),
-        ),
+        shape = shape,
+        color = container,
+        contentColor = content,
+        border = BorderStroke(1.dp, disc.copy(alpha = 0.45f)),
+        shadowElevation = 3.dp,
+        modifier = Modifier.appear(index),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            Modifier.padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(disc),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = colors.surfaceContainerLowest,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
             }
             Text(
                 text,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -1079,6 +1124,32 @@ fun NitrogenApp(
     }
 
     fun toggleConnection() {
+        val connecting = status.state != TunnelState.CONNECTED &&
+            status.state != TunnelState.CONNECTING
+        if (connecting && !Hwid.matches(
+                profile.boundHwid, DeviceHwid.current(context),
+            )
+        ) {
+            AppLog.add("profile", "Connect refused: HWID mismatch")
+            Toast.makeText(
+                context,
+                "This profile is bound to a different device " +
+                    "(HWID mismatch) and cannot connect here.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        if (connecting && profile.isExpired()) {
+            AppLog.add("profile", "Connect refused: profile expired")
+            Toast.makeText(
+                context,
+                "This profile expired on " +
+                    formatExpiry(profile.expiresAtEpochMs) +
+                    " and cannot connect.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         if (profile.mode == TunnelMode.VPN) {
             if (vpnStatus.state == TunnelState.CONNECTED ||
                 vpnStatus.state == TunnelState.CONNECTING
@@ -1484,7 +1555,7 @@ private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
 }
 
 fun formatExpiry(ms: Long): String =
-    java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH)
+    java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.ENGLISH)
         .format(java.util.Date(ms))
 
 /** Adaptive vector provider mark (drawn, no raster images). */
@@ -2330,8 +2401,10 @@ private fun SessionRow(session: SessionInfo) {
  *    or second border.
  *  - Ring color is a scheme role: primary connected/connecting,
  *    error on error, outline at rest (dynamic-aware).
- *  - Infinite motion ONLY while connecting (halo pulse in the
- *    same morph shape); connected/disconnected are static.
+ *  - Connecting: rotating arc + two staggered pulse rings in the
+ *    morph shape, logo shards breathing (NitrogenLogoAnimated).
+ *  - Connected: slow rotating gradient ring + logo shimmer.
+ *  - Disconnect: every spring runs in reverse to the resting disc.
  */
 @Composable
 private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
@@ -2379,25 +2452,90 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
         ),
         label = "connectPulsePhase",
     )
+    val arcRotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "connectArcRotation",
+    )
+    val ringRotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(9000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "connectedRingRotation",
+    )
 
     Box(
         Modifier.size(212.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // Expanding halo while connecting, in the disc's own
-        // morph shape so it never reads as a second ring.
+        // Two staggered pulse rings while connecting, in the
+        // disc's own morph shape.
         if (state == TunnelState.CONNECTING) {
-            Box(
-                Modifier
-                    .size(192.dp)
-                    .graphicsLayer {
-                        val sc = 1f + pulse * 0.07f
-                        scaleX = sc
-                        scaleY = sc
-                        alpha = (1f - pulse) * 0.5f
-                    }
-                    .border(2.dp, ringColor, discShape),
-            )
+            listOf(pulse, (pulse + 0.5f) % 1f).forEach { phase ->
+                Box(
+                    Modifier
+                        .size(192.dp)
+                        .graphicsLayer {
+                            val sc = 1f + phase * 0.09f
+                            scaleX = sc
+                            scaleY = sc
+                            alpha = (1f - phase) * 0.45f
+                        }
+                        .border(2.dp, ringColor, discShape),
+                )
+            }
+            // Rotating arc chasing around the ring.
+            Canvas(Modifier.size(204.dp)) {
+                val stroke = 4.dp.toPx()
+                drawArc(
+                    color = ringColor,
+                    startAngle = arcRotation,
+                    sweepAngle = 110f,
+                    useCenter = false,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    style = DrawStroke(width = stroke, cap = StrokeCap.Round),
+                )
+                drawArc(
+                    color = ringColor.copy(alpha = 0.45f),
+                    startAngle = arcRotation + 180f,
+                    sweepAngle = 60f,
+                    useCenter = false,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    style = DrawStroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
+        }
+        // Connected: slow rotating gradient ring (shimmer sweep).
+        if (state == TunnelState.CONNECTED) {
+            Canvas(Modifier.size(204.dp)) {
+                val stroke = 3.5.dp.toPx()
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            ringColor.copy(alpha = 0.15f),
+                            ringColor,
+                            colors.tertiary,
+                            ringColor.copy(alpha = 0.15f),
+                        ),
+                        center = Offset(size.width / 2, size.height / 2),
+                    ),
+                    startAngle = ringRotation,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    style = DrawStroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
         }
         // The single state ring, aligned with the disc morph.
         Box(
@@ -2459,8 +2597,17 @@ private fun ConnectButton(state: TunnelState, onToggle: () -> Unit) {
                     verticalArrangement = Arrangement.Center,
                 ) {
                     // Always full brightness — the washed-out mark
-                    // was the #1 Home defect.
-                    NitrogenLogoMark(size = 66.dp)
+                    // was the #1 Home defect. Vector shards animate
+                    // with connection state (v0.8.14).
+                    NitrogenLogoAnimated(
+                        size = 66.dp,
+                        motion = when (state) {
+                            TunnelState.CONNECTING -> LogoMotion.Connecting
+                            TunnelState.CONNECTED -> LogoMotion.Connected
+                            TunnelState.ERROR -> LogoMotion.Error
+                            TunnelState.DISCONNECTED -> LogoMotion.Idle
+                        },
+                    )
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -2702,17 +2849,25 @@ private val carrierGroupOrder = listOf(
 )
 
 private fun carrierGroupTitle(carrier: Carrier): String = when (carrier) {
-    Carrier.TEXT -> "Text carriers"
-    Carrier.RAW -> "Raw binary carriers"
-    Carrier.NAME -> "Name-based carriers"
-    Carrier.MULTI -> "Address carriers"
+    Carrier.TEXT -> "Text — biggest & fastest"
+    Carrier.RAW -> "Raw binary — large payloads"
+    Carrier.NAME -> "Name-based — stealthier"
+    Carrier.MULTI -> "Address — hardest to block"
 }
 
 private fun carrierGroupSubtitle(carrier: Carrier): String = when (carrier) {
-    Carrier.TEXT -> "Largest payloads per query — fastest when allowed"
-    Carrier.RAW -> "Large payloads carried in binary RDATA"
-    Carrier.NAME -> "Payload hidden in hostnames — stealthier, slower"
-    Carrier.MULTI -> "A / AAAA answers — smallest payload, hardest to block"
+    Carrier.TEXT -> "Data rides in text answers. Fastest when the network allows it."
+    Carrier.RAW -> "Data rides in raw binary answers. Large, but sometimes filtered."
+    Carrier.NAME -> "Data hides in hostnames. Looks ordinary, carries less."
+    Carrier.MULTI -> "Data rides in A / AAAA answers. Smallest payload, very stealthy."
+}
+
+/** Overview icon per carrier group / category tag. */
+private fun carrierIcon(carrier: Carrier): ImageVector = when (carrier) {
+    Carrier.TEXT -> NitrogenIcons.Logs
+    Carrier.RAW -> NitrogenIcons.Bolt
+    Carrier.NAME -> NitrogenIcons.Globe
+    Carrier.MULTI -> NitrogenIcons.Router
 }
 
 /** One-line, plain-language description per record type. */
@@ -2799,17 +2954,28 @@ private fun SummaryPill(icon: ImageVector, text: String, highlighted: Boolean) {
     }
 }
 
-/** Selector group header: title, plain-language subtitle, count badge. */
+/**
+ * Selector group header: overview icon, plain title + subtitle and
+ * a clear "N types" count pill (the old lone number badge read as
+ * a mystery circle in the owner screenshot).
+ */
 @Composable
-private fun SelectorGroupHeader(title: String, subtitle: String, count: Int) {
+private fun SelectorGroupHeader(
+    title: String,
+    subtitle: String,
+    count: Int,
+    icon: ImageVector = NitrogenIcons.Records,
+) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .fillMaxWidth()
-            .background(colors.secondaryContainer.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .background(colors.secondaryContainer.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        IconBadge(icon, size = 40.dp, shapeKey = title)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
@@ -2823,16 +2989,119 @@ private fun SelectorGroupHeader(title: String, subtitle: String, count: Int) {
                 color = colors.onSurfaceVariant,
             )
         }
-        Badge(
-            containerColor = colors.secondaryContainer,
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            shape = NitrogenPillShape,
+            color = colors.secondaryContainer,
             contentColor = colors.onSecondaryContainer,
+            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f)),
         ) {
             Text(
-                "$count",
+                "$count types",
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             )
+        }
+    }
+}
+
+/**
+ * Category tags (v0.8.14): wrapping pill tags with an overview
+ * icon each, replacing the 4-way segmented row that truncated
+ * "Recommended" to "Reco…" at phone width. Tags size to their
+ * label and wrap instead of ever truncating; the selected tag
+ * morphs shape and fills primary on an expressive spring.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecordCategoryTags(
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tags = listOf(
+        NitrogenIcons.Star to "Recommended",
+        NitrogenIcons.Logs to "Text",
+        NitrogenIcons.Bolt to "Raw binary",
+        NitrogenIcons.Globe to "Others",
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        tags.forEachIndexed { index, (icon, label) ->
+            val selected = index == selectedIndex
+            val corner by animateFloatAsState(
+                targetValue = if (selected) 50f else 30f,
+                animationSpec = expressiveSpring(),
+                label = "categoryTagMorph",
+            )
+            val container by animateColorAsState(
+                targetValue = if (selected) {
+                    colors.primary
+                } else {
+                    colors.surfaceContainerHigh
+                },
+                animationSpec = effectsSpring(),
+                label = "categoryTagColor",
+            )
+            val content by animateColorAsState(
+                targetValue = if (selected) {
+                    colors.onPrimary
+                } else {
+                    colors.onSurfaceVariant
+                },
+                animationSpec = effectsSpring(),
+                label = "categoryTagContent",
+            )
+            Surface(
+                onClick = { onSelect(index) },
+                shape = RoundedCornerShape(percent = corner.toInt()),
+                color = container,
+                contentColor = content,
+                border = if (selected) {
+                    null
+                } else {
+                    BorderStroke(1.dp, colors.outline.copy(alpha = 0.5f))
+                },
+                shadowElevation = if (selected) 5.dp else 0.dp,
+                modifier = Modifier.appear(index),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    AnimatedVisibility(
+                        visible = selected,
+                        enter = expandHorizontally(expressiveSpring()) +
+                            fadeIn(effectsSpring()),
+                        exit = shrinkHorizontally(expressiveSpring()) +
+                            fadeOut(effectsSpring()),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                NitrogenIcons.Check,
+                                contentDescription = "Selected category",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2901,153 +3170,147 @@ private fun RecordsScreen(
         return
     }
 
-    Column(Modifier.fillMaxSize()) {
-        // Compact fixed header (~190dp): title row, one hint line,
-        // search, summary + segmented control. The grid below
-        // gets the rest of the screen and scrolls independently,
-        // so the first tile row is never clipped under the header.
-        Column(
-            Modifier.padding(
-                start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ScreenHeader(
-                title = "Record types",
-                subtitle = "36 types · parallel probing",
-            )
-            Text(
-                "Tap to select · star = favorite · favorites probed first",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-            NitrogenSearchBar(
-                query = query,
-                onQueryChange = { query = it },
-                placeholder = "Search record types",
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SummaryPill(
-                    icon = NitrogenIcons.Check,
-                    text = "${selected.size} of ${RecordTypes.all.size} selected",
-                    highlighted = selected.isNotEmpty(),
+    // v0.8.14: ONE unified scroll — header, search, tags and the
+    // tile grid all live in a single LazyVerticalGrid (full-span
+    // header items + 2-column tiles). No fixed header eating half
+    // the screen with a separate grid scroll underneath.
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 20.dp, end = 20.dp, top = 14.dp, bottom = 24.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ScreenHeader(
+                    title = "Record types",
+                    subtitle = "36 types · parallel probing",
                 )
-                if (favorites.isNotEmpty()) {
+                Text(
+                    "Tap to select · star = favorite · favorites probed first",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                NitrogenSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "Search record types",
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Compact count: "7/36 selected".
                     SummaryPill(
-                        icon = NitrogenIcons.Star,
-                        text = "${favorites.size} favorite",
-                        highlighted = false,
+                        icon = NitrogenIcons.Check,
+                        text = "${selected.size}/${RecordTypes.all.size} selected",
+                        highlighted = selected.isNotEmpty(),
                     )
+                    if (favorites.isNotEmpty()) {
+                        SummaryPill(
+                            icon = NitrogenIcons.Star,
+                            text = "${favorites.size} favorites",
+                            highlighted = false,
+                        )
+                    }
                 }
+                val groupOptions = listOf(
+                    (if (favorites.isEmpty()) "Best" else "Favorites") to
+                        onRecommended,
+                    "All 36" to onAll,
+                    "Clear" to onClear,
+                )
+                val groupSelected = when {
+                    selected.isEmpty() -> 2
+                    selected.size == RecordTypes.all.size -> 1
+                    selected == recommendedSet -> 0
+                    else -> -1
+                }
+                ExpressiveSegmented(
+                    options = groupOptions.map { it.first },
+                    selectedIndex = groupSelected,
+                    onSelect = { groupOptions[it].second() },
+                    icons = listOf(NitrogenIcons.Star, null, null),
+                )
+                RecordCategoryTags(
+                    selectedIndex = category,
+                    onSelect = { category = it },
+                )
+                Text(
+                    when (category) {
+                        1 -> "Text — biggest payloads, fastest when allowed."
+                        2 -> "Raw binary — large payloads, sometimes filtered."
+                        3 -> "Others — name/address types, stealthier, slower."
+                        else -> "Recommended — best types for most networks. Start here."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
-            // Expressive connected button group: one segmented row,
-            // selected segment reflects the current selection set.
-            val groupOptions = listOf(
-                (if (favorites.isEmpty()) "Best" else "Favorites") to
-                    onRecommended,
-                "All 36" to onAll,
-                "Clear" to onClear,
-            )
-            val groupSelected = when {
-                selected.isEmpty() -> 2
-                selected.size == RecordTypes.all.size -> 1
-                selected == recommendedSet -> 0
-                else -> -1
-            }
-            ExpressiveSegmented(
-                options = groupOptions.map { it.first },
-                selectedIndex = groupSelected,
-                onSelect = { groupOptions[it].second() },
-                icons = listOf(NitrogenIcons.Star, null, null),
-            )
-            ExpressiveSegmented(
-                options = listOf("Recommended", "Text", "Raw", "Others"),
-                selectedIndex = category,
-                onSelect = { category = it },
-            )
-            Text(
-                when (category) {
-                    1 -> "Text (TXT) — biggest payloads, fastest when allowed."
-                    2 -> "Raw binary — large payloads, sometimes filtered."
-                    3 -> "Others — name/address carriers, stealthier, slower."
-                    else -> "Recommended — best types for most networks. Start here."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
         }
-
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(
-                start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (filtered.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    EmptyState(
-                        NitrogenIcons.Search,
-                        "No matches",
-                        "No record type matches \u201C$query\u201D. " +
-                            "Try a shorter search.",
-                    )
-                }
+        if (filtered.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                EmptyState(
+                    NitrogenIcons.Search,
+                    "No matches",
+                    "No record type matches \u201C$query\u201D. " +
+                        "Try a shorter search.",
+                )
             }
-            // User favorites first, in their own section; they are
-            // excluded from the carrier sections below (no duplicates).
-            if (favoriteTypes.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SelectorGroupHeader(
-                        title = "My favorites",
-                        subtitle = "Starred by you · tried first when connecting",
-                        count = favoriteTypes.size,
-                    )
-                }
-                itemsIndexed(
-                    favoriteTypes,
-                    key = { _, type -> "fav-" + type.name },
-                ) { index, type ->
-                    RecordTile(
-                        modifier = Modifier.appear(index),
-                        type = type,
-                        isSelected = type.name in selected,
-                        isFavorite = true,
-                        onToggle = { onToggle(type.name) },
-                        onToggleFavorite = { onToggleFavorite(type.name) },
-                    )
-                }
+        }
+        // User favorites first, in their own section; they are
+        // excluded from the carrier sections below (no duplicates).
+        if (favoriteTypes.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                SelectorGroupHeader(
+                    title = "My favorites",
+                    subtitle = "Starred by you · tried first when connecting",
+                    count = favoriteTypes.size,
+                    icon = NitrogenIcons.Star,
+                )
             }
-            for (carrier in carrierGroupOrder) {
-                val types = filtered.filter {
-                    it.carrier == carrier && it.name !in favorites
-                }
-                if (types.isEmpty()) continue
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SelectorGroupHeader(
-                        title = carrierGroupTitle(carrier),
-                        subtitle = carrierGroupSubtitle(carrier),
-                        count = types.size,
-                    )
-                }
-                itemsIndexed(types, key = { _, type -> type.name }) { index, type ->
-                    RecordTile(
-                        modifier = Modifier.appear(index),
-                        type = type,
-                        isSelected = type.name in selected,
-                        isFavorite = false,
-                        onToggle = { onToggle(type.name) },
-                        onToggleFavorite = { onToggleFavorite(type.name) },
-                    )
-                }
+            itemsIndexed(
+                favoriteTypes,
+                key = { _, type -> "fav-" + type.name },
+            ) { index, type ->
+                RecordTile(
+                    modifier = Modifier.appear(index),
+                    type = type,
+                    isSelected = type.name in selected,
+                    isFavorite = true,
+                    onToggle = { onToggle(type.name) },
+                    onToggleFavorite = { onToggleFavorite(type.name) },
+                )
+            }
+        }
+        for (carrier in carrierGroupOrder) {
+            val types = filtered.filter {
+                it.carrier == carrier && it.name !in favorites
+            }
+            if (types.isEmpty()) continue
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                SelectorGroupHeader(
+                    title = carrierGroupTitle(carrier),
+                    subtitle = carrierGroupSubtitle(carrier),
+                    count = types.size,
+                    icon = carrierIcon(carrier),
+                )
+            }
+            itemsIndexed(types, key = { _, type -> type.name }) { index, type ->
+                RecordTile(
+                    modifier = Modifier.appear(index),
+                    type = type,
+                    isSelected = type.name in selected,
+                    isFavorite = false,
+                    onToggle = { onToggle(type.name) },
+                    onToggleFavorite = { onToggleFavorite(type.name) },
+                )
             }
         }
     }
@@ -4169,6 +4432,71 @@ private fun BoxScope.PresetReveal(preset: ColorPreset) {
 // Settings
 // ---------------------------------------------------------------------------
 
+/**
+ * Device HWID card (v0.8.14): stable grouped HWID with copy button.
+ * Senders paste this into "Bind to HWID" when exporting a profile
+ * for this device. Honest caveat shown inline: factory reset
+ * changes it.
+ */
+@Composable
+private fun HwidCard(snackbarHostState: SnackbarHostState? = null) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val formatted = remember { DeviceHwid.formatted(context) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionHeader(NitrogenIcons.Shield, "Device HWID")
+        SettingsCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                IconBadge(NitrogenIcons.Lock, size = 44.dp, shapeKey = "hwid")
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        formatted,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text(
+                        "Share this HWID with whoever exports a profile " +
+                            "for you — they can bind the profile to this " +
+                            "device only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            PillButton(
+                text = "Copy HWID",
+                icon = NitrogenIcons.Copy,
+                kind = PillKind.Tonal,
+                height = 48.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    clipboard.setText(AnnotatedString(formatted))
+                    scope.launch {
+                        snackbarHostState?.currentSnackbarData?.dismiss()
+                        snackbarHostState?.showSnackbar(
+                            "HWID copied",
+                            withDismissAction = true,
+                        )
+                    }
+                },
+            )
+            Text(
+                "HWID stays the same across app restarts and updates, " +
+                    "but changes after a factory reset — HWID-bound " +
+                    "profiles then need to be re-exported for the new HWID.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsScreen(
@@ -4201,6 +4529,7 @@ private fun SettingsScreen(
                 subtitle = "Saved automatically, survives restarts",
             )
         }
+        item { HwidCard(snackbarHostState) }
 
         if (profile.locked) {
             item {
@@ -4421,24 +4750,43 @@ private fun SettingsScreen(
                     ThemeMode.Light -> false
                     ThemeMode.Dark -> true
                 }
+                // v0.8.14 root-cause fix: exact-width cards in a
+                // FlowRow overflowed by a rounding pixel on the
+                // owner's device and wrapped to a single column
+                // with a right gap. Explicit chunked rows with
+                // weight(1f) divide the pixel width in Compose
+                // itself, so rows always fill the full width
+                // (360dp: 280dp content -> two 135dp cards).
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val columns = if (maxWidth > 560.dp) 3 else 2
-                    val cardWidth = (maxWidth - 10.dp * (columns - 1)) / columns
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ColorPreset.entries.forEachIndexed { index, preset ->
-                            PresetPreviewCard(
-                                preset = preset,
-                                selected = colorPreset == preset,
-                                dark = darkPreview,
-                                modifier = Modifier
-                                    .width(cardWidth)
-                                    .appear(index),
-                                onClick = { onColorPresetChange(preset) },
-                            )
-                        }
+                    val columns = PresetGrid.columnsForWidthDp(maxWidth.value)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ColorPreset.entries.chunked(columns)
+                            .forEachIndexed { rowIndex, rowPresets ->
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    rowPresets.forEachIndexed { colIndex, preset ->
+                                        PresetPreviewCard(
+                                            preset = preset,
+                                            selected = colorPreset == preset,
+                                            dark = darkPreview,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .appear(rowIndex * columns + colIndex),
+                                            onClick = {
+                                                onColorPresetChange(preset)
+                                            },
+                                        )
+                                    }
+                                    // Keep last-row cards the same
+                                    // width as full rows.
+                                    repeat(columns - rowPresets.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
                     }
                 }
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
@@ -5047,7 +5395,7 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
  * Optional password (advanced) derives the key via PBKDF2; import
  * then prompts for it and a wrong password is rejected.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileFileCard(
     profile: TunnelProfile,
@@ -5086,14 +5434,34 @@ private fun ProfileFileCard(
     var pendingImport by remember { mutableStateOf<TunnelProfile?>(null) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
     var exportNote by remember { mutableStateOf("") }
-    var exportExpiryDays by remember { mutableIntStateOf(0) }
-    var exportCustomExpiry by remember { mutableStateOf<Long?>(null) }
-    var showDatePicker by remember { mutableStateOf(false) }
+    // Duration: preset index into ExportDuration.presets, or -1 for
+    // custom days+hours+minutes (v0.8.14).
+    var exportDurationPreset by remember { mutableIntStateOf(0) }
+    var exportCustomDays by remember { mutableStateOf("1") }
+    var exportCustomHours by remember { mutableStateOf("0") }
+    var exportCustomMinutes by remember { mutableStateOf("0") }
+    var exportBindHwid by remember { mutableStateOf("") }
+    fun exportDurationMs(): Long = if (exportDurationPreset >= 0) {
+        ExportDuration.presets[exportDurationPreset].durationMs
+    } else {
+        ExportDuration.customMs(
+            exportCustomDays.toIntOrNull() ?: 0,
+            exportCustomHours.toIntOrNull() ?: 0,
+            exportCustomMinutes.toIntOrNull() ?: 0,
+        )
+    }
+    fun exportExpiryMs(): Long =
+        ExportDuration.expiryMs(System.currentTimeMillis(), exportDurationMs())
     var expiredNote by remember { mutableStateOf<Pair<String, Long>?>(null) }
     fun handleImportBytes(bytes: ByteArray) {
         try {
-            pendingImport = ProfileNit.decode(bytes)
+            pendingImport = ProfileNit.decode(bytes, deviceHwid = DeviceHwid.current(context))
         } catch (e: ProfileNit.ServerKeyRequiredException) {
+            if (!Hwid.matches(e.boundHwid, DeviceHwid.current(context))) {
+                statusMessage = ProfileNit.HwidMismatchException().message
+                AppLog.add("profile", "Import refused: HWID mismatch (server)")
+                return
+            }
             statusMessage = "Fetching profile key from server…"
             scope.launch {
                 try {
@@ -5101,7 +5469,7 @@ private fun ProfileFileCard(
                         ?: withContext(Dispatchers.IO) {
                             ServerKeyClient.fetchKey(context, e.profileId)
                         }
-                    pendingImport = ProfileNit.decodeServer(bytes, key)
+                    pendingImport = ProfileNit.decodeServer(bytes, key, DeviceHwid.current(context))
                     key.fill(0)
                     statusMessage = null
                 } catch (ex: ProfileNit.ExpiredException) {
@@ -5111,6 +5479,9 @@ private fun ProfileFileCard(
                     AppLog.add("profile", "Server import failed: ${ex.message}")
                 }
             }
+        } catch (e: ProfileNit.HwidMismatchException) {
+            statusMessage = e.message
+            AppLog.add("profile", "Import refused: HWID mismatch")
         } catch (_: ProfileNit.PasswordRequiredException) {
             pendingPasswordBytes = bytes; importPassword = ""; passwordError = null
         } catch (e: ProfileNit.ExpiredException) {
@@ -5136,14 +5507,13 @@ private fun ProfileFileCard(
     }
 
     fun buildExport(): Pair<ByteArray, String>? = try {
-        val expiryMs = exportCustomExpiry ?: if (exportExpiryDays > 0)
-            System.currentTimeMillis() + exportExpiryDays * 86_400_000L else 0L
         val bytes = ProfileNit.encode(
             profile = profile,
             locked = exportLocked,
             password = exportPassword.takeIf { exportLocked && it.isNotEmpty() },
             note = exportNote,
-            expiresAtEpochMs = expiryMs,
+            expiresAtEpochMs = exportExpiryMs(),
+            boundHwid = exportBindHwid,
         )
         bytes to exportFileName(exportLocked)
     } catch (e: Exception) {
@@ -5164,16 +5534,19 @@ private fun ProfileFileCard(
         exportBusy = true
         scope.launch {
             try {
-                val expiryMs = exportCustomExpiry ?: if (exportExpiryDays > 0)
-                    System.currentTimeMillis() + exportExpiryDays * 86_400_000L else 0L
+                val expiryMs = exportExpiryMs()
+                val bound = Hwid.normalize(exportBindHwid)
+                    ?: throw ProfileNit.NitException(
+                        "That HWID is not valid. Paste the full HWID from Settings.",
+                    )
                 val profileId = ServerKeyClient.newProfileId()
                 val key = ServerKeyClient.newKey()
                 withContext(Dispatchers.IO) {
-                    ServerKeyClient.register(token, profileId, key, expiryMs)
+                    ServerKeyClient.register(token, profileId, key, expiryMs, bound)
                 }
                 ServerKeyClient.saveAdminToken(context, token)
                 val bytes = ProfileNit.encodeServer(
-                    profile, profileId, key, exportNote, expiryMs)
+                    profile, profileId, key, exportNote, expiryMs, bound)
                 key.fill(0)
                 exportBusy = false
                 onBuilt(bytes to "nitrogen-server-profile.nit")
@@ -5460,9 +5833,12 @@ handleImportBytes(bytes)
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "Encrypted. After import all info is " +
-                                    "hidden, nothing is editable, and it " +
-                                    "cannot be re-exported unlocked.",
+                                "Opaque binary file. After import all info " +
+                                    "is hidden, nothing is editable, and it " +
+                                    "cannot be re-exported unlocked. Honest " +
+                                    "note: without a password or server lock " +
+                                    "this only hides settings — a determined " +
+                                    "person with the app can reverse it.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
@@ -5488,8 +5864,11 @@ handleImportBytes(bytes)
                         )
                         Text(
                             "Password = strong protection. Without a " +
-                                "password, locked only hides settings " +
-                                "from casual view.",
+                                "password, locked is an opaque binary " +
+                                "file that hides settings, but the app " +
+                                "key inside Nitrogen can still reverse " +
+                                "it — use a password or server lock for " +
+                                "real protection.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -5535,24 +5914,99 @@ handleImportBytes(bytes)
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("Expiry", fontWeight = FontWeight.Bold)
-                    ExpressiveSegmented(
-                        options = listOf("Never", "1 day", "7 days", "30 days"),
-                        selectedIndex = when (exportExpiryDays) {
-                            1 -> 1; 7 -> 2; 30 -> 3; else -> 0
+                    Text("Valid for", fontWeight = FontWeight.Bold)
+                    // Duration presets (v0.8.14): exact expiry
+                    // timestamp = export time + duration.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ExportDuration.presets.forEachIndexed { index, preset ->
+                            FilterChip(
+                                selected = exportDurationPreset == index,
+                                onClick = { exportDurationPreset = index },
+                                label = { Text(preset.label) },
+                                leadingIcon = if (exportDurationPreset == index) {
+                                    {
+                                        Icon(
+                                            NitrogenIcons.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                shape = NitrogenPillShape,
+                            )
+                        }
+                        FilterChip(
+                            selected = exportDurationPreset < 0,
+                            onClick = { exportDurationPreset = -1 },
+                            label = { Text("Custom") },
+                            shape = NitrogenPillShape,
+                        )
+                    }
+                    if (exportDurationPreset < 0) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                Triple("Days", exportCustomDays) { v: String ->
+                                    exportCustomDays = v.filter { it.isDigit() }.take(4)
+                                },
+                                Triple("Hours", exportCustomHours) { v: String ->
+                                    exportCustomHours = v.filter { it.isDigit() }.take(2)
+                                },
+                                Triple("Minutes", exportCustomMinutes) { v: String ->
+                                    exportCustomMinutes = v.filter { it.isDigit() }.take(2)
+                                },
+                            ).forEach { (label, value, onChange) ->
+                                OutlinedTextField(
+                                    value = value,
+                                    onValueChange = onChange,
+                                    label = { Text(label) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                    ),
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        if (exportDurationMs() <= 0L) {
+                            "Never expires."
+                        } else {
+                            "Valid ${ExportDuration.label(exportDurationMs())} — " +
+                                "expires ${formatExpiry(exportExpiryMs())} " +
+                                "(exact time, from export)."
                         },
-                        onSelect = {
-                            exportCustomExpiry = null
-                            exportExpiryDays = listOf(0, 1, 7, 30)[it]
-                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primary,
                     )
-                    PillButton(
-                        text = exportCustomExpiry?.let {
-                            "Expires ${formatExpiry(it)}"
-                        } ?: "Custom expiry date",
-                        icon = NitrogenIcons.Info, kind = PillKind.Outlined,
-                        height = 44.dp, modifier = Modifier.fillMaxWidth(),
-                        onClick = { showDatePicker = true },
+                    OutlinedTextField(
+                        value = exportBindHwid,
+                        onValueChange = { exportBindHwid = it },
+                        label = { Text("Bind to HWID (optional)") },
+                        placeholder = { Text("XXXX-XXXX-XXXX-…") },
+                        supportingText = {
+                            Text(
+                                "Paste the receiver's HWID (their Settings → " +
+                                    "Device HWID) and this profile will only " +
+                                    "import/connect on that device. Leave " +
+                                    "empty for any device. Note: HWID " +
+                                    "changes after a factory reset.",
+                            )
+                        },
+                        isError = exportBindHwid.isNotBlank() &&
+                            !Hwid.isValid(exportBindHwid),
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             },
@@ -5590,21 +6044,6 @@ handleImportBytes(bytes)
         )
     }
 
-    if (showDatePicker) {
-        val dateState = rememberDatePickerState()
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                M3TextButton(onClick = {
-                    exportCustomExpiry = dateState.selectedDateMillis
-                    showDatePicker = false
-                }) { Text("Set expiry") }
-            },
-            dismissButton = {
-                M3TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
-            },
-        ) { DatePicker(state = dateState) }
-    }
     if (expiredNote != null) {
         AlertDialog(
             onDismissRequest = { expiredNote = null },
@@ -5666,13 +6105,16 @@ handleImportBytes(bytes)
                 PillButton(text = "Import", icon = NitrogenIcons.Import, height = 48.dp, onClick = {
                     val bytes = pendingPasswordBytes ?: return@PillButton
                     try {
-                        val imported = ProfileNit.decode(bytes, importPassword)
+                        val imported = ProfileNit.decode(bytes, importPassword, DeviceHwid.current(context))
                         pendingPasswordBytes = null
                         importPassword = ""
                         pendingImport = imported
                     } catch (e: ProfileNit.ExpiredException) {
                         pendingPasswordBytes = null
                         expiredNote = e.note to e.expiresAtEpochMs
+                    } catch (e: ProfileNit.HwidMismatchException) {
+                        pendingPasswordBytes = null
+                        statusMessage = e.message
                     } catch (_: ProfileNit.WrongPasswordException) {
                         passwordError = "Wrong password. Try again."
                         AppLog.add("profile", "Locked import: wrong password")
@@ -6553,77 +6995,10 @@ private fun UpdateSheet(
                                 }
                                 is UpdateUiState.Downloading -> {
                                     UpdateDetails(current.info)
-                                    val known = current.progress >= 0f
-                                    val animatedProgress by animateFloatAsState(
-                                        targetValue = if (known) {
-                                            current.progress.coerceIn(0f, 1f)
-                                        } else {
-                                            0f
-                                        },
-                                        animationSpec = effectsSpring(),
-                                        label = "downloadProgress",
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.Bottom,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            if (known) {
-                                                "${(animatedProgress * 100).toInt()}%"
-                                            } else {
-                                                "Downloading"
-                                            },
-                                            style = MaterialTheme.typography
-                                                .headlineMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            current.info.asset?.let { asset ->
-                                                if (asset.sizeBytes > 0 && known) {
-                                                    "%.1f of %.1f MB".format(
-                                                        animatedProgress *
-                                                            asset.sizeBytes /
-                                                            1024.0 / 1024.0,
-                                                        asset.sizeBytes /
-                                                            1024.0 / 1024.0,
-                                                    )
-                                                } else {
-                                                    "Keep the app open"
-                                                }
-                                            } ?: "Keep the app open",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    if (known) {
-                                        LinearProgressIndicator(
-                                            progress = { animatedProgress },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(12.dp)
-                                                .clip(NitrogenPillShape),
-                                            color = colors.primary,
-                                            trackColor = colors.surfaceContainerHighest,
-                                            strokeCap = StrokeCap.Round,
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(12.dp)
-                                                .clip(NitrogenPillShape),
-                                            color = colors.primary,
-                                            trackColor = colors.surfaceContainerHighest,
-                                            strokeCap = StrokeCap.Round,
-                                        )
-                                    }
-                                    Text(
-                                        "Downloading v${current.info.version} — " +
-                                            "the installer opens automatically " +
-                                            "when it finishes.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onSurfaceVariant,
+                                    DownloadProgressExpressive(
+                                        progress = current.progress,
+                                        sizeBytes = current.info.asset?.sizeBytes ?: 0L,
+                                        version = current.info.version,
                                     )
                                 }
                                 is UpdateUiState.CertMismatch -> {
@@ -6737,6 +7112,13 @@ private fun UpdateSheet(
                                                         progress,
                                                     )
                                             }
+                                            // Complete beat: cookie
+                                            // indicator morphs download
+                                            // icon -> check at 100%.
+                                            state = UpdateUiState.Downloading(
+                                                current.info, 1f,
+                                            )
+                                            delay(750)
                                             if (Updater.signingCertMatches(
                                                     context,
                                                     apk,
@@ -6793,6 +7175,246 @@ private fun UpdateSheet(
                 }
             } else {
                 Spacer(Modifier.height(28.dp))
+            }
+        }
+    }
+}
+
+/**
+ * M3 Expressive download progress (v0.8.14): cookie shape-morph
+ * indicator (rotating scalloped blob, download icon morphs to a
+ * check at 100%), spring-animated percent, and a wave progress
+ * bar whose filled edge ripples while downloading and settles
+ * flat on completion. Indeterminate (progress < 0) shows the
+ * cookie + travelling wave without a percent.
+ */
+@Composable
+private fun DownloadProgressExpressive(
+    progress: Float,
+    sizeBytes: Long,
+    version: String,
+) {
+    val colors = MaterialTheme.colorScheme
+    val known = progress >= 0f
+    val complete = known && progress >= 1f
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (known) progress.coerceIn(0f, 1f) else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "downloadProgressSpring",
+    )
+    val transition = rememberInfiniteTransition(label = "downloadMotion")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "downloadCookieRotation",
+    )
+    val wavePhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "downloadWavePhase",
+    )
+    val cookieScale by animateFloatAsState(
+        targetValue = if (complete) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+        label = "downloadCookieScale",
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(
+            Modifier.size(64.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .graphicsLayer {
+                        rotationZ = if (complete) 0f else rotation
+                        scaleX = cookieScale
+                        scaleY = cookieScale
+                    }
+                    .background(
+                        if (complete) colors.primary else colors.primaryContainer,
+                        CookieShape,
+                    ),
+            )
+            AnimatedContent(
+                targetState = complete,
+                transitionSpec = {
+                    (scaleIn(
+                        spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
+                        initialScale = 0.4f,
+                    ) + fadeIn(effectsSpring()))
+                        .togetherWith(
+                            scaleOut(effectsSpring(), targetScale = 0.4f) +
+                                fadeOut(effectsSpring()),
+                        )
+                },
+                label = "downloadIconMorph",
+            ) { done ->
+                Icon(
+                    if (done) NitrogenIcons.Check else NitrogenIcons.Download,
+                    contentDescription = if (done) "Download complete" else "Downloading",
+                    tint = if (done) {
+                        colors.onPrimary
+                    } else {
+                        colors.onPrimaryContainer
+                    },
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                AnimatedContent(
+                    targetState = when {
+                        complete -> "Done"
+                        known -> "${(animatedProgress * 100).toInt()}%"
+                        else -> "Downloading"
+                    },
+                    transitionSpec = {
+                        (fadeIn(effectsSpring()) +
+                            slideInVertically(expressiveSpring()) { it / 3 })
+                            .togetherWith(fadeOut(effectsSpring()))
+                    },
+                    label = "downloadPercent",
+                    modifier = Modifier.weight(1f),
+                ) { text ->
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Text(
+                    if (sizeBytes > 0 && known) {
+                        "%.1f of %.1f MB".format(
+                            animatedProgress * sizeBytes / 1024.0 / 1024.0,
+                            sizeBytes / 1024.0 / 1024.0,
+                        )
+                    } else {
+                        "Keep the app open"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            WaveProgressBar(
+                progress = if (known) animatedProgress else -1f,
+                wavePhase = wavePhase,
+                complete = complete,
+            )
+        }
+    }
+    Text(
+        if (complete) {
+            "Download complete — opening the installer…"
+        } else {
+            "Downloading v$version — the installer opens " +
+                "automatically when it finishes."
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = colors.onSurfaceVariant,
+    )
+}
+
+/** Wave-edged progress bar: rippling fill while active, flat when done. */
+@Composable
+private fun WaveProgressBar(
+    progress: Float,
+    wavePhase: Float,
+    complete: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val track = colors.surfaceContainerHighest
+    val fill = colors.primary
+    val fillEnd = colors.tertiary
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(16.dp),
+    ) {
+        val radius = size.height / 2f
+        // Track
+        drawRoundRect(
+            color = track,
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+        )
+        val fraction = if (progress < 0f) {
+            // Indeterminate: travelling wave segment.
+            0.35f
+        } else {
+            progress.coerceIn(0f, 1f)
+        }
+        if (fraction <= 0f) return@Canvas
+        val startX = if (progress < 0f) {
+            ((wavePhase / (2 * Math.PI).toFloat()) * 1.4f - 0.2f) * size.width
+        } else {
+            0f
+        }
+        val endX = (startX + fraction * size.width).coerceAtMost(size.width)
+        val amplitude = if (complete) 0f else size.height * 0.16f
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(startX.coerceAtLeast(0f), radius)
+            val steps = 48
+            for (i in 0..steps) {
+                val x = startX + (endX - startX) * i / steps
+                val wave = kotlin.math.sin(
+                    wavePhase + x / size.width * (4 * Math.PI).toFloat(),
+                ) * amplitude
+                lineTo(x.coerceIn(0f, size.width), radius + wave)
+            }
+            lineTo(endX, size.height)
+            lineTo(startX.coerceAtLeast(0f), size.height)
+            close()
+        }
+        clipPath(
+            androidx.compose.ui.graphics.Path().apply {
+                addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        left = 0f, top = 0f,
+                        right = size.width, bottom = size.height,
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                            radius, radius,
+                        ),
+                    ),
+                )
+            },
+        ) {
+            drawPath(
+                path = path,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(fill, fillEnd),
+                    startX = 0f,
+                    endX = size.width,
+                ),
+            )
+            // Bright leading edge dot while downloading.
+            if (!complete && progress >= 0f) {
+                drawCircle(
+                    color = fillEnd,
+                    radius = radius * 0.55f,
+                    center = Offset(endX, radius),
+                )
             }
         }
     }
@@ -6943,6 +7565,7 @@ private fun UpdateDetails(info: UpdateInfo) {
             MetaChip(
                 NitrogenIcons.Update,
                 "v${info.version}",
+                index = 0,
             )
             MetaChip(
                 NitrogenIcons.Refresh,
@@ -6951,15 +7574,17 @@ private fun UpdateDetails(info: UpdateInfo) {
                 } else {
                     "Production"
                 },
+                index = 1,
             )
             info.asset?.let { asset ->
                 if (asset.abi.isNotBlank()) {
-                    MetaChip(NitrogenIcons.Bolt, asset.abi)
+                    MetaChip(NitrogenIcons.Bolt, asset.abi, index = 2)
                 }
                 if (asset.sizeBytes > 0) {
                     MetaChip(
                         NitrogenIcons.Download,
                         "%.1f MB".format(asset.sizeBytes / 1024.0 / 1024.0),
+                        index = 3,
                     )
                 }
             }

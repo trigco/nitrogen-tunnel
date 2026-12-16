@@ -38,7 +38,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -103,6 +105,80 @@ fun NitrogenLogoPremium(size: Dp = 46.dp, modifier: Modifier = Modifier) {
 fun NitrogenLogoMark(size: Dp = 46.dp, modifier: Modifier = Modifier) {
     Canvas(modifier.size(size)) {
         drawShieldN(markScale = 1.18f)
+    }
+}
+
+/** Connection motion states for [NitrogenLogoAnimated]. */
+enum class LogoMotion { Idle, Connecting, Connected, Error }
+
+/**
+ * Vector Shield N with connection motion (v0.8.14) — drawn paths
+ * only, no raster anywhere in the app:
+ *  - Connecting: the two shards breathe apart/together on a spring
+ *    cycle while the disc shows a rotating arc + pulse rings.
+ *  - Connected: shards settle together (expressive spring, slight
+ *    overshoot) and a soft shimmer sweeps the mark every few
+ *    seconds.
+ *  - Disconnect/Error: the same springs run in reverse back to the
+ *    resting mark.
+ * Infinite motion runs only while connecting/connected.
+ */
+@Composable
+fun NitrogenLogoAnimated(
+    size: Dp = 66.dp,
+    motion: LogoMotion = LogoMotion.Idle,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "logoMotion")
+    val breathe by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "logoShardBreathe",
+    )
+    val shimmerPhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "logoShimmer",
+    )
+    val settle by animateFloatAsState(
+        targetValue = when (motion) {
+            LogoMotion.Connected -> 1f
+            LogoMotion.Connecting -> 0.55f
+            LogoMotion.Error -> 0.25f
+            LogoMotion.Idle -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "logoSettle",
+    )
+    val spread = when (motion) {
+        LogoMotion.Connecting -> 0.35f + breathe * 0.65f
+        LogoMotion.Error -> 0.45f
+        else -> (1f - settle) * 0.35f
+    }
+    val logoScale = when (motion) {
+        LogoMotion.Connecting -> 0.97f + breathe * 0.05f
+        LogoMotion.Connected -> 1f + settle * 0.04f
+        else -> 1f
+    }
+    Canvas(
+        modifier.size(size).graphicsLayer {
+            scaleX = logoScale
+            scaleY = logoScale
+        },
+    ) {
+        drawShieldN(
+            markScale = 1.18f,
+            spread = spread,
+            shimmer = if (motion == LogoMotion.Connected) shimmerPhase else -1f,
+        )
     }
 }
 
@@ -284,15 +360,25 @@ private fun DrawScope.drawTileGloss() {
  * the centre. Two shard polygons with facet overlays, matching
  * res/drawable/ic_launcher_foreground.xml exactly.
  */
-private fun DrawScope.drawShieldN(markScale: Float) {
+private fun DrawScope.drawShieldN(
+    markScale: Float,
+    spread: Float = 0f,
+    shimmer: Float = -1f,
+) {
     val u = size.minDimension / 108f * markScale
     val cx = size.width / 2f
     val cy = size.height / 2f
     fun point(x: Float, y: Float) = Offset(cx + (x - 54f) * u, cy + (y - 54f) * u)
-    fun shard(points: List<Pair<Float, Float>>): Path {
+    // Shard separation: left shard slides down-left, right shard
+    // up-right, opening the N negative space while connecting.
+    fun shard(
+        points: List<Pair<Float, Float>>,
+        dx: Float = 0f,
+        dy: Float = 0f,
+    ): Path {
         val path = Path()
         points.forEachIndexed { index, (x, y) ->
-            val p = point(x, y)
+            val p = point(x + dx * spread, y + dy * spread)
             if (index == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
@@ -310,22 +396,49 @@ private fun DrawScope.drawShieldN(markScale: Float) {
     )
     val rightFacet = listOf(55f to 23f, 78f to 32f, 78f to 49f, 61f to 37f)
 
+    val leftPath = shard(left, dx = -5f, dy = 2.5f)
+    val rightPath = shard(right, dx = 5f, dy = -2.5f)
     drawPath(
-        path = shard(left),
+        path = leftPath,
         brush = Brush.linearGradient(
             colors = listOf(NitrogenBrand.MarkEmerald, Color(0xFF00C46A), Color(0xFF00A86B)),
             start = point(28f, 24f),
             end = point(58f, 80f),
         ),
     )
-    drawPath(path = shard(leftFacet), color = Color(0x33004D33))
+    drawPath(path = shard(leftFacet, dx = -5f, dy = 2.5f), color = Color(0x33004D33))
     drawPath(
-        path = shard(right),
+        path = rightPath,
         brush = Brush.linearGradient(
             colors = listOf(NitrogenBrand.MarkCyan, Color(0xFF00C2C8), Color(0xFF00B39A)),
             start = point(52f, 22f),
             end = point(80f, 74f),
         ),
     )
-    drawPath(path = shard(rightFacet), color = Color(0x40FFFFFF))
+    drawPath(path = shard(rightFacet, dx = 5f, dy = -2.5f), color = Color(0x40FFFFFF))
+    if (shimmer in 0f..1f) {
+        // Connected shimmer: a soft diagonal light band sweeping
+        // the mark, clipped to the two shards. Alpha envelopes so
+        // it fades in/out instead of popping at the loop point.
+        val band = (shimmer * 1.5f - 0.25f) * size.width
+        val alpha = kotlin.math.sin(shimmer * Math.PI).toFloat() * 0.28f
+        if (alpha > 0.01f) {
+            val clip = Path().apply {
+                op(leftPath, rightPath, PathOperation.Union)
+            }
+            clipPath(clip) {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = alpha),
+                            Color.Transparent,
+                        ),
+                        start = Offset(band - size.width * 0.22f, size.height),
+                        end = Offset(band + size.width * 0.22f, 0f),
+                    ),
+                )
+            }
+        }
+    }
 }

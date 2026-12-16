@@ -146,3 +146,46 @@ func TestExpiredRefused(t *testing.T) {
 		t.Fatalf("expired: %d", code)
 	}
 }
+
+func TestHwidBindingEnforced(t *testing.T) {
+	s, token := testStore(t)
+	key := make([]byte, 32)
+	rand.Read(key)
+	id := "np_hwidprofile123456"
+	hwid := "0123456789ABCDEF0123456789ABCDEF"
+	if code, resp := post(t, s.handleRegister, "/keyapi/v1/profiles",
+		map[string]any{"profileId": id, "key": b64(key),
+			"boundHwid": "0123-4567-89ab-cdef-0123-4567-89ab-cdef"}, token); code != 200 {
+		t.Fatalf("register bound: %d %v", code, resp)
+	}
+	device, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	spki, _ := x509.MarshalPKIXPublicKey(&device.PublicKey)
+	fetch := func(hw string) int {
+		nonce := make([]byte, 32)
+		rand.Read(nonce)
+		ts := time.Now().UnixMilli()
+		compact, _ := normalizeHwid(hw)
+		digest := sha256.Sum256(fetchMessageHwid(id, b64(nonce), ts, "clean", compact))
+		sig, _ := ecdsa.SignASN1(rand.Reader, device, digest[:])
+		code, _ := post(t, s.handleFetch, "/keyapi/v1/fetch", map[string]any{
+			"profileId": id, "devicePub": b64(spki), "nonce": b64(nonce),
+			"timestamp": ts, "signature": b64(sig), "signals": "clean",
+			"hwid": hw}, "")
+		return code
+	}
+	if code := fetch("FEDCBA9876543210FEDCBA9876543210"); code != 403 {
+		t.Fatalf("wrong hwid: %d", code)
+	}
+	if code := fetch(""); code != 403 {
+		t.Fatalf("empty hwid on bound profile: %d", code)
+	}
+	if code := fetch(hwid); code != 200 {
+		t.Fatalf("right hwid: %d", code)
+	}
+	// Invalid HWID at register is refused.
+	if code, _ := post(t, s.handleRegister, "/keyapi/v1/profiles",
+		map[string]any{"profileId": "np_hwidbadprofile12", "key": b64(key),
+			"boundHwid": "xyz"}, token); code != 400 {
+		t.Fatalf("bad boundHwid register: %d", code)
+	}
+}

@@ -47,6 +47,7 @@ class ProfileStore(context: Context) {
         val note = stringPreferencesKey("note")
         val expiresAt = longPreferencesKey("expires_at")
         val serverProfileId = stringPreferencesKey("server_profile_id")
+        val boundHwid = stringPreferencesKey("bound_hwid")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
@@ -75,6 +76,7 @@ class ProfileStore(context: Context) {
             note = prefs[Keys.note] ?: "",
             expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
             serverProfileId = prefs[Keys.serverProfileId] ?: "",
+            boundHwid = prefs[Keys.boundHwid] ?: "",
         )
     }
 
@@ -95,6 +97,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.note] = profile.note
             prefs[Keys.expiresAt] = profile.expiresAtEpochMs
             prefs[Keys.serverProfileId] = profile.serverProfileId
+            prefs[Keys.boundHwid] = profile.boundHwid
         }
     }
 

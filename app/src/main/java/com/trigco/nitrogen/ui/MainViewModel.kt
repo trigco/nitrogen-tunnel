@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.trigco.nitrogen.core.GoTunnelEngine
+import com.trigco.nitrogen.data.DeviceHwid
+import com.trigco.nitrogen.data.Hwid
 import com.trigco.nitrogen.data.ProfileStore
 import com.trigco.nitrogen.core.TunnelEngine
 import com.trigco.nitrogen.core.TunnelState
@@ -289,6 +291,18 @@ class MainViewModel(
     }
 
     fun toggleConnection() {
+        if (!Hwid.matches(
+                _profile.value.boundHwid,
+                DeviceHwid.current(getApplication()),
+            ) &&
+            status.value.state != TunnelState.CONNECTED &&
+            status.value.state != TunnelState.CONNECTING
+        ) {
+            com.trigco.nitrogen.core.AppLog.add(
+                "profile", "Connect refused: HWID mismatch",
+            )
+            return
+        }
         if (_profile.value.isExpired() &&
             status.value.state != TunnelState.CONNECTED &&
             status.value.state != TunnelState.CONNECTING

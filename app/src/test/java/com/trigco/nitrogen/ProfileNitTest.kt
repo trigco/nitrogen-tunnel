@@ -102,26 +102,25 @@ class ProfileNitTest {
     @Test
     fun tamperedLockedFileRejected() {
         val bytes = ProfileNit.encode(profile, locked = true)
-        val text = bytes.toString(Charsets.UTF_8)
-        // Flip a character inside the ciphertext.
-        val marker = "\"ciphertext\": \""
-        val start = text.indexOf(marker) + marker.length
-        val flipped = if (text[start] == 'A') 'B' else 'A'
-        val tampered = text.substring(0, start) + flipped +
-            text.substring(start + 1)
+        // Binary v4: flip a ciphertext byte (last byte = GCM tag).
+        val tampered = bytes.copyOf()
+        tampered[tampered.lastIndex] =
+            (tampered[tampered.lastIndex].toInt() xor 1).toByte()
         try {
-            ProfileNit.decode(tampered.toByteArray(Charsets.UTF_8))
+            ProfileNit.decode(tampered)
             fail("expected NitException for tampered ciphertext")
         } catch (_: ProfileNit.NitException) {
             // expected
         }
-        // Flipping the kind header also fails (AAD binds the kind).
-        val kindFlipped = text.replace("locked-appkey", "locked-password")
+        // Flipping a header/padding byte also fails: the whole
+        // prefix is GCM additional authenticated data.
+        val headerTampered = bytes.copyOf()
+        headerTampered[10] = (headerTampered[10].toInt() xor 1).toByte()
         try {
-            ProfileNit.decode(kindFlipped.toByteArray(Charsets.UTF_8), "whatever")
-            fail("expected rejection for tampered kind")
+            ProfileNit.decode(headerTampered)
+            fail("expected rejection for tampered header")
         } catch (_: Exception) {
-            // NitException or WrongPasswordException: either is a rejection
+            // NitException (AAD) — either way a rejection
         }
     }
 

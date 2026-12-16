@@ -71,11 +71,15 @@ object ServerKeyClient {
     fun newKey(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
 
     /** Register a fresh profile key with the server (owner admin token). */
-    fun register(adminToken: String, profileId: String, key: ByteArray, expiresAtEpochMs: Long) {
+    fun register(
+        adminToken: String, profileId: String, key: ByteArray,
+        expiresAtEpochMs: Long, boundHwid: String = "",
+    ) {
         val body = JSONObject()
             .put("profileId", profileId)
             .put("key", b64(key))
             .put("expiresAtEpochMs", expiresAtEpochMs)
+            .put("boundHwid", Hwid.normalize(boundHwid).orEmpty())
         val (code, resp) = post("$BASE/profiles", body, adminToken)
         if (code != 200) throw ServerKeyException(
             resp.optString("error", "Server registration failed ($code)."))
@@ -91,7 +95,10 @@ object ServerKeyClient {
         val nonceB64 = b64(nonce)
         val timestamp = System.currentTimeMillis()
         val signals = collectSignals(context)
-        val message = "nitrogen-fetch|$profileId|$nonceB64|$timestamp|$signals"
+        // HWID inside the signed message (v0.8.14): server enforces
+        // HWID binding and it cannot be swapped in transit.
+        val hwid = DeviceHwid.current(context)
+        val message = "nitrogen-fetch|$profileId|$nonceB64|$timestamp|$signals|$hwid"
         val signature = sign(message.toByteArray(Charsets.UTF_8))
         val integrity = integrityToken(context, profileId, nonce)
         val body = JSONObject()
@@ -102,6 +109,7 @@ object ServerKeyClient {
             .put("signature", b64(signature))
             .put("signals", signals)
             .put("integrityToken", integrity)
+            .put("hwid", hwid)
         val (code, resp) = post("$BASE/fetch", body, null)
         if (code != 200) throw ServerKeyException(
             when (resp.optString("error")) {
@@ -109,6 +117,9 @@ object ServerKeyClient {
                 "profile expired" -> "This profile expired (server time)."
                 "profile is bound to another device" ->
                     "This profile is bound to another device and cannot be used here."
+                "hwid mismatch" ->
+                    "This profile is bound to a different device (HWID mismatch) " +
+                        "and cannot be used here."
                 "unknown profile" -> "Server does not know this profile."
                 else -> resp.optString("error", "Key fetch failed ($code).")
             })

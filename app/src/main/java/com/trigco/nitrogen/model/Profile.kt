@@ -68,6 +68,13 @@ data class TunnelProfile(
     val expiresAtEpochMs: Long = 0,
     /** Server-locked profile id; key lives on key service, "" = not server-locked. */
     val serverProfileId: String = "",
+    /**
+     * HWID this profile is bound to (compact 32-hex, see Hwid);
+     * "" = works on any device. Import/connect refuse a mismatch.
+     * Changes on factory reset, so bound profiles must be
+     * re-exported after one.
+     */
+    val boundHwid: String = "",
 ) {
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtEpochMs > 0 && nowMs > expiresAtEpochMs

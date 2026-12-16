@@ -14,9 +14,9 @@
 // never stored, only its SHA-256 hash.
 //
 // Endpoints (behind Cloudflare at apk.nitrogen.bond/keyapi/):
-//   POST /keyapi/v1/profiles  admin: register {profileId,key,expiresAtEpochMs}
+//   POST /keyapi/v1/profiles  admin: register {profileId,key,expiresAtEpochMs,boundHwid?}
 //   POST /keyapi/v1/revoke    admin: {profileId}
-//   POST /keyapi/v1/fetch     device: {profileId,devicePub,nonce,timestamp,signature}
+//   POST /keyapi/v1/fetch     device: {profileId,devicePub,nonce,timestamp,signature,hwid?}
 //   GET  /keyapi/v1/health
 package main
 
@@ -65,6 +65,9 @@ type Record struct {
 	KeyEnc     string `json:"keyEnc"` // b64 iv|ciphertext under master key
 	ExpiresAt  int64  `json:"expiresAtEpochMs"`
 	DeviceHash string `json:"deviceHash,omitempty"`
+	// SHA-256 hex of the bound HWID (compact form); "" = unbound.
+	// The HWID itself is never stored.
+	BoundHwidHash string `json:"boundHwidHash,omitempty"`
 	Revoked    bool   `json:"revoked,omitempty"`
 	CreatedAt  int64  `json:"createdAtEpochMs"`
 }
@@ -247,6 +250,34 @@ func validID(id string) bool {
 	return true
 }
 
+// normalizeHwid strips grouping and uppercases; returns "" for
+// empty input and ok=false for anything that is not 32 hex chars.
+func normalizeHwid(raw string) (string, bool) {
+	var b strings.Builder
+	for _, c := range strings.ToUpper(raw) {
+		if c == '-' || c == ' ' || c == '\t' {
+			continue
+		}
+		if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F') {
+			return "", false
+		}
+		b.WriteRune(c)
+	}
+	out := b.String()
+	if out == "" {
+		return "", true
+	}
+	if len(out) != 32 {
+		return "", false
+	}
+	return out, true
+}
+
+func hwidHash(compact string) string {
+	sum := sha256.Sum256([]byte("nitrogen-hwid|" + compact))
+	return hex.EncodeToString(sum[:])
+}
+
 func (s *Store) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !s.isAdmin(r) {
 		writeJSON(w, 401, map[string]string{"error": "admin token required"})
@@ -256,9 +287,15 @@ func (s *Store) handleRegister(w http.ResponseWriter, r *http.Request) {
 		ProfileID string `json:"profileId"`
 		Key       string `json:"key"`
 		ExpiresAt int64  `json:"expiresAtEpochMs"`
+		BoundHwid string `json:"boundHwid,omitempty"`
 	}
 	if err := readJSON(r, &req); err != nil || !validID(req.ProfileID) {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	boundHwid, hwidOK := normalizeHwid(req.BoundHwid)
+	if !hwidOK {
+		writeJSON(w, 400, map[string]string{"error": "boundHwid must be a 32-hex HWID"})
 		return
 	}
 	key, err := unb64(req.Key)
@@ -279,10 +316,14 @@ func (s *Store) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": "profile id already registered"})
 		return
 	}
-	s.records[req.ProfileID] = &Record{
+	rec := &Record{
 		KeyEnc: b64(append(iv, ct...)), ExpiresAt: req.ExpiresAt,
 		CreatedAt: time.Now().UnixMilli(),
 	}
+	if boundHwid != "" {
+		rec.BoundHwidHash = hwidHash(boundHwid)
+	}
+	s.records[req.ProfileID] = rec
 	if err := s.saveLocked(); err != nil {
 		writeJSON(w, 500, map[string]string{"error": "save failed"})
 		return
@@ -320,6 +361,12 @@ func fetchMessage(profileID, nonce string, timestamp int64, signals string) []by
 	return []byte(fmt.Sprintf("nitrogen-fetch|%s|%s|%d|%s", profileID, nonce, timestamp, signals))
 }
 
+// fetchMessageHwid is the v0.8.14 signed message: the device HWID
+// is inside the signature, so it cannot be swapped in transit.
+func fetchMessageHwid(profileID, nonce string, timestamp int64, signals, hwid string) []byte {
+	return []byte(fmt.Sprintf("nitrogen-fetch|%s|%s|%d|%s|%s", profileID, nonce, timestamp, signals, hwid))
+}
+
 func (s *Store) audit(event string, fields map[string]any) {
 	fields["event"] = event
 	fields["time"] = time.Now().UnixMilli()
@@ -349,6 +396,7 @@ func (s *Store) handleFetch(w http.ResponseWriter, r *http.Request) {
 		Signature string `json:"signature"` // b64 ECDSA-SHA256 ASN.1
 		Signals   string `json:"signals"`
 		Integrity string `json:"integrityToken"`
+		Hwid      string `json:"hwid,omitempty"`
 	}
 	if err := readJSON(r, &req); err != nil || !validID(req.ProfileID) {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
@@ -384,8 +432,20 @@ func (s *Store) handleFetch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "bad signature"})
 		return
 	}
-	digest := sha256.Sum256(fetchMessage(req.ProfileID, req.Nonce, req.Timestamp, req.Signals))
-	if !ecdsa.VerifyASN1(ecPub, digest[:], sig) {
+	hwid, hwidOK := normalizeHwid(req.Hwid)
+	if !hwidOK {
+		writeJSON(w, 400, map[string]string{"error": "bad hwid"})
+		return
+	}
+	digest := sha256.Sum256(fetchMessageHwid(req.ProfileID, req.Nonce, req.Timestamp, req.Signals, hwid))
+	sigOK := ecdsa.VerifyASN1(ecPub, digest[:], sig)
+	if !sigOK && hwid == "" {
+		// Legacy clients (pre-v0.8.14) sign without HWID. Safe:
+		// a HWID-bound record still refuses an empty HWID below.
+		legacy := sha256.Sum256(fetchMessage(req.ProfileID, req.Nonce, req.Timestamp, req.Signals))
+		sigOK = ecdsa.VerifyASN1(ecPub, legacy[:], sig)
+	}
+	if !sigOK {
 		writeJSON(w, 401, map[string]string{"error": "signature verification failed"})
 		return
 	}
@@ -444,6 +504,14 @@ func (s *Store) handleFetch(w http.ResponseWriter, r *http.Request) {
 	if rec.ExpiresAt > 0 && now > rec.ExpiresAt {
 		s.mu.Unlock()
 		writeJSON(w, 403, map[string]string{"error": "profile expired"})
+		return
+	}
+	if rec.BoundHwidHash != "" &&
+		(hwid == "" || subtle.ConstantTimeCompare(
+			[]byte(rec.BoundHwidHash), []byte(hwidHash(hwid))) != 1) {
+		s.audit("fetch_refused_hwid", map[string]any{"profileId": req.ProfileID, "ip": ip})
+		s.mu.Unlock()
+		writeJSON(w, 403, map[string]string{"error": "hwid mismatch"})
 		return
 	}
 	if rec.DeviceHash == "" {
