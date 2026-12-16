@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "bug", "title": "Custom-named .nit imports", "body": ".nit files with custom names now import correctly."},
-                  {"icon": "update", "title": "Reliable first-tap import", "body": "Importing now works reliably on the first tap."},
+                  {"icon": "split", "title": "Records + resolvers together", "body": "Records and resolvers are now together in one place."},
+                  {"icon": "speed", "title": "Per-record speed fixed", "body": "Per-record speed readings have been fixed."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
