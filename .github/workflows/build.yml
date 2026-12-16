@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "split", "title": "Records + resolvers together", "body": "Records and resolvers are now together in one place."},
-                  {"icon": "speed", "title": "Per-record speed fixed", "body": "Per-record speed readings have been fixed."},
+                  {"icon": "palette", "title": "Rich dynamic color", "body": "Dynamic color is now richer across the app."},
+                  {"icon": "sparkles", "title": "Note fits the sheet", "body": "Profile notes now fit neatly in the sheet."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
