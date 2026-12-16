@@ -1446,7 +1446,6 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
  * ate half the Records screen before the first tile; this keeps
  * the header to one row on every tab.
  */
-@Composable
 /** Sandboxed note renderer: HTML/CSS/JS, no bridge, no network/file. */
 @Composable
 private fun ProfileNoteView(note: String, modifier: Modifier = Modifier) {
