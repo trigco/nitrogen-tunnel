@@ -68,6 +68,26 @@ object ProfileNit {
     const val MIN_FORMAT_VERSION = 1
     const val MAX_FILE_BYTES = 1024 * 1024
 
+    /**
+     * Custom export file name (v0.8.19): strip path separators and
+     * characters filesystems/providers reject, enforce the .nit
+     * extension, fall back to [fallback] when nothing usable is
+     * left. Bangla/other Unicode letters are kept.
+     */
+    fun sanitizeExportFileName(input: String, fallback: String): String {
+        var name = input.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\u0000-\\u001F<>:|?*\"\\\\]"), "-")
+            .trim()
+        if (name.endsWith(".nit", ignoreCase = true)) {
+            name = name.dropLast(4)
+        }
+        name = name.trim('.', ' ', '-')
+        if (name.isEmpty()) return fallback
+        return name.take(80).trim('.', ' ', '-') + ".nit"
+    }
+
     private const val KIND_PLAIN = "plain"
     private const val KIND_LOCKED_APPKEY = "locked-appkey"
     private const val KIND_LOCKED_PASSWORD = "locked-password"

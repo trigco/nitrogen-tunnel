@@ -1168,9 +1168,6 @@ fun NitrogenApp(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var tab by remember { mutableIntStateOf(0) }
-    LaunchedEffect(PendingNitImport.bytes) {
-        if (PendingNitImport.bytes != null) tab = 3
-    }
     val profile by viewModel.profile.collectAsState()
     val socksStatus by viewModel.status.collectAsState()
     val vpnStatus by NitrogenVpnService.status.collectAsState()
@@ -1366,6 +1363,20 @@ fun NitrogenApp(
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
 
+    // .nit import (v0.8.19): sheet over Home, immediately — skip
+    // the launch animation and any open overlay so a cold-start
+    // file tap loads smoothly on the first screen.
+    val pendingImportEvent = PendingNitImport.event
+    LaunchedEffect(pendingImportEvent?.id) {
+        if (pendingImportEvent != null) {
+            tab = 0
+            showLaunch = false
+            showAddProfile = false
+            showHotspot = false
+            showUpdateSheet = false
+        }
+    }
+
     // Tile / launcher-shortcut actions (v0.8.16), parked by
     // MainActivity in PendingAppAction. Connect/Add-Profile wait for
     // the saved profile to load so a cold start never races
@@ -1425,6 +1436,7 @@ fun NitrogenApp(
     var autoUpdateShown by remember { mutableStateOf(false) }
     LaunchedEffect(availableUpdate, showLaunch, status.state) {
         if (availableUpdate != null &&
+            PendingNitImport.event == null &&
             !showLaunch &&
             !autoUpdateShown &&
             !showUpdateSheet &&
@@ -1601,6 +1613,35 @@ fun NitrogenApp(
             onInstallLaunched = {
                 installLaunched = true
                 availableUpdate = null
+            },
+        )
+    }
+    pendingImportEvent?.let { event ->
+        ImportProfileSheet(
+            event = event,
+            onDismiss = { PendingNitImport.consume(event.id) },
+            onImported = { imported ->
+                disconnectIfConnected()
+                viewModel.importProfile(imported)
+                AppLog.add(
+                    "profile",
+                    if (imported.locked) {
+                        "Imported locked profile (details hidden)"
+                    } else {
+                        "Imported plain profile"
+                    },
+                )
+                appScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        if (imported.locked) {
+                            "Locked profile imported — tap Connect"
+                        } else {
+                            "Profile imported: ${imported.name}"
+                        },
+                        withDismissAction = true,
+                    )
+                }
             },
         )
     }
@@ -2036,9 +2077,440 @@ private fun ResolverProviderIcon(name: String, group: String, modifier: Modifier
     }
 }
 
-/** .nit bytes arriving via open-with intent, consumed in Settings. */
+/**
+ * .nit import queue (v0.8.19). Open-with / share / manual picks all
+ * post here; NitrogenApp opens [ImportProfileSheet] over Home.
+ * Process-level state + monotonic id: a cold-start intent posted
+ * before composition is never lost, and a second file tapped while
+ * the sheet is open replaces the first instead of being dropped.
+ */
 object PendingNitImport {
-    var bytes by mutableStateOf<ByteArray?>(null)
+    data class Event(
+        val id: Long,
+        val bytes: ByteArray?,
+        val fileName: String?,
+        val error: String?,
+    )
+
+    var event by mutableStateOf<Event?>(null)
+        private set
+    private var nextId = 0L
+
+    fun post(bytes: ByteArray, fileName: String? = null) {
+        event = Event(++nextId, bytes, fileName, null)
+    }
+
+    fun postError(fileName: String?, message: String) {
+        event = Event(++nextId, null, fileName, message)
+    }
+
+    fun consume(id: Long) {
+        if (event?.id == id) event = null
+    }
+}
+
+private sealed interface ImportPhase {
+    data object Loading : ImportPhase
+    data class Preview(
+        val meta: ProfileNit.Meta,
+        val profile: TunnelProfile?,
+    ) : ImportPhase
+    data class Password(val meta: ProfileNit.Meta) : ImportPhase
+    data class Busy(val message: String) : ImportPhase
+    data object Success : ImportPhase
+    data class Failed(
+        val message: String,
+        val note: String = "",
+        val expiresAtEpochMs: Long = 0L,
+    ) : ImportPhase
+}
+
+/**
+ * Expressive import sheet over Home (v0.8.19): note (Bangla in
+ * Baloo Da 2 via [ProfileNoteView]), kind/expiry/HWID pills,
+ * password field when needed, progress + success animation.
+ * All parsing (incl. 600k-iteration PBKDF2) runs off the main
+ * thread — previously decode ran on the UI thread in Settings and
+ * froze the app for seconds on password profiles.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun ImportProfileSheet(
+    event: PendingNitImport.Event,
+    onDismiss: () -> Unit,
+    onImported: (TunnelProfile) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var phase by remember(event.id) {
+        mutableStateOf<ImportPhase>(ImportPhase.Loading)
+    }
+    var password by remember(event.id) { mutableStateOf("") }
+    var passwordError by remember(event.id) { mutableStateOf<String?>(null) }
+
+    fun fail(e: Exception) {
+        phase = when (e) {
+            is ProfileNit.ExpiredException -> ImportPhase.Failed(
+                "This profile expired on " +
+                    formatExpiry(e.expiresAtEpochMs) +
+                    " and cannot be imported or used to connect.",
+                note = e.note,
+                expiresAtEpochMs = e.expiresAtEpochMs,
+            )
+            else -> ImportPhase.Failed(
+                e.message ?: "Import failed.",
+            )
+        }
+        AppLog.add("profile", "Import failed: ${e.message}")
+    }
+
+    suspend fun succeed(profile: TunnelProfile) {
+        onImported(profile)
+        phase = ImportPhase.Success
+        delay(1150)
+        onDismiss()
+    }
+
+    // First parse: peek meta instantly, decode plain/locked in the
+    // background; password/server wait for the user's tap.
+    LaunchedEffect(event.id) {
+        val bytes = event.bytes
+        if (bytes == null) {
+            phase = ImportPhase.Failed(
+                event.error ?: "That file is not a Nitrogen .nit profile.",
+            )
+            return@LaunchedEffect
+        }
+        try {
+            val meta = withContext(Dispatchers.Default) {
+                ProfileNit.peekMeta(bytes)
+            }
+            when (meta.kind) {
+                ProfileNit.Kind.LOCKED_PASSWORD ->
+                    phase = ImportPhase.Password(meta)
+                ProfileNit.Kind.LOCKED_SERVER ->
+                    phase = ImportPhase.Preview(meta, null)
+                else -> {
+                    val profile = withContext(Dispatchers.Default) {
+                        ProfileNit.decode(
+                            bytes,
+                            deviceHwid = DeviceHwid.current(context),
+                        )
+                    }
+                    phase = ImportPhase.Preview(meta, profile)
+                }
+            }
+        } catch (e: Exception) {
+            fail(e)
+        }
+    }
+
+    fun importNow() {
+        val bytes = event.bytes ?: return
+        val current = phase
+        scope.launch {
+            try {
+                when {
+                    current is ImportPhase.Preview &&
+                        current.profile != null ->
+                        succeed(current.profile)
+                    current is ImportPhase.Preview -> {
+                        // Server-locked: fetch key, then decode.
+                        if (!Hwid.matches(
+                                current.meta.boundHwid,
+                                DeviceHwid.current(context),
+                            )
+                        ) {
+                            fail(ProfileNit.HwidMismatchException())
+                            return@launch
+                        }
+                        phase = ImportPhase.Busy(
+                            "Fetching profile key from server…",
+                        )
+                        val key = ServerKeyClient.cachedKey(
+                            context, current.meta.profileId,
+                        ) ?: withContext(Dispatchers.IO) {
+                            ServerKeyClient.fetchKey(
+                                context, current.meta.profileId,
+                            )
+                        }
+                        val profile = withContext(Dispatchers.Default) {
+                            ProfileNit.decodeServer(
+                                bytes, key, DeviceHwid.current(context),
+                            )
+                        }
+                        key.fill(0)
+                        succeed(profile)
+                    }
+                    current is ImportPhase.Password -> {
+                        phase = ImportPhase.Busy("Unlocking profile…")
+                        try {
+                            val profile = withContext(Dispatchers.Default) {
+                                ProfileNit.decode(
+                                    bytes, password,
+                                    DeviceHwid.current(context),
+                                )
+                            }
+                            password = ""
+                            succeed(profile)
+                        } catch (_: ProfileNit.WrongPasswordException) {
+                            passwordError = "Wrong password. Try again."
+                            phase = current
+                            AppLog.add(
+                                "profile", "Locked import: wrong password",
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            } catch (e: Exception) {
+                fail(e)
+            }
+        }
+    }
+
+    @Composable
+    fun MetaPills(meta: ProfileNit.Meta) {
+        val kindLabel = when (meta.kind) {
+            ProfileNit.Kind.PLAIN -> "Plain profile"
+            ProfileNit.Kind.LOCKED_APPKEY -> "Locked profile"
+            ProfileNit.Kind.LOCKED_PASSWORD -> "Locked · password"
+            ProfileNit.Kind.LOCKED_SERVER -> "Locked · server"
+        }
+        val expiryLabel = if (meta.expiresAtEpochMs <= 0L) {
+            "Never expires"
+        } else {
+            val remaining = meta.expiresAtEpochMs -
+                System.currentTimeMillis()
+            if (remaining <= 0L) {
+                "Expired"
+            } else {
+                "Valid ${ExportDuration.label(remaining)} more"
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MetaChip(NitrogenIcons.Lock, kindLabel, index = 0)
+            MetaChip(NitrogenIcons.Sparkles, expiryLabel, index = 1)
+            if (meta.expiresAtEpochMs > 0L) {
+                MetaChip(
+                    NitrogenIcons.Info,
+                    "Expires ${formatExpiry(meta.expiresAtEpochMs)}",
+                    index = 2,
+                )
+            }
+            MetaChip(
+                NitrogenIcons.Shield,
+                if (meta.boundHwid.isNotBlank()) {
+                    "Bound to one device (HWID)"
+                } else {
+                    "Any device"
+                },
+                index = 3,
+            )
+            event.fileName?.takeIf { it.isNotBlank() }?.let { name ->
+                MetaChip(NitrogenIcons.Import, name, index = 4)
+            }
+        }
+    }
+
+    val sheetMaxHeight =
+        (LocalConfiguration.current.screenHeightDp * 0.92f).dp
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+        ),
+        shape = RoundedCornerShape(
+            topStart = LocalPresetPersonality.current.cardRadius(32.dp),
+            topEnd = LocalPresetPersonality.current.cardRadius(32.dp),
+        ),
+        containerColor = colors.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = sheetMaxHeight)
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                NitrogenLogoPremium(52.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when (phase) {
+                            is ImportPhase.Success -> "Profile imported"
+                            is ImportPhase.Failed -> "Couldn't import"
+                            else -> "Import profile"
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        when (val p = phase) {
+                            is ImportPhase.Preview ->
+                                if (p.profile?.locked == true ||
+                                    p.meta.kind != ProfileNit.Kind.PLAIN
+                                ) {
+                                    "Locked profile — settings stay hidden"
+                                } else {
+                                    p.profile?.let {
+                                        "${it.name} · ${it.domain}"
+                                    } ?: "Review and import"
+                                }
+                            is ImportPhase.Password ->
+                                "This profile needs its password"
+                            is ImportPhase.Success ->
+                                "Ready — tap Connect on Home"
+                            is ImportPhase.Failed ->
+                                "Nothing was changed"
+                            else -> "Reading profile file…"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                AnimatedContent(
+                    targetState = phase,
+                    transitionSpec = {
+                        (fadeIn(effectsSpring()) +
+                            slideInVertically(expressiveSpring()) {
+                                it / 10
+                            } +
+                            scaleIn(
+                                expressiveSpring(),
+                                initialScale = 0.98f,
+                            )).togetherWith(fadeOut(effectsSpring()))
+                    },
+                    contentKey = { it::class },
+                    label = "importPhase",
+                ) { current ->
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        when (current) {
+                            is ImportPhase.Loading,
+                            is ImportPhase.Busy -> {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(14.dp),
+                                ) {
+                                    MorphingLoadingIndicator(size = 46.dp)
+                                    Text(
+                                        (current as? ImportPhase.Busy)
+                                            ?.message
+                                            ?: "Reading profile file…",
+                                        style = MaterialTheme.typography
+                                            .bodyLarge,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            is ImportPhase.Preview -> {
+                                MetaPills(current.meta)
+                                ProfileNoteView(current.meta.note)
+                                Text(
+                                    "Importing replaces your current " +
+                                        "profile and disconnects if " +
+                                        "connected.",
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            is ImportPhase.Password -> {
+                                MetaPills(current.meta)
+                                ProfileNoteView(current.meta.note)
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = {
+                                        password = it
+                                        passwordError = null
+                                    },
+                                    label = { Text("Password") },
+                                    singleLine = true,
+                                    isError = passwordError != null,
+                                    supportingText = passwordError?.let {
+                                        { Text(it) }
+                                    },
+                                    visualTransformation =
+                                        PasswordVisualTransformation(),
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            is ImportPhase.Success -> {
+                                Box(
+                                    Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    IconBadge(
+                                        NitrogenIcons.CheckCircle,
+                                        size = 76.dp,
+                                        shapeKey = "import-success",
+                                    )
+                                }
+                            }
+                            is ImportPhase.Failed -> {
+                                Text(
+                                    current.message,
+                                    style = MaterialTheme.typography
+                                        .bodyLarge,
+                                    color = colors.error,
+                                )
+                                ProfileNoteView(current.note)
+                            }
+                        }
+                    }
+                }
+            }
+            when (phase) {
+                is ImportPhase.Preview, is ImportPhase.Password -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PillButton(
+                            text = "Cancel",
+                            kind = PillKind.Outlined,
+                            height = 54.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = onDismiss,
+                        )
+                        PillButton(
+                            text = "Import",
+                            icon = NitrogenIcons.Import,
+                            height = 54.dp,
+                            modifier = Modifier.weight(1.4f),
+                            enabled = phase !is ImportPhase.Password ||
+                                password.isNotEmpty(),
+                            onClick = ::importNow,
+                        )
+                    }
+                }
+                is ImportPhase.Failed -> PillButton(
+                    text = "OK",
+                    icon = NitrogenIcons.Check,
+                    height = 54.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                )
+                else -> Unit
+            }
+        }
+    }
 }
 
 @Composable
@@ -6103,10 +6575,6 @@ private fun ProfileFileCard(
     var exportPassword by remember { mutableStateOf("") }
     var pendingSave by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
 
-    var pendingPasswordBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var importPassword by remember { mutableStateOf("") }
-    var passwordError by remember { mutableStateOf<String?>(null) }
-    var pendingImport by remember { mutableStateOf<TunnelProfile?>(null) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
     var exportNote by remember { mutableStateOf("") }
     // Duration: preset index into ExportDuration.presets, or -1 for
@@ -6116,6 +6584,10 @@ private fun ProfileFileCard(
     var exportCustomHours by remember { mutableStateOf("0") }
     var exportCustomMinutes by remember { mutableStateOf("0") }
     var exportBindHwid by remember { mutableStateOf("") }
+    // Custom export file name (v0.8.19): suggested per kind, user
+    // editable, .nit enforced by ProfileNit.sanitizeExportFileName.
+    var exportFileNameInput by remember { mutableStateOf("") }
+    var exportFileNameEdited by remember { mutableStateOf(false) }
     fun exportDurationMs(): Long = if (exportDurationPreset >= 0) {
         ExportDuration.presets[exportDurationPreset].durationMs
     } else {
@@ -6127,58 +6599,34 @@ private fun ProfileFileCard(
     }
     fun exportExpiryMs(): Long =
         ExportDuration.expiryMs(System.currentTimeMillis(), exportDurationMs())
-    var expiredNote by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    // Manual pick routes to the same Home import sheet as
+    // open-with (v0.8.19) — no Settings dialogs, no main-thread
+    // decode freeze.
     fun handleImportBytes(bytes: ByteArray) {
-        try {
-            pendingImport = ProfileNit.decode(bytes, deviceHwid = DeviceHwid.current(context))
-        } catch (e: ProfileNit.ServerKeyRequiredException) {
-            if (!Hwid.matches(e.boundHwid, DeviceHwid.current(context))) {
-                statusMessage = ProfileNit.HwidMismatchException().message
-                AppLog.add("profile", "Import refused: HWID mismatch (server)")
-                return
-            }
-            statusMessage = "Fetching profile key from server…"
-            scope.launch {
-                try {
-                    val key = ServerKeyClient.cachedKey(context, e.profileId)
-                        ?: withContext(Dispatchers.IO) {
-                            ServerKeyClient.fetchKey(context, e.profileId)
-                        }
-                    pendingImport = ProfileNit.decodeServer(bytes, key, DeviceHwid.current(context))
-                    key.fill(0)
-                    statusMessage = null
-                } catch (ex: ProfileNit.ExpiredException) {
-                    expiredNote = ex.note to ex.expiresAtEpochMs
-                } catch (ex: Exception) {
-                    statusMessage = ex.message ?: "Server key fetch failed."
-                    AppLog.add("profile", "Server import failed: ${ex.message}")
-                }
-            }
-        } catch (e: ProfileNit.HwidMismatchException) {
-            statusMessage = e.message
-            AppLog.add("profile", "Import refused: HWID mismatch")
-        } catch (_: ProfileNit.PasswordRequiredException) {
-            pendingPasswordBytes = bytes; importPassword = ""; passwordError = null
-        } catch (e: ProfileNit.ExpiredException) {
-            expiredNote = e.note to e.expiresAtEpochMs
-        } catch (e: Exception) {
-            statusMessage = e.message ?: "Import failed."
-            AppLog.add("profile", "Import failed: ${e.message}")
-        }
-    }
-    LaunchedEffect(PendingNitImport.bytes) {
-        val bytes = PendingNitImport.bytes ?: return@LaunchedEffect
-        PendingNitImport.bytes = null
-        handleImportBytes(bytes)
+        PendingNitImport.post(bytes)
     }
 
-    fun exportFileName(locked: Boolean): String = if (locked) {
-        "nitrogen-locked-profile.nit"
-    } else {
-        val base = profile.name.lowercase()
-            .replace(Regex("[^a-z0-9]+"), "-").trim('-')
-            .ifEmpty { "nitrogen-profile" }
-        "$base.nit"
+    fun defaultExportFileName(): String = when {
+        exportServer -> "nitrogen-server-profile.nit"
+        exportLocked -> "nitrogen-locked-profile.nit"
+        else -> {
+            val base = profile.name.lowercase()
+                .replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                .ifEmpty { "nitrogen-profile" }
+            "$base.nit"
+        }
+    }
+
+    fun exportFileName(): String = ProfileNit.sanitizeExportFileName(
+        exportFileNameInput, defaultExportFileName(),
+    )
+
+    // Keep the suggestion in sync with the chosen kind until the
+    // user types their own name.
+    LaunchedEffect(exportLocked, exportServer, showExportDialog) {
+        if (showExportDialog && !exportFileNameEdited) {
+            exportFileNameInput = defaultExportFileName()
+        }
     }
 
     fun buildExport(): Pair<ByteArray, String>? {
@@ -6195,7 +6643,7 @@ private fun ProfileFileCard(
             expiresAtEpochMs = exportExpiryMs(),
             boundHwid = exportBindHwid,
         )
-        bytes to exportFileName(exportLocked)
+        bytes to exportFileName()
     } catch (e: Exception) {
             statusMessage = e.message ?: "Export failed."
             null
@@ -6204,7 +6652,16 @@ private fun ProfileFileCard(
 
     fun buildExportAsync(onBuilt: (Pair<ByteArray, String>) -> Unit) {
         if (!exportServer) {
-            buildExport()?.let(onBuilt)
+            // Encode off the main thread: password export runs
+            // 600k PBKDF2 iterations and froze the dialog.
+            exportBusy = true
+            scope.launch {
+                val built = withContext(Dispatchers.Default) {
+                    buildExport()
+                }
+                exportBusy = false
+                built?.let(onBuilt)
+            }
             return
         }
         val token = exportAdminToken.ifEmpty { ServerKeyClient.adminToken(context) }
@@ -6230,7 +6687,7 @@ private fun ProfileFileCard(
                     profile, profileId, key, exportNote, expiryMs, bound)
                 key.fill(0)
                 exportBusy = false
-                onBuilt(bytes to "nitrogen-server-profile.nit")
+                onBuilt(bytes to exportFileName())
             } catch (e: Exception) {
                 exportBusy = false
                 statusMessage = e.message ?: "Server export failed."
@@ -6284,24 +6741,6 @@ private fun ProfileFileCard(
                 statusMessage = "Share failed: ${e.message}"
             }
         }
-    }
-
-    fun applyImport(imported: TunnelProfile) {
-        onDisconnect()
-        viewModel.importProfile(imported)
-        statusMessage = if (imported.locked) {
-            "Locked profile imported. Details are hidden; tap Connect on Home."
-        } else {
-            "Profile imported: ${imported.name}"
-        }
-        AppLog.add(
-            "profile",
-            if (imported.locked) {
-                "Imported locked profile (details hidden)"
-            } else {
-                "Imported plain profile"
-            },
-        )
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -6367,6 +6806,7 @@ handleImportBytes(bytes)
                         onClick = {
                             exportLocked = profile.locked
                             exportPassword = ""
+                            exportFileNameEdited = false
                             showExportDialog = true
                         },
                     )
@@ -6405,6 +6845,7 @@ handleImportBytes(bytes)
                                         exportMenuOpen = false
                                         exportLocked = false
                                         exportPassword = ""
+                                        exportFileNameEdited = false
                                         showExportDialog = true
                                     },
                                 )
@@ -6421,6 +6862,7 @@ handleImportBytes(bytes)
                                     exportMenuOpen = false
                                     exportLocked = true
                                     exportPassword = ""
+                                    exportFileNameEdited = false
                                     showExportDialog = true
                                 },
                             )
@@ -6489,6 +6931,23 @@ handleImportBytes(bytes)
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    OutlinedTextField(
+                        value = exportFileNameInput,
+                        onValueChange = {
+                            exportFileNameInput = it
+                            exportFileNameEdited = true
+                        },
+                        label = { Text("File name") },
+                        supportingText = {
+                            Text(
+                                "Saved/shared as " + exportFileName() +
+                                    " — .nit is added automatically.",
+                            )
+                        },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     if (!profile.locked) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(
@@ -6726,146 +7185,6 @@ handleImportBytes(bytes)
                 PillButton(
                     text = "Cancel", kind = PillKind.Outlined, height = 48.dp,
                     onClick = { showExportDialog = false },
-                )
-            },
-        )
-    }
-
-    if (expiredNote != null) {
-        AlertDialog(
-            onDismissRequest = { expiredNote = null },
-            shape = RoundedCornerShape(32.dp),
-            containerColor = colors.surfaceContainerHigh,
-            icon = { IconBadge(NitrogenIcons.Info, size = 44.dp) },
-            title = { Text("Profile expired") },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        "This profile expired on " +
-                            formatExpiry(expiredNote!!.second) +
-                            " and cannot be imported or used to connect.",
-                    )
-                    ProfileNoteView(expiredNote!!.first)
-                }
-            },
-            confirmButton = {
-                PillButton(text = "OK", icon = NitrogenIcons.Check, height = 48.dp,
-                    onClick = { expiredNote = null })
-            },
-        )
-    }
-    if (pendingPasswordBytes != null) {
-        AlertDialog(
-            onDismissRequest = { pendingPasswordBytes = null },
-            shape = RoundedCornerShape(32.dp),
-            containerColor = colors.surfaceContainerHigh,
-            icon = { IconBadge(NitrogenIcons.Lock, size = 44.dp) },
-            title = { Text("Locked profile password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "This locked profile was exported with a password. " +
-                            "Enter it to import. The profile stays locked " +
-                            "and hidden after import.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    OutlinedTextField(
-                        value = importPassword,
-                        onValueChange = {
-                            importPassword = it
-                            passwordError = null
-                        },
-                        label = { Text("Password") },
-                        singleLine = true,
-                        isError = passwordError != null,
-                        supportingText = passwordError?.let { { Text(it) } },
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                PillButton(text = "Import", icon = NitrogenIcons.Import, height = 48.dp, onClick = {
-                    val bytes = pendingPasswordBytes ?: return@PillButton
-                    try {
-                        val imported = ProfileNit.decode(bytes, importPassword, DeviceHwid.current(context))
-                        pendingPasswordBytes = null
-                        importPassword = ""
-                        pendingImport = imported
-                    } catch (e: ProfileNit.ExpiredException) {
-                        pendingPasswordBytes = null
-                        expiredNote = e.note to e.expiresAtEpochMs
-                    } catch (e: ProfileNit.HwidMismatchException) {
-                        pendingPasswordBytes = null
-                        statusMessage = e.message
-                    } catch (_: ProfileNit.WrongPasswordException) {
-                        passwordError = "Wrong password. Try again."
-                        AppLog.add("profile", "Locked import: wrong password")
-                    } catch (e: Exception) {
-                        pendingPasswordBytes = null
-                        statusMessage = e.message ?: "Import failed."
-                    }
-                })
-            },
-            dismissButton = {
-                PillButton(
-                    text = "Cancel", kind = PillKind.Outlined, height = 48.dp,
-                    onClick = { pendingPasswordBytes = null },
-                )
-            },
-        )
-    }
-
-    if (pendingImport != null) {
-        val imported = pendingImport!!
-        AlertDialog(
-            onDismissRequest = { pendingImport = null },
-            shape = RoundedCornerShape(32.dp),
-            containerColor = colors.surfaceContainerHigh,
-            icon = { IconBadge(NitrogenIcons.Import, size = 44.dp) },
-            title = { Text("Replace current profile?") },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                Text(
-                    if (imported.locked) {
-                        "Import this locked profile? It replaces your " +
-                            "current profile, disconnects if connected, " +
-                            "and its settings stay hidden."
-                    } else {
-                        "Import \"${imported.name}\" (${imported.domain})? " +
-                            "It replaces your current profile and " +
-                            "disconnects if connected."
-                    },
-                )
-                if (imported.expiresAtEpochMs > 0) {
-                    Text(
-                        "Expires ${formatExpiry(imported.expiresAtEpochMs)}",
-                        fontWeight = FontWeight.Bold, color = colors.primary,
-                    )
-                }
-                ProfileNoteView(imported.note)
-                }
-            },
-            confirmButton = {
-                PillButton(
-                    text = "Import", icon = NitrogenIcons.Import, height = 48.dp,
-                    onClick = {
-                        pendingImport = null
-                        applyImport(imported)
-                    },
-                )
-            },
-            dismissButton = {
-                PillButton(
-                    text = "Cancel", kind = PillKind.Outlined, height = 48.dp,
-                    onClick = { pendingImport = null },
                 )
             },
         )
@@ -7458,9 +7777,6 @@ private fun AddProfileWizard(
     var recordPick by remember { mutableIntStateOf(0) } // 0 rec, 1 all, 2 keep
     var error by remember { mutableStateOf<String?>(null) }
     var importedName by remember { mutableStateOf<String?>(null) }
-    var pendingPasswordBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var importPassword by remember { mutableStateOf("") }
-    var passwordError by remember { mutableStateOf<String?>(null) }
 
     fun succeed(name: String?) {
         importedName = name
@@ -7468,59 +7784,11 @@ private fun AddProfileWizard(
         step = WizardStep.Success
     }
 
-    fun applyImported(imported: TunnelProfile) {
-        onDisconnect()
-        viewModel.importProfile(imported)
-        AppLog.add(
-            "profile",
-            if (imported.locked) {
-                "Imported locked profile via wizard (details hidden)"
-            } else {
-                "Imported plain profile via wizard"
-            },
-        )
-        succeed(
-            if (imported.locked) "Locked profile" else imported.name,
-        )
-    }
-
+    // Import goes to the Home sheet (v0.8.19): close the wizard,
+    // root effect switches to Home and opens the sheet.
     fun handleImportBytes(bytes: ByteArray) {
-        try {
-            applyImported(
-                ProfileNit.decode(
-                    bytes, deviceHwid = DeviceHwid.current(context),
-                ),
-            )
-        } catch (e: ProfileNit.ServerKeyRequiredException) {
-            if (!Hwid.matches(e.boundHwid, DeviceHwid.current(context))) {
-                error = ProfileNit.HwidMismatchException().message
-                return
-            }
-            error = "Fetching profile key from server…"
-            scope.launch {
-                try {
-                    val key = ServerKeyClient.cachedKey(context, e.profileId)
-                        ?: withContext(Dispatchers.IO) {
-                            ServerKeyClient.fetchKey(context, e.profileId)
-                        }
-                    val imported = ProfileNit.decodeServer(
-                        bytes, key, DeviceHwid.current(context),
-                    )
-                    key.fill(0)
-                    applyImported(imported)
-                } catch (ex: Exception) {
-                    error = ex.message ?: "Server key fetch failed."
-                }
-            }
-        } catch (e: ProfileNit.HwidMismatchException) {
-            error = e.message
-        } catch (_: ProfileNit.PasswordRequiredException) {
-            pendingPasswordBytes = bytes
-            importPassword = ""
-            passwordError = null
-        } catch (e: Exception) {
-            error = e.message ?: "Import failed."
-        }
+        PendingNitImport.post(bytes)
+        onClose()
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -7755,77 +8023,6 @@ private fun AddProfileWizard(
         }
     }
 
-    if (pendingPasswordBytes != null) {
-        AlertDialog(
-            onDismissRequest = { pendingPasswordBytes = null },
-            shape = RoundedCornerShape(
-                personality.cardRadius(32.dp),
-            ),
-            containerColor = colors.surfaceContainerHigh,
-            icon = { IconBadge(NitrogenIcons.Lock, size = 44.dp) },
-            title = { Text("Locked profile password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "This .nit profile was exported with a " +
-                            "password. Enter it to import; the " +
-                            "profile stays locked afterwards.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = importPassword,
-                        onValueChange = {
-                            importPassword = it
-                            passwordError = null
-                        },
-                        label = { Text("Password") },
-                        singleLine = true,
-                        visualTransformation =
-                            PasswordVisualTransformation(),
-                        isError = passwordError != null,
-                        supportingText = passwordError?.let {
-                            { Text(it) }
-                        },
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                PillButton(
-                    text = "Import",
-                    icon = NitrogenIcons.Import,
-                    height = 48.dp,
-                    onClick = {
-                        val bytes = pendingPasswordBytes
-                            ?: return@PillButton
-                        try {
-                            val imported = ProfileNit.decode(
-                                bytes,
-                                password = importPassword,
-                                deviceHwid =
-                                    DeviceHwid.current(context),
-                            )
-                            pendingPasswordBytes = null
-                            applyImported(imported)
-                        } catch (e: Exception) {
-                            passwordError = e.message
-                                ?: "Wrong password."
-                        }
-                    },
-                )
-            },
-            dismissButton = {
-                PillButton(
-                    text = "Cancel",
-                    kind = PillKind.Outlined,
-                    height = 48.dp,
-                    onClick = { pendingPasswordBytes = null },
-                )
-            },
-        )
-    }
 }
 
 @Composable

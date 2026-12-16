@@ -262,4 +262,35 @@ class ProfileNitTest {
         } catch (_: ProfileNit.NitException) {
         }
     }
+
+    @Test
+    fun sanitizeExportFileName() {
+        val fb = "nitrogen-profile.nit"
+        assertEquals("my-profile.nit",
+            ProfileNit.sanitizeExportFileName("my-profile", fb))
+        assertEquals("my-profile.nit",
+            ProfileNit.sanitizeExportFileName("my-profile.NIT", fb))
+        assertEquals("evil.nit",
+            ProfileNit.sanitizeExportFileName("../../evil", fb))
+        assertEquals("b-c.nit",
+            ProfileNit.sanitizeExportFileName("a/b:c", fb))
+        assertEquals(fb, ProfileNit.sanitizeExportFileName("", fb))
+        assertEquals(fb, ProfileNit.sanitizeExportFileName("  .nit ", fb))
+        // Bangla names are kept.
+        assertEquals("আমার-প্রোফাইল.nit",
+            ProfileNit.sanitizeExportFileName("আমার-প্রোফাইল", fb))
+    }
+
+    @Test
+    fun peekMetaForImportSheet() {
+        val expiry = System.currentTimeMillis() + 86_400_000L
+        val bytes = ProfileNit.encode(
+            profile, locked = true, password = "secret",
+            note = "হ্যালো", expiresAtEpochMs = expiry,
+        )
+        val meta = ProfileNit.peekMeta(bytes)
+        assertEquals(ProfileNit.Kind.LOCKED_PASSWORD, meta.kind)
+        assertEquals("হ্যালো", meta.note)
+        assertEquals(expiry, meta.expiresAtEpochMs)
+    }
 }

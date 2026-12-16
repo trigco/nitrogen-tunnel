@@ -49,6 +49,16 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(AppActions.EXTRA_ACTION)
         PendingAppAction.post(action)
     }
+    /**
+     * .nit arriving from another app (v0.8.19). Cold or warm, the
+     * bytes are parked in [PendingNitImport] (a process-level queue
+     * with a monotonic id) and NitrogenApp opens the import sheet
+     * on Home as soon as its UI is ready — the import is never lost
+     * behind the splash/launch animation and never lands the user
+     * on the Settings tab. Non-.nit files that matched a broad
+     * filter still post an event so the sheet can say so politely
+     * instead of the tap appearing to do nothing.
+     */
     private fun handleNitIntent(intent: Intent?) {
         if (intent == null) return
         val uri: Uri? = when (intent.action) {
@@ -60,23 +70,98 @@ class MainActivity : ComponentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(
+                        Intent.EXTRA_STREAM, Uri::class.java,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                list?.firstOrNull()
+            }
             else -> null
         }
         uri ?: return
+        // Strip so a recreation never replays the same import.
+        intent.data = null
+        intent.removeExtra(Intent.EXTRA_STREAM)
         Thread {
+            val name = displayName(uri)
             try {
-                val bytes = contentResolver.openInputStream(uri)?.use {
-                    it.readBytes()
-                } ?: return@Thread
-                // Broad octet-stream filter: only accept real .nit
-                // files (magic/JSON sniff), ignore everything else.
-                if (bytes.size <= 1024 * 1024 &&
-                    ProfileNit.isNitBytes(bytes)
-                ) {
-                    runOnUiThread { PendingNitImport.bytes = bytes }
+                val bytes = readCapped(uri)
+                when {
+                    bytes == null -> PendingNitImport.postError(
+                        name, "Could not read that file.",
+                    )
+                    bytes.size > ProfileNit.MAX_FILE_BYTES ->
+                        PendingNitImport.postError(
+                            name,
+                            "That file is too large to be a .nit profile.",
+                        )
+                    !ProfileNit.isNitBytes(bytes) ->
+                        PendingNitImport.postError(
+                            name,
+                            "That file is not a Nitrogen .nit profile.",
+                        )
+                    else -> PendingNitImport.post(bytes, name)
                 }
-            } catch (_: Exception) { }
+            } catch (e: Exception) {
+                PendingNitImport.postError(
+                    name, e.message ?: "Could not read that file.",
+                )
+            }
         }.start()
+    }
+
+    private fun displayName(uri: Uri): String? = try {
+        when (uri.scheme) {
+            "content" -> contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+            else -> uri.lastPathSegment?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Read at most MAX+1 bytes so a huge file cannot OOM the app. */
+    private fun readCapped(uri: Uri): ByteArray? {
+        val limit = ProfileNit.MAX_FILE_BYTES + 1
+        val input = when (uri.scheme) {
+            "http", "https" -> {
+                val conn = java.net.URL(uri.toString()).openConnection()
+                    as java.net.HttpURLConnection
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 15_000
+                conn.instanceFollowRedirects = true
+                conn.inputStream
+            }
+            else -> contentResolver.openInputStream(uri)
+        } ?: return null
+        return input.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (out.size() <= limit) {
+                val read = stream.read(
+                    buffer, 0,
+                    minOf(buffer.size, limit - out.size()),
+                )
+                if (read < 0) break
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         handleNitIntent(intent)
