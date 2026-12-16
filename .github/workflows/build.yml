@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "bug", "title": "Smart Transport connect fixed", "body": "Smart Transport now connects reliably."},
-                  {"icon": "sparkles", "title": "CAA record for Smart Transport", "body": "A CAA record is now available for Smart Transport."},
+                  {"icon": "speed", "title": "Smart Transport pipelined much faster", "body": "Smart Transport is now pipelined for much faster performance."},
+                  {"icon": "bug", "title": "Smart handshake retry", "body": "The Smart handshake now retries automatically if it fails."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
