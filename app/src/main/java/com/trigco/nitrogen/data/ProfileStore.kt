@@ -12,7 +12,10 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.Resolvers
+import com.trigco.nitrogen.model.ProfileLibrary
 import com.trigco.nitrogen.model.ProfileMigration
+import com.trigco.nitrogen.model.Transport
+import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -54,10 +57,15 @@ class ProfileStore(context: Context) {
         // migration recognise an untouched prefilled profile.
         val profileSet = booleanPreferencesKey("profile_set")
         val profileCustomized = booleanPreferencesKey("profile_customized")
+        // v0.8.24 multiple profiles: JSON library + active id.
+        // Legacy single keys stay mirrored for the active profile.
+        val libraryJson = stringPreferencesKey("profiles_json")
+        val activeProfileId = stringPreferencesKey("active_profile_id")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
     suspend fun load(): TunnelProfile? {
+        loadLibrary().active?.let { return it }
         val prefs = dataStore.data.first()
         if (prefs[Keys.domain] == null && prefs[Keys.recordTypes] == null) return null
         val defaults = TunnelProfile()
@@ -93,6 +101,15 @@ class ProfileStore(context: Context) {
     }
 
     suspend fun save(profile: TunnelProfile) {
+        val library = loadLibrary()
+        if (library.profiles.isNotEmpty()) {
+            saveLibrary(library.updateActive(profile))
+        } else {
+            saveLegacy(profile)
+        }
+    }
+
+    private suspend fun saveLegacy(profile: TunnelProfile) {
         dataStore.edit { prefs ->
             prefs[Keys.name] = profile.name
             prefs[Keys.domain] = profile.domain
@@ -113,6 +130,134 @@ class ProfileStore(context: Context) {
             prefs[Keys.profileSet] = profile.profileSet
             prefs[Keys.profileCustomized] = profile.profileCustomized
         }
+    }
+
+
+    /** Library, migrating the legacy single profile on first read. */
+    suspend fun loadLibrary(): ProfileLibrary {
+        val prefs = dataStore.data.first()
+        val json = prefs[Keys.libraryJson]
+        if (!json.isNullOrBlank()) {
+            val parsed = decodeLibrary(json, prefs[Keys.activeProfileId] ?: "")
+            if (parsed != null) return parsed.withIds()
+        }
+        // Migration: current single profile becomes first entry.
+        val single = loadLegacy(prefs)
+        return ProfileLibrary.fromSingle(single)
+    }
+
+    suspend fun saveLibrary(library: ProfileLibrary) {
+        val fixed = library.withIds()
+        dataStore.edit { prefs ->
+            prefs[Keys.libraryJson] = encodeLibrary(fixed)
+            prefs[Keys.activeProfileId] = fixed.activeId
+        }
+        // Mirror active into legacy keys (tile/controller fallback).
+        fixed.active?.let { saveLegacy(it) }
+    }
+
+    private suspend fun loadLegacy(prefs: Preferences): TunnelProfile? {
+        if (prefs[Keys.domain] == null && prefs[Keys.recordTypes] == null) return null
+        val defaults = TunnelProfile()
+        return ProfileMigration.migrate(TunnelProfile(
+            name = prefs[Keys.name] ?: defaults.name,
+            domain = prefs[Keys.domain] ?: defaults.domain,
+            publicKey = prefs[Keys.publicKey] ?: defaults.publicKey,
+            resolver = prefs[Keys.resolver] ?: defaults.resolver,
+            resolvers = Resolvers.mergeBuiltIns(
+                decodeResolvers(prefs[Keys.resolversJson]) ?: defaults.resolvers,
+            ),
+            selectedResolvers = prefs[Keys.selectedResolvers] ?: defaults.selectedResolvers,
+            transport = enumOrDefault(prefs[Keys.transport], defaults.transport),
+            mode = enumOrDefault(prefs[Keys.mode], defaults.mode),
+            recordTypes = decodeTypeSet(prefs[Keys.recordTypes]) ?: defaults.recordTypes,
+            favoriteRecordTypes = decodeTypeSet(prefs[Keys.favoriteRecordTypes])
+                ?: defaults.favoriteRecordTypes,
+            mtu = prefs[Keys.mtu] ?: defaults.mtu,
+            locked = prefs[Keys.locked] ?: false,
+            note = prefs[Keys.note] ?: "",
+            expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
+            serverProfileId = prefs[Keys.serverProfileId] ?: "",
+            boundHwid = prefs[Keys.boundHwid] ?: "",
+            profileSet = prefs[Keys.profileSet] ?: false,
+            profileCustomized = prefs[Keys.profileCustomized] ?: false,
+        ))
+    }
+
+    private fun encodeLibrary(library: ProfileLibrary): String {
+        val array = JSONArray()
+        for (profile in library.profiles) array.put(encodeProfile(profile))
+        return array.toString()
+    }
+
+    private fun encodeProfile(profile: TunnelProfile): JSONObject =
+        JSONObject()
+            .put("id", profile.id)
+            .put("name", profile.name)
+            .put("domain", profile.domain)
+            .put("publicKey", profile.publicKey)
+            .put("profileSet", profile.profileSet)
+            .put("profileCustomized", profile.profileCustomized)
+            .put("resolver", profile.resolver)
+            .put("resolvers", JSONArray(encodeResolvers(profile.resolvers)))
+            .put("selectedResolvers", JSONArray(profile.selectedResolvers.toList()))
+            .put("transport", profile.transport.name)
+            .put("mode", profile.mode.name)
+            .put("recordTypes", JSONArray(profile.recordTypes.toList()))
+            .put("favoriteRecordTypes", JSONArray(profile.favoriteRecordTypes.toList()))
+            .put("mtu", profile.mtu)
+            .put("locked", profile.locked)
+            .put("note", profile.note)
+            .put("expiresAt", profile.expiresAtEpochMs)
+            .put("serverProfileId", profile.serverProfileId)
+            .put("boundHwid", profile.boundHwid)
+
+    private fun decodeLibrary(json: String, activeId: String): ProfileLibrary? =
+        try {
+            val array = JSONArray(json)
+            val profiles = buildList {
+                for (i in 0 until array.length()) {
+                    add(decodeProfile(array.getJSONObject(i)))
+                }
+            }
+            ProfileLibrary(profiles, activeId)
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun decodeProfile(obj: JSONObject): TunnelProfile {
+        fun stringSet(key: String): Set<String> {
+            val array = obj.optJSONArray(key) ?: return emptySet()
+            return buildSet {
+                for (i in 0 until array.length()) add(array.optString(i))
+            }.filter { it.isNotBlank() }.toCollection(LinkedHashSet())
+        }
+        val defaults = TunnelProfile()
+        return TunnelProfile(
+            id = obj.optString("id"),
+            name = obj.optString("name", defaults.name),
+            domain = obj.optString("domain"),
+            publicKey = obj.optString("publicKey"),
+            profileSet = obj.optBoolean("profileSet", true),
+            profileCustomized = obj.optBoolean("profileCustomized", true),
+            resolver = obj.optString("resolver", defaults.resolver),
+            resolvers = Resolvers.mergeBuiltIns(
+                decodeResolvers(obj.optJSONArray("resolvers")?.toString())
+                    ?: defaults.resolvers,
+            ),
+            selectedResolvers = stringSet("selectedResolvers")
+                .ifEmpty { defaults.selectedResolvers },
+            transport = enumOrDefault(obj.optString("transport"), Transport.UDP),
+            mode = enumOrDefault(obj.optString("mode"), TunnelMode.VPN),
+            recordTypes = stringSet("recordTypes").ifEmpty { defaults.recordTypes },
+            favoriteRecordTypes = stringSet("favoriteRecordTypes"),
+            mtu = obj.optInt("mtu", defaults.mtu),
+            locked = obj.optBoolean("locked", false),
+            note = obj.optString("note"),
+            expiresAtEpochMs = obj.optLong("expiresAt", 0L),
+            serverProfileId = obj.optString("serverProfileId"),
+            boundHwid = obj.optString("boundHwid"),
+        )
     }
 
     private fun decodeTypeSet(raw: String?): Set<String>? =

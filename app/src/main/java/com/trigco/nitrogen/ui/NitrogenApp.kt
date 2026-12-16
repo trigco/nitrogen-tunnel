@@ -1207,6 +1207,7 @@ fun NitrogenApp(
     val snackbarHostState = remember { SnackbarHostState() }
     var tab by remember { mutableIntStateOf(0) }
     val profile by viewModel.profile.collectAsState()
+    val profileLibrary by viewModel.library.collectAsState()
     val socksStatus by viewModel.status.collectAsState()
     val vpnStatus by NitrogenVpnService.status.collectAsState()
     // Status shown is exactly what the Go core reported — the UI never
@@ -1600,6 +1601,13 @@ fun NitrogenApp(
                     },
                     onAddProfile = { showAddProfile = true },
                     onOpenHotspot = { showHotspot = true },
+                    profiles = profileLibrary.profiles,
+                    activeProfileId = profileLibrary.activeId,
+                    onSwitchProfile = { id ->
+                        disconnectIfConnected()
+                        viewModel.switchProfile(id)
+                    },
+                    onOpenProfiles = { tab = 3 },
                 )
                 1 -> RecordsScreen(
                     locked = profile.locked,
@@ -1632,6 +1640,8 @@ fun NitrogenApp(
                     snackbarHostState = snackbarHostState,
                     onAddProfile = { showAddProfile = true },
                     onOpenHotspot = { showHotspot = true },
+                    profiles = profileLibrary.profiles,
+                    activeProfileId = profileLibrary.activeId,
                 )
                 else -> LogsScreen(
                     locked = profile.locked,
@@ -1658,9 +1668,13 @@ fun NitrogenApp(
         ImportProfileSheet(
             event = event,
             onDismiss = { PendingNitImport.consume(event.id) },
-            onImported = { imported ->
+            onImported = { imported, replaceCurrent ->
                 disconnectIfConnected()
-                viewModel.importProfile(imported)
+                viewModel.importProfile(
+                    imported,
+                    replaceCurrent = replaceCurrent,
+                    suggestedName = event.fileName,
+                )
                 AppLog.add(
                     "profile",
                     if (imported.locked) {
@@ -2346,16 +2360,62 @@ private sealed interface ImportPhase {
  * thread — previously decode ran on the UI thread in Settings and
  * froze the app for seconds on password profiles.
  */
+
+@Composable
+private fun ImportModeChoice(
+    replaceCurrent: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Save as",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = !replaceCurrent,
+                onClick = { onChange(false) },
+                label = { Text("New profile") },
+                leadingIcon = {
+                    Icon(NitrogenIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+            )
+            FilterChip(
+                selected = replaceCurrent,
+                onClick = { onChange(true) },
+                label = { Text("Replace current") },
+                leadingIcon = {
+                    Icon(NitrogenIcons.Swap, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+            )
+        }
+        Text(
+            if (replaceCurrent) {
+                "Replaces the active profile and disconnects if connected."
+            } else {
+                "Added to your profile library and made active. " +
+                    "Your other profiles stay untouched."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ImportProfileSheet(
     event: PendingNitImport.Event,
     onDismiss: () -> Unit,
-    onImported: (TunnelProfile) -> Unit,
+    onImported: (TunnelProfile, Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var replaceCurrent by remember(event.id) { mutableStateOf(false) }
     var phase by remember(event.id) {
         mutableStateOf<ImportPhase>(ImportPhase.Loading)
     }
@@ -2379,7 +2439,7 @@ private fun ImportProfileSheet(
     }
 
     suspend fun succeed(profile: TunnelProfile) {
-        onImported(profile)
+        onImported(profile, replaceCurrent)
         phase = ImportPhase.Success
         delay(1150)
         onDismiss()
@@ -2643,18 +2703,18 @@ private fun ImportProfileSheet(
                             is ImportPhase.Preview -> {
                                 MetaPills(current.meta)
                                 ProfileNoteView(current.meta.note, maxHeight = 440.dp)
-                                Text(
-                                    "Importing replaces your current " +
-                                        "profile and disconnects if " +
-                                        "connected.",
-                                    style = MaterialTheme.typography
-                                        .bodySmall,
-                                    color = colors.onSurfaceVariant,
+                                ImportModeChoice(
+                                    replaceCurrent = replaceCurrent,
+                                    onChange = { replaceCurrent = it },
                                 )
                             }
                             is ImportPhase.Password -> {
                                 MetaPills(current.meta)
                                 ProfileNoteView(current.meta.note, maxHeight = 440.dp)
+                                ImportModeChoice(
+                                    replaceCurrent = replaceCurrent,
+                                    onChange = { replaceCurrent = it },
+                                )
                                 OutlinedTextField(
                                     value = password,
                                     onValueChange = {
@@ -2856,6 +2916,10 @@ private fun HomeScreen(
     onOpenUpdate: () -> Unit = {},
     onAddProfile: () -> Unit = {},
     onOpenHotspot: () -> Unit = {},
+    profiles: List<TunnelProfile> = emptyList(),
+    activeProfileId: String = "",
+    onSwitchProfile: (String) -> Unit = {},
+    onOpenProfiles: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val locked = profile.locked
@@ -3035,6 +3099,52 @@ private fun HomeScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         StatusPill(state)
+                    }
+                    if (profiles.size > 1) {
+                        Spacer(Modifier.height(14.dp))
+                        LazyRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(profiles, key = { it.id }) { entry ->
+                                FilterChip(
+                                    selected = entry.id == activeProfileId,
+                                    onClick = { onSwitchProfile(entry.id) },
+                                    label = {
+                                        Text(
+                                            entry.name,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (entry.locked) {
+                                                NitrogenIcons.Lock
+                                            } else {
+                                                NitrogenIcons.Shield
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenProfiles,
+                                    label = { Text("Manage") },
+                                    leadingIcon = {
+                                        Icon(
+                                            NitrogenIcons.Tune,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                )
+                            }
+                        }
                     }
 
                     if (availableUpdate != null) {
@@ -5950,9 +6060,12 @@ private fun SettingsScreen(
     snackbarHostState: SnackbarHostState? = null,
     onAddProfile: () -> Unit = {},
     onOpenHotspot: () -> Unit = {},
+    profiles: List<TunnelProfile> = emptyList(),
+    activeProfileId: String = "",
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    var exportTarget by remember { mutableStateOf<TunnelProfile?>(null) }
     // Local text for the primary-resolver field: committed on blur /
     // Done so half-typed addresses never become the primary.
     var resolverText by remember(profile.resolver) { mutableStateOf(profile.resolver) }
@@ -5970,6 +6083,16 @@ private fun SettingsScreen(
             )
         }
         item { HwidCard(snackbarHostState) }
+        item {
+            ProfileLibraryCard(
+                profiles = profiles,
+                activeProfileId = activeProfileId,
+                viewModel = viewModel,
+                onDisconnect = onDisconnect,
+                onAddProfile = onAddProfile,
+                onExport = { exportTarget = it },
+            )
+        }
 
         item {
             SettingsCard {
@@ -6012,7 +6135,9 @@ private fun SettingsScreen(
             }
             item {
                 ProfileFileCard(
-                    profile = profile,
+                    activeProfile = profile,
+                    exportTarget = exportTarget,
+                    onExportTargetConsumed = { exportTarget = null },
                     viewModel = viewModel,
                     onDisconnect = onDisconnect,
                     snackbarHostState = snackbarHostState,
@@ -6254,7 +6379,9 @@ private fun SettingsScreen(
 
         item {
             ProfileFileCard(
-                profile = profile,
+                activeProfile = profile,
+                exportTarget = exportTarget,
+                onExportTargetConsumed = { exportTarget = null },
                 viewModel = viewModel,
                 onDisconnect = onDisconnect,
                 snackbarHostState = snackbarHostState,
@@ -6929,6 +7056,263 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
     }
 }
 
+/**
+ * Profile library (v0.8.24): every saved profile as an expressive
+ * card — kind/expiry pills, note preview, active badge — with
+ * switch / rename / duplicate (plain only) / export / delete.
+ * Locked entries stay hidden: no domain/resolver/record shown.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProfileLibraryCard(
+    profiles: List<TunnelProfile>,
+    activeProfileId: String,
+    viewModel: MainViewModel,
+    onDisconnect: () -> Unit,
+    onAddProfile: () -> Unit,
+    onExport: (TunnelProfile) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var renameTarget by remember { mutableStateOf<TunnelProfile?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<TunnelProfile?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionHeader(NitrogenIcons.Shield, "Profiles (${profiles.size})")
+        if (profiles.isEmpty()) {
+            SettingsCard {
+                Text(
+                    "No profiles yet. Add one to connect — importing " +
+                        "another profile later adds it here instead " +
+                        "of replacing this one.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                PillButton(
+                    text = "Add profile",
+                    icon = NitrogenIcons.Add,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onAddProfile,
+                )
+            }
+        }
+        profiles.forEach { entry ->
+            val isActive = entry.id == activeProfileId
+            SettingsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(
+                        if (entry.locked) NitrogenIcons.Lock else NitrogenIcons.Shield,
+                        shapeKey = entry.id,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            entry.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when {
+                                entry.locked -> "Details hidden · connect-only"
+                                entry.domain.isNotBlank() -> entry.domain
+                                else -> "Not configured"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isActive) {
+                        Surface(
+                            shape = LocalPresetPersonality.current.chip(),
+                            color = colors.primary,
+                            contentColor = colors.onPrimary,
+                        ) {
+                            Text(
+                                "Active",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(
+                                    horizontal = 10.dp, vertical = 5.dp,
+                                ),
+                            )
+                        }
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetaChip(
+                        if (entry.locked) NitrogenIcons.Lock else NitrogenIcons.Globe,
+                        entry.kindLabel,
+                        index = 0,
+                    )
+                    MetaChip(
+                        NitrogenIcons.Sparkles,
+                        when {
+                            entry.expiresAtEpochMs <= 0L -> "Never expires"
+                            entry.isExpired() -> "Expired"
+                            else -> "Expires " + formatExpiry(entry.expiresAtEpochMs)
+                        },
+                        index = 1,
+                    )
+                    if (entry.boundHwid.isNotBlank()) {
+                        MetaChip(NitrogenIcons.Shield, "HWID bound", index = 2)
+                    }
+                }
+                if (entry.note.isNotBlank()) {
+                    Text(
+                        entry.note.replace(Regex("<[^>]*>"), " ")
+                            .replace(Regex("\\s+"), " ").trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(
+                        text = if (isActive) "Active" else "Use",
+                        icon = NitrogenIcons.Check,
+                        kind = if (isActive) PillKind.Tonal else PillKind.Filled,
+                        height = 48.dp,
+                        enabled = !isActive,
+                        modifier = Modifier.weight(1.2f),
+                        onClick = {
+                            onDisconnect()
+                            viewModel.switchProfile(entry.id)
+                        },
+                    )
+                    PillButton(
+                        text = "Export",
+                        icon = NitrogenIcons.Export,
+                        kind = PillKind.Tonal,
+                        height = 48.dp,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onExport(entry) },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(
+                        text = "Rename",
+                        icon = NitrogenIcons.Tune,
+                        kind = PillKind.Outlined,
+                        height = 44.dp,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            renameTarget = entry
+                            renameText = entry.name
+                        },
+                    )
+                    if (!entry.locked && entry.serverProfileId.isEmpty()) {
+                        PillButton(
+                            text = "Duplicate",
+                            icon = NitrogenIcons.Copy,
+                            kind = PillKind.Outlined,
+                            height = 44.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = { viewModel.duplicateProfile(entry.id) },
+                        )
+                    }
+                    PillButton(
+                        text = "Delete",
+                        icon = NitrogenIcons.Delete,
+                        kind = PillKind.Outlined,
+                        height = 44.dp,
+                        modifier = Modifier.weight(1f),
+                        onClick = { deleteTarget = entry },
+                    )
+                }
+            }
+        }
+        if (profiles.isNotEmpty()) {
+            PillButton(
+                text = "Add another profile",
+                icon = NitrogenIcons.Add,
+                kind = PillKind.Tonal,
+                height = 52.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onAddProfile,
+            )
+        }
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            shape = RoundedCornerShape(32.dp),
+            containerColor = colors.surfaceContainerHigh,
+            icon = { IconBadge(NitrogenIcons.Tune, size = 44.dp) },
+            title = { Text("Rename profile") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("Profile name") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                PillButton(
+                    text = "Save",
+                    icon = NitrogenIcons.Check,
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        viewModel.renameProfile(target.id, renameText)
+                        renameTarget = null
+                    },
+                )
+            },
+            dismissButton = {
+                PillButton(
+                    text = "Cancel",
+                    kind = PillKind.Outlined,
+                    onClick = { renameTarget = null },
+                )
+            },
+        )
+    }
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            shape = RoundedCornerShape(32.dp),
+            containerColor = colors.surfaceContainerHigh,
+            icon = { IconBadge(NitrogenIcons.Delete, size = 44.dp) },
+            title = { Text("Delete profile?") },
+            text = {
+                Text(
+                    "\"${target.name}\" will be removed from this " +
+                        "device. Exported .nit files are not affected.",
+                )
+            },
+            confirmButton = {
+                PillButton(
+                    text = "Delete",
+                    icon = NitrogenIcons.Delete,
+                    onClick = {
+                        if (target.id == activeProfileId) onDisconnect()
+                        viewModel.deleteProfile(target.id)
+                        deleteTarget = null
+                    },
+                )
+            },
+            dismissButton = {
+                PillButton(
+                    text = "Cancel",
+                    kind = PillKind.Outlined,
+                    onClick = { deleteTarget = null },
+                )
+            },
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Profile file (.nit) export / import
 // ---------------------------------------------------------------------------
@@ -6944,7 +7328,9 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileFileCard(
-    profile: TunnelProfile,
+    activeProfile: TunnelProfile,
+    exportTarget: TunnelProfile? = null,
+    onExportTargetConsumed: () -> Unit = {},
     viewModel: MainViewModel,
     onDisconnect: () -> Unit,
     snackbarHostState: SnackbarHostState? = null,
@@ -6952,6 +7338,8 @@ private fun ProfileFileCard(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
+    // Export a specific library profile without switching to it.
+    val profile = exportTarget ?: activeProfile
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
     // Mirror status into a real M3 Snackbar as well as the inline
@@ -6987,6 +7375,14 @@ private fun ProfileFileCard(
     // editable, .nit enforced by ProfileNit.sanitizeExportFileName.
     var exportFileNameInput by remember { mutableStateOf("") }
     var exportFileNameEdited by remember { mutableStateOf(false) }
+    LaunchedEffect(exportTarget?.id) {
+        if (exportTarget != null) {
+            exportLocked = exportTarget.locked
+            exportPassword = ""
+            exportFileNameEdited = false
+            showExportDialog = true
+        }
+    }
     fun exportDurationMs(): Long = if (exportDurationPreset >= 0) {
         ExportDuration.presets[exportDurationPreset].durationMs
     } else {
@@ -7304,7 +7700,7 @@ handleImportBytes(bytes)
                 )
             }
             ProfileNoteView(profile.note)
-            if (profile.locked) {
+            if (profile.locked && exportTarget == null) {
                 PillButton(
                     text = "Remove locked profile",
                     icon = NitrogenIcons.Delete,
@@ -7325,7 +7721,10 @@ handleImportBytes(bytes)
 
     if (showExportDialog) {
         AlertDialog(
-            onDismissRequest = { showExportDialog = false },
+            onDismissRequest = {
+                showExportDialog = false
+                onExportTargetConsumed()
+            },
             shape = RoundedCornerShape(32.dp),
             containerColor = colors.surfaceContainerHigh,
             icon = { IconBadge(NitrogenIcons.Export, size = 44.dp) },
@@ -7658,6 +8057,7 @@ handleImportBytes(bytes)
                         onClick = {
                             buildExportAsync { built ->
                                 showExportDialog = false
+                                onExportTargetConsumed()
                                 pendingSave = built
                                 saveLauncher.launch(built.second)
                             }
@@ -7669,6 +8069,7 @@ handleImportBytes(bytes)
                         onClick = {
                             buildExportAsync { built ->
                                 showExportDialog = false
+                                onExportTargetConsumed()
                                 shareExport(built.first, built.second)
                             }
                         },
@@ -7678,7 +8079,7 @@ handleImportBytes(bytes)
             dismissButton = {
                 PillButton(
                     text = "Cancel", kind = PillKind.Outlined, height = 48.dp,
-                    onClick = { showExportDialog = false },
+                    onClick = { showExportDialog = false; onExportTargetConsumed() },
                 )
             },
         )

@@ -14,6 +14,8 @@ data class ResolverEntry(
 )
 
 data class TunnelProfile(
+    /** Stable library id; "" until stored in the profile library. */
+    val id: String = "",
     val name: String = "My profile",
     // No default/factory profile (v0.8.15): a fresh install starts
     // empty and the owner adds their own domain/key or imports a
@@ -91,6 +93,14 @@ data class TunnelProfile(
      */
     val boundHwid: String = "",
 ) {
+    /** Library kind pill label; locked details stay hidden. */
+    val kindLabel: String
+        get() = when {
+            serverProfileId.isNotEmpty() -> "Locked · server"
+            locked -> "Locked"
+            else -> "Plain"
+        }
+
     /** Domain + key look usable (server-locked key lives server-side). */
     val hasUsableCredentials: Boolean
         get() = domain.isNotBlank() && domain.none { it.isWhitespace() } &&

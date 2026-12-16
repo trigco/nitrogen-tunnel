@@ -11,6 +11,7 @@ import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
+import com.trigco.nitrogen.model.ProfileLibrary
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.model.isValidPublicKey
 import com.trigco.nitrogen.model.isValidTunnelDomain
@@ -31,6 +32,11 @@ class MainViewModel(
 
     private val _profile = MutableStateFlow(TunnelProfile())
     val profile: StateFlow<TunnelProfile> = _profile.asStateFlow()
+
+    // Multiple profiles (v0.8.24): library + active id. _profile
+    // always mirrors the active entry (empty profile when none).
+    private val _library = MutableStateFlow(ProfileLibrary())
+    val library: StateFlow<ProfileLibrary> = _library.asStateFlow()
 
     val status = engine.status
 
@@ -54,13 +60,19 @@ class MainViewModel(
     init {
         GoTunnelEngine.appContext = application.applicationContext
         viewModelScope.launch {
-            val saved = try {
+            val savedLibrary = try {
+                store.loadLibrary()
+            } catch (_: Exception) {
+                ProfileLibrary()
+            }
+            val saved = savedLibrary.active ?: try {
                 store.load()
             } catch (_: Exception) {
                 null
             }
-            if (saved != null && !editedBeforeLoad) {
-                _profile.value = saved
+            if (!editedBeforeLoad) {
+                _library.value = savedLibrary
+                if (saved != null) _profile.value = saved
             }
             loaded = true
             _profileLoaded.value = true
@@ -71,13 +83,57 @@ class MainViewModel(
     }
 
     private fun persist(profile: TunnelProfile) {
+        // Keep library in sync with active-profile edits.
+        if (_library.value.profiles.isNotEmpty()) {
+            _library.value = _library.value.updateActive(profile)
+        }
+        val snapshot = _library.value
         viewModelScope.launch {
             try {
-                store.save(profile)
+                if (snapshot.profiles.isNotEmpty()) {
+                    store.saveLibrary(snapshot)
+                } else {
+                    store.save(profile)
+                }
             } catch (_: Exception) {
                 // Persistence failure must never crash the UI.
             }
         }
+    }
+
+    private fun applyLibrary(next: ProfileLibrary) {
+        _library.value = next
+        _profile.value = next.active ?: TunnelProfile()
+        if (loaded) {
+            val snapshot = next
+            viewModelScope.launch {
+                try {
+                    store.saveLibrary(snapshot)
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            editedBeforeLoad = true
+        }
+    }
+
+    /** Switch active profile. Caller disconnects first if connected. */
+    fun switchProfile(id: String) {
+        if (id == _library.value.activeId) return
+        applyLibrary(_library.value.switchTo(id))
+    }
+
+    fun renameProfile(id: String, name: String) {
+        applyLibrary(_library.value.rename(id, name))
+    }
+
+    /** Delete a profile; caller disconnects if it was active+connected. */
+    fun deleteProfile(id: String) {
+        applyLibrary(_library.value.delete(id))
+    }
+
+    fun duplicateProfile(id: String) {
+        applyLibrary(_library.value.duplicate(id))
     }
 
     private fun update(transform: (TunnelProfile) -> TunnelProfile) {
@@ -89,6 +145,10 @@ class MainViewModel(
         val next = transform(_profile.value)
         if (next == _profile.value) return
         _profile.value = next
+        if (_library.value.profiles.isEmpty() && next.isConfigured) {
+            applyLibrary(ProfileLibrary.fromSingle(next))
+            return
+        }
         if (loaded) {
             persist(next)
         } else {
@@ -326,6 +386,7 @@ class MainViewModel(
             )
         }
         val next = withResolver.copy(
+            id = "",
             domain = cleanDomain,
             publicKey = cleanKey,
             profileSet = true,
@@ -338,8 +399,12 @@ class MainViewModel(
             recordTypes = recordTypes?.takeIf { it.isNotEmpty() }
                 ?: base.recordTypes,
         )
-        _profile.value = next
-        if (loaded) persist(next) else editedBeforeLoad = true
+        if (_library.value.profiles.isEmpty()) {
+            applyLibrary(ProfileLibrary.fromSingle(next))
+        } else {
+            // Manual add never replaces an existing profile.
+            applyLibrary(_library.value.add(next))
+        }
         return true
     }
 
@@ -349,19 +414,30 @@ class MainViewModel(
      * locked) is the way out of / into a locked profile. Caller is
      * responsible for disconnecting first if connected.
      */
-    fun importProfile(profile: TunnelProfile) {
-        // Imported = a real profile with provenance, whatever the
-        // file said (also protects the factory migration).
+    fun importProfile(
+        profile: TunnelProfile,
+        replaceCurrent: Boolean = false,
+        suggestedName: String? = null,
+    ) {
         val imported = profile.copy(
+            id = "",
             profileSet = true,
             profileCustomized = true,
         )
-        _profile.value = imported
-        if (loaded) persist(imported) else editedBeforeLoad = true
+        applyLibrary(
+            if (replaceCurrent && _library.value.profiles.isNotEmpty()) {
+                _library.value.replaceActive(imported, suggestedName)
+            } else {
+                _library.value.add(imported, suggestedName)
+            },
+        )
     }
 
-    /** Removes a locked profile back to the empty (no-profile) state. */
-    fun resetToDefaultProfile() = importProfile(TunnelProfile())
+    /** Removes the active profile (library falls back to next). */
+    fun resetToDefaultProfile() {
+        val activeId = _library.value.activeId
+        if (activeId.isNotEmpty()) deleteProfile(activeId)
+    }
 
     /** Drag reorder resolvers; order persists and drives rotation. */
     fun reorderResolvers(fromAddress: String, toAddress: String) = update { profile ->
