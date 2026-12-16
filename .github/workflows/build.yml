@@ -198,10 +198,10 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "lock", "title": "Opaque locked profiles + HWID binding", "body": "Locked profiles are now opaque and bound to the device HWID."},
-                  {"icon": "sparkles", "title": "Exact export duration", "body": "Exports now show their exact duration."},
-                  {"icon": "palette", "title": "Preset grid + records fixed", "body": "Color presets now use a grid layout and records have been fixed."},
-                  {"icon": "update", "title": "Expressive updater + connect animation", "body": "The updater is now more expressive and connecting shows a new animation."},
+                  {"icon": "shield", "title": "Add Profile wizard", "body": "A new wizard now guides you through adding a profile."},
+                  {"icon": "palette", "title": "Presets transform the app", "body": "Color presets now transform the look of the whole app."},
+                  {"icon": "sparkles", "title": "Expressive splash and connect ring", "body": "The splash screen and connect ring now use a more expressive style."},
+                  {"icon": "update", "title": "Premium updater sheet", "body": "The updater sheet now has a premium new design."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
