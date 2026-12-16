@@ -198,10 +198,10 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "shield", "title": "Add Profile wizard", "body": "A new wizard now guides you through adding a profile."},
-                  {"icon": "palette", "title": "Presets transform the app", "body": "Color presets now transform the look of the whole app."},
-                  {"icon": "sparkles", "title": "Expressive splash and connect ring", "body": "The splash screen and connect ring now use a more expressive style."},
-                  {"icon": "update", "title": "Premium updater sheet", "body": "The updater sheet now has a premium new design."},
+                  {"icon": "speed", "title": "Quick Settings tile", "body": "Toggle the connection right from a Quick Settings tile."},
+                  {"icon": "sparkles", "title": "Premium notification", "body": "The connection notification now has a premium new design."},
+                  {"icon": "shield", "title": "Launcher shortcuts", "body": "Long-press the app icon for handy launcher shortcuts."},
+                  {"icon": "bug", "title": "Hotspot share", "body": "Hotspot sharing has been fixed for a more reliable connection."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
