@@ -212,9 +212,12 @@ object ServerKeyClient {
         }
         val gen = KeyPairGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-        gen.initialize(KeyGenParameterSpec.Builder(
-            DEVICE_ALIAS,
-            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_AGREE_KEY)
+        val purposes = if (Build.VERSION.SDK_INT >= 31) {
+            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_AGREE_KEY
+        } else {
+            KeyProperties.PURPOSE_SIGN
+        }
+        gen.initialize(KeyGenParameterSpec.Builder(DEVICE_ALIAS, purposes)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
             .build())
