@@ -25,6 +25,12 @@ data class SessionDiag(
     val bytesUp: Long,
     val bytesDown: Long,
     val pipes: List<PipeDiag>,
+    // Smart telemetry (0 in legacy): sent vs received qps,
+    // retransmit count, mean downstream payload per response.
+    val sentQps: Long = 0,
+    val recvQps: Long = 0,
+    val retransmits: Long = 0,
+    val avgPayloadBytes: Long = 0,
 )
 
 /**
@@ -117,6 +123,10 @@ object EngineDiagnostics {
                 throughputBps = obj.long("throughputBps"),
                 bytesUp = obj.long("bytesUp"),
                 bytesDown = obj.long("bytesDown"),
+                sentQps = obj.long("sentQps"),
+                recvQps = obj.long("recvQps"),
+                retransmits = obj.long("retransmits"),
+                avgPayloadBytes = obj.long("avgPayloadBytes"),
                 pipes = (obj["pipes"] as? List<*>)
                     ?.mapNotNull { pipeItem ->
                         val pipe = pipeItem as? Map<*, *>

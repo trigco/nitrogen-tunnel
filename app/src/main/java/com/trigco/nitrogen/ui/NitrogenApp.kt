@@ -8672,14 +8672,24 @@ private fun LogsScreen(
     // Engine log ring (Mobile.logs). Hidden for locked profiles:
     // engine lines can name resolvers/records.
     var engineLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Smart telemetry card data (sent/recv qps, retransmits,
+    // avg payload) — hidden for locked profiles like engine logs.
+    var telemetry by remember {
+        mutableStateOf<com.trigco.nitrogen.core.SessionDiag?>(null)
+    }
     LaunchedEffect(locked) {
         if (locked) {
             engineLines = emptyList()
+            telemetry = null
             return@LaunchedEffect
         }
         while (true) {
             engineLines = withContext(Dispatchers.IO) {
                 EngineDiagnostics.engineLogs()
+            }
+            telemetry = withContext(Dispatchers.IO) {
+                EngineDiagnostics.sessions()
+                    .firstOrNull { it.sentQps > 0 || it.recvQps > 0 }
             }
             delay(3_000)
         }
@@ -8717,6 +8727,34 @@ private fun LogsScreen(
                 title = "Logs",
                 subtitle = "Grouped by source · no secrets logged",
             )
+            telemetry?.let { t ->
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.primaryContainer,
+                    contentColor = colors.onPrimaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "Smart telemetry · ${t.record}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Sent ${t.sentQps} qps · Received ${t.recvQps} qps",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "Retransmits ${t.retransmits} · " +
+                                "Avg payload ${t.avgPayloadBytes} B/response",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
             // Expressive floating toolbar: tonal pill container
             // holding the log actions as one connected group.
             Surface(
