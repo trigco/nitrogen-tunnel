@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "speed", "title": "Smart latency fixed", "body": "Smart latency has been fixed."},
-                  {"icon": "bug", "title": "Smart drops fixed", "body": "Smart drops have been fixed."},
+                  {"icon": "speed", "title": "Smart speed restored", "body": "Smart speed has been restored."},
+                  {"icon": "bug", "title": "Smart stall fixed", "body": "The Smart stall has been fixed."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
