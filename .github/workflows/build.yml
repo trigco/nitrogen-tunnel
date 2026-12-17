@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "speed", "title": "Smart records everywhere", "body": "Smart now keeps records everywhere."},
-                  {"icon": "bug", "title": "Presets vivid again", "body": "Presets are vivid again."},
+                  {"icon": "speed", "title": "Smart multi-resolver telemetry", "body": "Smart now gathers telemetry across multiple resolvers."},
+                  {"icon": "bug", "title": "Smart cache-proof queries", "body": "Smart queries are now cache-proof."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
