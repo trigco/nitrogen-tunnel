@@ -131,9 +131,9 @@ fun NitrogenLogoPremium(
     )
     // Charcoal tile tinted toward the scheme so it belongs to the
     // preset instead of sitting on it as a fixed black square.
-    val tileTop = lerp(Color(0xFF2B2B2E), colors.primary, 0.16f)
-    val tileMid = lerp(Color(0xFF1E1E20), colors.primary, 0.10f)
-    val tileBottom = lerp(Color(0xFF141415), colors.tertiary, 0.08f)
+    val tileTop = lerp(Color(0xFF2B2B2E), colors.primary, 0.45f)
+    val tileMid = lerp(Color(0xFF1E1E20), colors.primary, 0.35f)
+    val tileBottom = lerp(Color(0xFF141415), colors.tertiary, 0.30f)
     Box(
         modifier
             .size(size)

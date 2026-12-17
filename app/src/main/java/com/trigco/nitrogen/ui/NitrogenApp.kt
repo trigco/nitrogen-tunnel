@@ -1528,8 +1528,8 @@ fun NitrogenApp(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            colors.primaryContainer.copy(
-                                alpha = personality.backgroundTint,
+                            richStop(colors.primaryContainer, colors.primary).copy(
+                                alpha = (personality.backgroundTint + 0.22f).coerceAtMost(0.72f),
                             ),
                             colors.secondaryContainer.copy(alpha = 0.28f),
                             colors.surfaceContainerLow.copy(alpha = 0.72f),
@@ -4235,15 +4235,15 @@ private fun ConnectButton(
                                 else -> listOf(
                                     lerp(
                                         Color(0xFF2B2B2E),
-                                        colors.primary, 0.14f,
+                                        colors.primary, 0.45f,
                                     ),
                                     lerp(
                                         Color(0xFF1E1E20),
-                                        colors.primary, 0.08f,
+                                        colors.primary, 0.35f,
                                     ),
                                     lerp(
                                         Color(0xFF141415),
-                                        colors.tertiary, 0.07f,
+                                        colors.tertiary, 0.30f,
                                     ),
                                 )
                             },
@@ -6051,8 +6051,9 @@ private fun PresetPreviewCard(
         onClick = onClick,
         interactionSource = presetInteraction,
         shape = RoundedCornerShape(corner.dp),
-        color = scheme?.surfaceContainerLow
-            ?: MaterialTheme.colorScheme.surfaceContainerLow,
+        color = scheme?.let {
+            lerp(it.surfaceContainerLow, it.primaryContainer, 0.35f)
+        } ?: MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = scheme?.onSurface
             ?: MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(if (selected) 2.5.dp else 1.dp, borderColor),
@@ -9172,8 +9173,8 @@ private fun AddProfileWizard(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            colors.primaryContainer.copy(
-                                alpha = personality.backgroundTint,
+                            richStop(colors.primaryContainer, colors.primary).copy(
+                                alpha = (personality.backgroundTint + 0.22f).coerceAtMost(0.72f),
                             ),
                             colors.background,
                         ),
