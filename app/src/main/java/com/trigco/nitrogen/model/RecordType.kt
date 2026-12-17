@@ -63,6 +63,17 @@ object RecordTypes {
     val recommended: Set<String> = all.filter { it.recommended }.map { it.name }.toSet()
 
     /**
+     * Smart Transport carries one record type, picked on the main
+     * Records page (owner direction v0.8.38). All single-RR types
+     * work; A/AAAA are multi-RR and legacy-only for now.
+     */
+    val smartSupported: Set<String> =
+        all.filter { it.carrier != Carrier.MULTI }.map { it.name }.toSet()
+
+    fun normalizeSmartRecord(record: String): String =
+        record.trim().uppercase().takeIf { it in smartSupported } ?: "TXT"
+
+    /**
      * Order selected types for connecting: user favorites first, then
      * recommended / high-capacity types, then the rest in catalogue
      * order. Unknown names keep their relative order last.

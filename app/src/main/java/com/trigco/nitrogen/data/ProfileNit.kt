@@ -769,6 +769,8 @@ object ProfileNit {
             "mode" to profile.mode.name,
             "recordTypes" to profile.recordTypes.toList(),
             "favoriteRecordTypes" to profile.favoriteRecordTypes.toList(),
+            "smartTransport" to profile.smartTransport,
+            "smartRecord" to profile.smartRecord,
             "mtu" to profile.mtu,
             "bufferSizeKb" to profile.bufferSizeKb,
             "note" to profile.note,
@@ -850,6 +852,8 @@ object ProfileNit {
                 .map { it.uppercase() }
                 .filter { it in knownTypes }
                 .toCollection(LinkedHashSet()),
+            smartTransport = obj["smartTransport"] as? Boolean ?: false,
+            smartRecord = RecordTypes.normalizeSmartRecord(str("smartRecord")),
             mtu = if (mtu == 0 || mtu in 512..1500) mtu else 0,
             bufferSizeKb = ((obj["bufferSizeKb"] as? Number)?.toInt() ?: 0)
                 .takeIf { it in listOf(0, 1024, 2048, 4096, 8192, 16384) } ?: 0,

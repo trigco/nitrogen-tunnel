@@ -337,7 +337,9 @@ class MainViewModel(
 
     fun setSmartTransport(on: Boolean) = update { it.copy(smartTransport = on) }
 
-    fun setSmartRecord(record: String) = update { it.copy(smartRecord = record) }
+    fun setSmartRecord(record: String) = update {
+        it.copy(smartRecord = RecordTypes.normalizeSmartRecord(record))
+    }
 
     fun setDomain(domain: String) = update {
         val next = it.copy(
@@ -366,6 +368,8 @@ class MainViewModel(
         publicKey: String,
         resolver: String?,
         recordTypes: Set<String>?,
+        smartTransport: Boolean = false,
+        smartRecord: String = "TXT",
     ): Boolean {
         val cleanDomain = domain.trim().lowercase()
         val cleanKey = publicKey.trim().lowercase()
@@ -406,6 +410,10 @@ class MainViewModel(
             boundHwid = "",
             recordTypes = recordTypes?.takeIf { it.isNotEmpty() }
                 ?: base.recordTypes,
+            // Engine is chosen in the wizard, never silently
+            // inherited from the previous profile.
+            smartTransport = smartTransport,
+            smartRecord = RecordTypes.normalizeSmartRecord(smartRecord),
         )
         if (_library.value.profiles.isEmpty()) {
             applyLibrary(ProfileLibrary.fromSingle(next))

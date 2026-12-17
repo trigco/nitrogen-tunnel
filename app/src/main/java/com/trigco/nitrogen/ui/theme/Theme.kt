@@ -499,6 +499,16 @@ private fun ensurePair(background: Color, on: Color): Pair<Color, Color> {
  * contrast-enforce every on* pair. Hue identity stays the
  * wallpaper's; only richness and legibility are imposed.
  */
+/**
+ * Expressive pass for preset schemes too (owner: presets looked
+ * broken in default Dark — near-black surfaces and muted containers
+ * made every preset read the same). Same de-wash + contrast
+ * enforcement dynamic color gets; Graphite stays neutral because
+ * near-neutral colors are left alone by [saturated].
+ */
+internal fun ColorScheme.expressive(dark: Boolean): ColorScheme =
+    vividExpressive(dark)
+
 private fun ColorScheme.vividExpressive(dark: Boolean): ColorScheme {
     fun container(c: Color): Color {
         val rich = c.saturated(1.55f, cap = 0.72f, add = 0.10f)
@@ -508,7 +518,7 @@ private fun ColorScheme.vividExpressive(dark: Boolean): ColorScheme {
     fun fixed(c: Color): Color = lerp(
         c.saturated(1.55f, cap = 0.72f, add = 0.10f), Color.Black, 0.06f,
     )
-    val surf = surface.saturated(1.35f, cap = 0.35f)
+    val surf = surface.saturated(if (dark) 1.9f else 1.35f, cap = if (dark) 0.55f else 0.35f, add = if (dark) 0.08f else 0f)
     val raised = if (dark) Color.White else Color.Black
     val lowered = if (dark) Color.Black else Color.White
     var scheme = copy(
@@ -521,7 +531,7 @@ private fun ColorScheme.vividExpressive(dark: Boolean): ColorScheme {
         tertiaryContainer = container(tertiaryContainer),
         errorContainer = container(errorContainer),
         surface = surf,
-        background = background.saturated(1.35f, cap = 0.35f),
+        background = background.saturated(if (dark) 1.9f else 1.35f, cap = if (dark) 0.55f else 0.35f, add = if (dark) 0.08f else 0f),
         surfaceVariant = surfaceVariant.saturated(1.6f, cap = 0.5f),
         surfaceContainerLowest = lerp(surf, lowered, 0.55f),
         surfaceContainerLow = lerp(surf, raised, 0.03f),
@@ -619,7 +629,8 @@ fun NitrogenTheme(
         ThemeMode.Dark -> true
     }
     val context = LocalContext.current
-    val targetScheme = presetScheme(preset, darkTheme) ?: when {
+    val targetScheme = presetScheme(preset, darkTheme)
+        ?.expressive(darkTheme) ?: when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
             (if (darkTheme) {
                 dynamicDarkColorScheme(context)

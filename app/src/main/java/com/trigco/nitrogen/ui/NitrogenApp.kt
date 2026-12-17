@@ -248,6 +248,7 @@ import com.trigco.nitrogen.ui.theme.LocalPresetPersonality
 import com.trigco.nitrogen.ui.theme.NitrogenBrand
 import com.trigco.nitrogen.ui.theme.ShapeKind
 import com.trigco.nitrogen.ui.theme.personalityFor
+import com.trigco.nitrogen.ui.theme.expressive
 import com.trigco.nitrogen.ui.theme.presetScheme
 import com.trigco.nitrogen.ui.theme.NitrogenPillShape
 import com.trigco.nitrogen.ui.theme.ThemeMode
@@ -1631,6 +1632,10 @@ fun NitrogenApp(
                     onRecommended = viewModel::selectRecommended,
                     onAll = viewModel::selectAll,
                     onClear = viewModel::clearRecordTypes,
+                    smartTransport = profile.smartTransport,
+                    smartRecord = profile.smartRecord,
+                    onSetSmartTransport = viewModel::setSmartTransport,
+                    onSetSmartRecord = viewModel::setSmartRecord,
                 )
                 2 -> ResolversScreen(
                     profile = profile,
@@ -4794,7 +4799,17 @@ private fun RecordsScreen(
     onRecommended: () -> Unit,
     onAll: () -> Unit,
     onClear: () -> Unit,
+    smartTransport: Boolean = false,
+    smartRecord: String = "TXT",
+    onSetSmartTransport: (Boolean) -> Unit = {},
+    onSetSmartRecord: (String) -> Unit = {},
 ) {
+    // Engine + record choice live here (owner v0.8.38): Legacy is
+    // multi-select, Smart is exactly one record from this same page.
+    val smartMode = smartTransport
+    val effectiveSelected =
+        if (smartMode) setOf(RecordTypes.normalizeSmartRecord(smartRecord))
+        else selected
     var query by remember { mutableStateOf("") }
     var category by remember { mutableIntStateOf(0) } // 0 Best 1 Text 2 Raw 3 Others
     val categoryFiltered = remember(category, favorites) {
@@ -4864,10 +4879,24 @@ private fun RecordsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ScreenHeader(
                     title = "Record types",
-                    subtitle = "36 types · parallel probing",
+                    subtitle = if (smartMode) {
+                        "Smart Transport · one record"
+                    } else {
+                        "36 types · parallel probing"
+                    },
+                )
+                ExpressiveSegmented(
+                    options = listOf("Legacy engine", "Smart Transport"),
+                    selectedIndex = if (smartMode) 1 else 0,
+                    onSelect = { onSetSmartTransport(it == 1) },
+                    icons = listOf(NitrogenIcons.Shield, NitrogenIcons.Bolt),
                 )
                 Text(
-                    "Tap to select · star = favorite · favorites probed first",
+                    if (smartMode) {
+                        "Tap one record for Smart · A/AAAA are legacy-only"
+                    } else {
+                        "Tap to select · star = favorite · favorites probed first"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -4886,8 +4915,12 @@ private fun RecordsScreen(
                     // Compact count: "7/36 selected".
                     SummaryPill(
                         icon = NitrogenIcons.Check,
-                        text = "${selected.size}/${RecordTypes.all.size} selected",
-                        highlighted = selected.isNotEmpty(),
+                        text = if (smartMode) {
+                            "Smart · ${effectiveSelected.first()}"
+                        } else {
+                            "${selected.size}/${RecordTypes.all.size} selected"
+                        },
+                        highlighted = effectiveSelected.isNotEmpty(),
                     )
                     if (favorites.isNotEmpty()) {
                         SummaryPill(
@@ -4909,12 +4942,14 @@ private fun RecordsScreen(
                     selected == recommendedSet -> 0
                     else -> -1
                 }
-                ExpressiveSegmented(
-                    options = groupOptions.map { it.first },
-                    selectedIndex = groupSelected,
-                    onSelect = { groupOptions[it].second() },
-                    icons = listOf(NitrogenIcons.Star, null, null),
-                )
+                if (!smartMode) {
+                    ExpressiveSegmented(
+                        options = groupOptions.map { it.first },
+                        selectedIndex = groupSelected,
+                        onSelect = { groupOptions[it].second() },
+                        icons = listOf(NitrogenIcons.Star, null, null),
+                    )
+                }
                 RecordCategoryTags(
                     selectedIndex = category,
                     onSelect = { category = it },
@@ -4959,9 +4994,17 @@ private fun RecordsScreen(
                 RecordTile(
                     modifier = Modifier.appear(index),
                     type = type,
-                    isSelected = type.name in selected,
+                    isSelected = type.name in effectiveSelected,
                     isFavorite = true,
-                    onToggle = { onToggle(type.name) },
+                    onToggle = {
+                        if (smartMode) {
+                            if (type.name in RecordTypes.smartSupported) {
+                                onSetSmartRecord(type.name)
+                            }
+                        } else {
+                            onToggle(type.name)
+                        }
+                    },
                     onToggleFavorite = { onToggleFavorite(type.name) },
                 )
             }
@@ -4983,9 +5026,17 @@ private fun RecordsScreen(
                 RecordTile(
                     modifier = Modifier.appear(index),
                     type = type,
-                    isSelected = type.name in selected,
+                    isSelected = type.name in effectiveSelected,
                     isFavorite = false,
-                    onToggle = { onToggle(type.name) },
+                    onToggle = {
+                        if (smartMode) {
+                            if (type.name in RecordTypes.smartSupported) {
+                                onSetSmartRecord(type.name)
+                            }
+                        } else {
+                            onToggle(type.name)
+                        }
+                    },
                     onToggleFavorite = { onToggleFavorite(type.name) },
                 )
             }
@@ -5974,7 +6025,7 @@ private fun PresetPreviewCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val scheme = presetScheme(preset, dark)
+    val scheme = presetScheme(preset, dark)?.expressive(dark)
     val previewPersonality = personalityFor(preset)
     val corner by animateFloatAsState(
         targetValue = if (selected) 34f else 22f,
@@ -6064,7 +6115,7 @@ private fun PresetPreviewCard(
                                         ColorPreset.SunsetCoral,
                                     ).map { preset ->
                                         val hint =
-                                            presetScheme(preset, dark)!!
+                                            presetScheme(preset, dark)!!.expressive(dark)
                                         richStop(
                                             hint.primaryContainer,
                                             hint.primary,
@@ -6630,17 +6681,11 @@ private fun SettingsScreen(
                     selectedIndex = if (profile.smartTransport) 1 else 0,
                     onSelect = { viewModel.setSmartTransport(it == 1) },
                 )
-                ExpressiveSegmented(
-                    options = listOf("TXT", "CAA"),
-                    selectedIndex = if (profile.smartRecord == "CAA") 1 else 0,
-                    onSelect = {
-                        viewModel.setSmartRecord(if (it == 1) "CAA" else "TXT")
-                    },
-                )
                 Text(
                     "New low-header transport with FEC for A/B speed " +
-                        "testing. Record: TXT (faster) or CAA (test " +
-                        "where TXT is filtered). Domain and key come " +
+                        "testing. Pick its record type on the Records " +
+                        "page (Smart Transport there) — currently " +
+                        "${profile.smartRecord}. Domain and key come " +
                         "from this profile automatically — keep the " +
                         "normal domain, do not set st.* manually. If " +
                         "it cannot connect, the app falls back to the " +
@@ -9058,6 +9103,8 @@ private fun AddProfileWizard(
     var publicKey by remember { mutableStateOf(profile.publicKey) }
     var resolverPick by remember { mutableStateOf(profile.resolver) }
     var recordPick by remember { mutableIntStateOf(0) } // 0 rec, 1 all, 2 keep
+    var enginePick by remember { mutableIntStateOf(0) } // 0 legacy, 1 smart
+    var smartRecordPick by remember { mutableStateOf("TXT") }
     var error by remember { mutableStateOf<String?>(null) }
     var importedName by remember { mutableStateOf<String?>(null) }
 
@@ -9268,6 +9315,10 @@ private fun AddProfileWizard(
                                 onResolver = { resolverPick = it },
                                 recordPick = recordPick,
                                 onRecordPick = { recordPick = it },
+                                enginePick = enginePick,
+                                onEnginePick = { enginePick = it },
+                                smartRecordPick = smartRecordPick,
+                                onSmartRecordPick = { smartRecordPick = it },
                                 onBack = { step = WizardStep.Manual },
                                 onNext = { step = WizardStep.Summary },
                             )
@@ -9275,6 +9326,8 @@ private fun AddProfileWizard(
                                 domain = domain.trim().lowercase(),
                                 resolver = resolverPick,
                                 recordPick = recordPick,
+                                enginePick = enginePick,
+                                smartRecordPick = smartRecordPick,
                                 error = error,
                                 onBack = { step = WizardStep.QuickPick },
                                 onCreate = {
@@ -9290,6 +9343,8 @@ private fun AddProfileWizard(
                                             publicKey = publicKey,
                                             resolver = resolverPick,
                                             recordTypes = records,
+                                            smartTransport = enginePick == 1,
+                                            smartRecord = smartRecordPick,
                                         )
                                     ) {
                                         succeed("My profile")
@@ -9670,6 +9725,10 @@ private fun WizardQuickPick(
     onResolver: (String) -> Unit,
     recordPick: Int,
     onRecordPick: (Int) -> Unit,
+    enginePick: Int,
+    onEnginePick: (Int) -> Unit,
+    smartRecordPick: String,
+    onSmartRecordPick: (String) -> Unit,
     onBack: () -> Unit,
     onNext: () -> Unit,
 ) {
@@ -9792,6 +9851,80 @@ private fun WizardQuickPick(
             color = colors.onSurfaceVariant,
         )
     }
+    SettingsCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            IconBadge(
+                NitrogenIcons.Bolt, size = 46.dp,
+                shapeKey = "wizard-engine",
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Engine",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    "Legacy is proven; Smart is the new low-header " +
+                        "transport (falls back to legacy if it " +
+                        "cannot connect).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        ExpressiveSegmented(
+            options = listOf("Legacy", "Smart Transport"),
+            selectedIndex = enginePick,
+            onSelect = onEnginePick,
+            icons = listOf(NitrogenIcons.Shield, NitrogenIcons.Bolt),
+        )
+        if (enginePick == 1) {
+            Text(
+                "Smart record (change anytime on the Records page)",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("TXT", "NULL", "CAA", "HTTPS", "SRV", "MX", "NAPTR", "DHCID")
+                    .forEachIndexed { index, name ->
+                        val selected = smartRecordPick == name
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSmartRecordPick(name) },
+                            shape = personality.chip(),
+                            modifier = Modifier.appear(index),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.primaryContainer,
+                                selectedLabelColor = colors.onPrimaryContainer,
+                                containerColor = colors.surfaceContainerLowest,
+                                labelColor = colors.onSurfaceVariant,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = colors.outline.copy(alpha = 0.5f),
+                                selectedBorderColor = colors.primary,
+                            ),
+                            label = {
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                        )
+                    }
+            }
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         PillButton(
             text = "Back",
@@ -9816,6 +9949,8 @@ private fun WizardSummary(
     domain: String,
     resolver: String,
     recordPick: Int,
+    enginePick: Int,
+    smartRecordPick: String,
     error: String?,
     onBack: () -> Unit,
     onCreate: () -> Unit,
@@ -9881,7 +10016,16 @@ private fun WizardSummary(
                     },
                     index = 2,
                 )
-                MetaChip(NitrogenIcons.Lock, "Key set", index = 3)
+                MetaChip(
+                    NitrogenIcons.Bolt,
+                    if (enginePick == 1) {
+                        "Smart · $smartRecordPick"
+                    } else {
+                        "Legacy engine"
+                    },
+                    index = 3,
+                )
+                MetaChip(NitrogenIcons.Lock, "Key set", index = 4)
             }
         }
     }
