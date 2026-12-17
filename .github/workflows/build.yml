@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "speed", "title": "Smart multi-resolver telemetry", "body": "Smart now gathers telemetry across multiple resolvers."},
-                  {"icon": "bug", "title": "Smart cache-proof queries", "body": "Smart queries are now cache-proof."},
+                  {"icon": "speed", "title": "Smart adaptive resolvers", "body": "Smart now adapts resolver selection to current conditions."},
+                  {"icon": "bug", "title": "Smart telemetry windowed", "body": "Smart telemetry is now collected over bounded windows."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
