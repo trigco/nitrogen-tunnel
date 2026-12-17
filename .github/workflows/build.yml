@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "speed", "title": "Smart payload filled", "body": "Smart now fills each payload more completely so fewer packets carry the same data."},
-                  {"icon": "bug", "title": "Smart window discipline", "body": "Smart now keeps its send window disciplined so bursts no longer overwhelm the tunnel."},
+                  {"icon": "speed", "title": "Smart sustained download", "body": "Smart now sustains download speed more steadily over long transfers."},
+                  {"icon": "bug", "title": "Smart retransmit explosion fixed", "body": "Fixed a Smart retransmit explosion that could multiply repeated packets and overwhelm the tunnel."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
