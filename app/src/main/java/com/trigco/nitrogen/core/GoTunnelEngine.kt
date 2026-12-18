@@ -133,6 +133,7 @@ class GoTunnelEngine : TunnelEngine {
             put("mtu", profile.mtu)
             put("bufferSizeKB", profile.bufferSizeKb)
             put("smartTransport", profile.smartTransport)
+            put("quicTransport", profile.quicTransport)
             put("smartRecord", profile.smartRecord.lowercase())
             put("socksAddr", "127.0.0.1:1080")
             // 6s probe window per combination round.
@@ -140,7 +141,9 @@ class GoTunnelEngine : TunnelEngine {
         }
         _status.value = TunnelStatus(
             TunnelState.CONNECTING,
-            message = if (profile.smartTransport) {
+            message = if (profile.quicTransport) {
+                "Connecting QUIC transport (${profile.smartRecord})…"
+            } else if (profile.smartTransport) {
                 "Connecting smart transport (${profile.smartRecord})…"
             } else {
                 "Probing ${resolvers.size} resolver(s) x " +

@@ -75,6 +75,8 @@ data class TunnelProfile(
     val bufferSizeKb: Int = 0,
     /** Experimental smart transport (Phase 2 A/B); default off, legacy fallback. */
     val smartTransport: Boolean = false,
+    /** Experimental QUIC transport; default off, legacy fallback. */
+    val quicTransport: Boolean = false,
     /** Smart Transport record type: "TXT" (default) or "CAA". */
     val smartRecord: String = "TXT",
     /**

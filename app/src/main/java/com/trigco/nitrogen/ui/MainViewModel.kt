@@ -335,7 +335,11 @@ class MainViewModel(
         it.copy(bufferSizeKb = if (kb in listOf(0, 1024, 2048, 4096, 8192, 16384)) kb else 0)
     }
 
-    fun setSmartTransport(on: Boolean) = update { it.copy(smartTransport = on) }
+    fun setSmartTransport(on: Boolean) =
+        update { it.copy(smartTransport = on, quicTransport = if (on) false else it.quicTransport) }
+
+    fun setQuicTransport(on: Boolean) =
+        update { it.copy(quicTransport = on, smartTransport = if (on) false else it.smartTransport) }
 
     fun setSmartRecord(record: String) = update {
         it.copy(smartRecord = RecordTypes.normalizeSmartRecord(record))
@@ -369,6 +373,7 @@ class MainViewModel(
         resolver: String?,
         recordTypes: Set<String>?,
         smartTransport: Boolean = false,
+        quicTransport: Boolean = false,
         smartRecord: String = "TXT",
     ): Boolean {
         val cleanDomain = domain.trim().lowercase()
@@ -413,6 +418,7 @@ class MainViewModel(
             // Engine is chosen in the wizard, never silently
             // inherited from the previous profile.
             smartTransport = smartTransport,
+            quicTransport = quicTransport,
             smartRecord = RecordTypes.normalizeSmartRecord(smartRecord),
         )
         if (_library.value.profiles.isEmpty()) {
