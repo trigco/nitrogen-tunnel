@@ -198,8 +198,8 @@ jobs:
                   "over a production-signed build (uninstall first)."
               ),
               "whatsNew": [
-                  {"icon": "speed", "title": "Smart sustained download", "body": "Smart now sustains download speed more steadily over long transfers."},
-                  {"icon": "bug", "title": "Smart retransmit explosion fixed", "body": "Fixed a Smart retransmit explosion that could multiply repeated packets and overwhelm the tunnel."},
+                  {"icon": "speed", "title": "QUIC engine (experimental)", "body": "Try the new experimental QUIC engine for faster, more responsive connections."},
+                  {"icon": "shield", "title": "Engine choice everywhere", "body": "Choose your preferred engine consistently everywhere in the app."},
               ],
               "assets": {
                   "arm64-v8a": asset(os.environ["ARM64_APK"], base * 10 + 2),
