@@ -774,6 +774,7 @@ object ProfileNit {
             "smartRecord" to profile.smartRecord,
             "mtu" to profile.mtu,
             "bufferSizeKb" to profile.bufferSizeKb,
+            "dnsWorkers" to profile.dnsWorkers,
             "note" to profile.note,
             "expiresAtEpochMs" to profile.expiresAtEpochMs,
             "boundHwid" to profile.boundHwid,
@@ -859,6 +860,8 @@ object ProfileNit {
             mtu = if (mtu == 0 || mtu in 512..1500) mtu else 0,
             bufferSizeKb = ((obj["bufferSizeKb"] as? Number)?.toInt() ?: 0)
                 .takeIf { it in listOf(0, 1024, 2048, 4096, 8192, 16384) } ?: 0,
+            dnsWorkers = ((obj["dnsWorkers"] as? Number)?.toInt() ?: 0)
+                .takeIf { it in listOf(0, 100, 200, 300, 500) } ?: 0,
             note = str("note"),
             expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
             boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),

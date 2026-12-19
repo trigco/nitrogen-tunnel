@@ -132,6 +132,7 @@ class GoTunnelEngine : TunnelEngine {
             // back in the connected status message.
             put("mtu", profile.mtu)
             put("bufferSizeKB", profile.bufferSizeKb)
+            put("dnsWorkers", profile.dnsWorkers)
             put("smartTransport", profile.smartTransport)
             put("quicTransport", profile.quicTransport)
             put("smartRecord", profile.smartRecord.lowercase())

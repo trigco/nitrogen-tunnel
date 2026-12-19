@@ -98,6 +98,7 @@ class NitrogenVpnService : VpnService() {
         /** 0 = adaptive MTU in the engine; else fixed cap. */
         val mtu: Int = 0,
         val bufferSizeKb: Int = 0,
+        val dnsWorkers: Int = 0,
         val smartTransport: Boolean = false,
         val quicTransport: Boolean = false,
         val smartRecord: String = "TXT",
@@ -123,6 +124,7 @@ class NitrogenVpnService : VpnService() {
             put("recordTypes", JSONArray(recordTypes))
             put("mtu", mtu)
             put("bufferSizeKB", bufferSizeKb)
+            put("dnsWorkers", dnsWorkers)
             put("smartTransport", smartTransport)
             put("quicTransport", quicTransport)
             put("smartRecord", smartRecord.lowercase())
@@ -139,6 +141,7 @@ class NitrogenVpnService : VpnService() {
             put("recordTypes", JSONArray(recordTypes))
             put("mtu", mtu)
             put("bufferSizeKB", bufferSizeKb)
+            put("dnsWorkers", dnsWorkers)
             put("smartTransport", smartTransport)
             put("quicTransport", quicTransport)
             put("smartRecord", smartRecord)
@@ -556,6 +559,7 @@ class NitrogenVpnService : VpnService() {
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() },
             mtu = intent.getIntExtra(EXTRA_MTU, 0),
             bufferSizeKb = intent.getIntExtra(EXTRA_BUFFER, 0),
+            dnsWorkers = intent.getIntExtra(EXTRA_DNS_WORKERS, 0),
             smartTransport = intent.getBooleanExtra(EXTRA_SMART, false),
             quicTransport = intent.getBooleanExtra(EXTRA_QUIC, false),
             smartRecord = intent.getStringExtra(EXTRA_SMART_RECORD) ?: "TXT",
@@ -591,6 +595,7 @@ class NitrogenVpnService : VpnService() {
                 recordTypes = stringList("recordTypes").ifEmpty { listOf("TXT") },
                 mtu = obj.optInt("mtu", 0),
                 bufferSizeKb = obj.optInt("bufferSizeKB", 0),
+                dnsWorkers = obj.optInt("dnsWorkers", 0),
                 smartTransport = obj.optBoolean("smartTransport", false),
                 quicTransport = obj.optBoolean("quicTransport", false),
                 smartRecord = obj.optString("smartRecord", "TXT"),
@@ -916,6 +921,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_RECORD_TYPES = "recordTypes"
         const val EXTRA_MTU = "mtu"
         const val EXTRA_BUFFER = "bufferSizeKb"
+        const val EXTRA_DNS_WORKERS = "dnsWorkers"
         const val EXTRA_SMART = "smartTransport"
         const val EXTRA_QUIC = "quicTransport"
         const val EXTRA_SMART_RECORD = "smartRecord"

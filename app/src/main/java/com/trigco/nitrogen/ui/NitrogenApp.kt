@@ -223,6 +223,7 @@ import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.model.Carrier
 import com.trigco.nitrogen.model.MTU_AUTO
 import com.trigco.nitrogen.model.BUFFER_OPTIONS
+import com.trigco.nitrogen.model.DNS_WORKER_OPTIONS
 import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.DnsRecordType
 import com.trigco.nitrogen.model.RecordTypes
@@ -6709,6 +6710,32 @@ private fun SettingsScreen(
                     "Bigger buffer = smoother video/downloads on " +
                         "high-latency resolvers, uses more RAM. Auto " +
                         "is 1 MB. Applies on next connect.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+
+        item { SectionHeader(NitrogenIcons.Speed, "DNS workers") }
+        item {
+            SettingsCard {
+                ExpressiveSegmented(
+                    options = DNS_WORKER_OPTIONS.map {
+                        if (it == 0) "Auto" else it.toString()
+                    },
+                    selectedIndex = DNS_WORKER_OPTIONS.indexOf(profile.dnsWorkers)
+                        .coerceAtLeast(0),
+                    onSelect = { viewModel.setDnsWorkers(DNS_WORKER_OPTIONS[it]) },
+                )
+                Text(
+                    "How many DNS queries stay in flight at once. " +
+                        "Auto is the proven setting. On a high-ping " +
+                        "network speed can cap near 1 Mbps because " +
+                        "too few queries are in flight — try 200-300 " +
+                        "for smoother video. Total query rate stays " +
+                        "capped, so this does not flood the network; " +
+                        "very high values use more battery. Applies " +
+                        "on next connect.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )

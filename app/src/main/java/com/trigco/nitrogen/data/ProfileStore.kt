@@ -47,6 +47,7 @@ class ProfileStore(context: Context) {
         val mode = stringPreferencesKey("mode")
         val mtu = intPreferencesKey("mtu")
         val bufferSizeKb = intPreferencesKey("buffer_size_kb")
+        val dnsWorkers = intPreferencesKey("dns_workers")
         val smartTransport = booleanPreferencesKey("smart_transport")
         val quicTransport = booleanPreferencesKey("quic_transport")
         val smartRecord = stringPreferencesKey("smart_record")
@@ -95,6 +96,7 @@ class ProfileStore(context: Context) {
                 ?: defaults.favoriteRecordTypes,
             mtu = prefs[Keys.mtu] ?: defaults.mtu,
             bufferSizeKb = prefs[Keys.bufferSizeKb] ?: 0,
+            dnsWorkers = prefs[Keys.dnsWorkers] ?: 0,
             smartTransport = prefs[Keys.smartTransport] ?: false,
             quicTransport = prefs[Keys.quicTransport] ?: false,
             smartRecord = prefs[Keys.smartRecord] ?: "TXT",
@@ -131,6 +133,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.mode] = profile.mode.name
             prefs[Keys.mtu] = profile.mtu
             prefs[Keys.bufferSizeKb] = profile.bufferSizeKb
+            prefs[Keys.dnsWorkers] = profile.dnsWorkers
             prefs[Keys.smartTransport] = profile.smartTransport
             prefs[Keys.quicTransport] = profile.quicTransport
             prefs[Keys.smartRecord] = profile.smartRecord
@@ -187,6 +190,7 @@ class ProfileStore(context: Context) {
                 ?: defaults.favoriteRecordTypes,
             mtu = prefs[Keys.mtu] ?: defaults.mtu,
             bufferSizeKb = prefs[Keys.bufferSizeKb] ?: 0,
+            dnsWorkers = prefs[Keys.dnsWorkers] ?: 0,
             smartTransport = prefs[Keys.smartTransport] ?: false,
             quicTransport = prefs[Keys.quicTransport] ?: false,
             smartRecord = prefs[Keys.smartRecord] ?: "TXT",
@@ -223,6 +227,7 @@ class ProfileStore(context: Context) {
             .put("favoriteRecordTypes", JSONArray(profile.favoriteRecordTypes.toList()))
             .put("mtu", profile.mtu)
             .put("bufferSizeKb", profile.bufferSizeKb)
+            .put("dnsWorkers", profile.dnsWorkers)
             .put("smartTransport", profile.smartTransport)
             .put("quicTransport", profile.quicTransport)
             .put("smartRecord", profile.smartRecord)
@@ -273,6 +278,7 @@ class ProfileStore(context: Context) {
             favoriteRecordTypes = stringSet("favoriteRecordTypes"),
             mtu = obj.optInt("mtu", defaults.mtu),
             bufferSizeKb = obj.optInt("bufferSizeKb", 0),
+            dnsWorkers = obj.optInt("dnsWorkers", 0).let { if (it in listOf(0,100,200,300,500)) it else 0 },
             smartTransport = obj.optBoolean("smartTransport", false),
             quicTransport = obj.optBoolean("quicTransport", false),
             smartRecord = obj.optString("smartRecord", "TXT"),

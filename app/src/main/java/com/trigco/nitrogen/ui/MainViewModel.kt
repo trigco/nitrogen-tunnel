@@ -335,6 +335,11 @@ class MainViewModel(
         it.copy(bufferSizeKb = if (kb in listOf(0, 1024, 2048, 4096, 8192, 16384)) kb else 0)
     }
 
+    /** DNS workers: 0 = Auto (proven), else total in-flight queries. */
+    fun setDnsWorkers(workers: Int) = update {
+        it.copy(dnsWorkers = if (workers in listOf(0, 100, 200, 300, 500)) workers else 0)
+    }
+
     fun setSmartTransport(on: Boolean) =
         update { it.copy(smartTransport = on, quicTransport = if (on) false else it.quicTransport) }
 

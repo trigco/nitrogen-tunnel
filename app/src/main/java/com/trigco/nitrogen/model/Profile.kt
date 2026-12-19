@@ -73,6 +73,8 @@ data class TunnelProfile(
     val mtu: Int = MTU_AUTO,
     /** smux/KCP buffer KB; 0 = Auto (4 MB). See BUFFER_OPTIONS. */
     val bufferSizeKb: Int = 0,
+    /** Total in-flight DNS query workers; 0 = Auto (proven). See DNS_WORKER_OPTIONS. */
+    val dnsWorkers: Int = 0,
     /** Experimental smart transport (Phase 2 A/B); default off, legacy fallback. */
     val smartTransport: Boolean = false,
     /** Experimental QUIC transport; default off, legacy fallback. */
@@ -151,6 +153,8 @@ const val MTU_MIN = 512
 fun isValidMtu(mtu: Int): Boolean = mtu == MTU_AUTO || mtu in MTU_MIN..MTU_MAX
 /** Buffer presets KB; 0 = Auto. Bigger helps video/high-RTT, uses RAM. */
 val BUFFER_OPTIONS = listOf(0, 1024, 2048, 4096, 8192, 16384)
+/** DNS workers: 0 = Auto (legacy 100 total / Smart 256 / QUIC 128). */
+val DNS_WORKER_OPTIONS = listOf(0, 100, 200, 300, 500)
 
 object Resolvers {
     /**
