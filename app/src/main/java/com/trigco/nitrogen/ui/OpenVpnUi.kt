@@ -55,7 +55,7 @@ import kotlinx.coroutines.launch
 
 /** UDP/TCP from the config proto line — non-secret, shown
  *  even for locked/default profiles (v0.8.53). */
-fun ovpnProtoLabel(profile: com.trigco.nitrogen.model.Profile): String {
+fun ovpnProtoLabel(profile: TunnelProfile): String {
     val proto = profile.ovpnConfig.lineSequence()
         .map { it.trim().lowercase() }
         .firstOrNull { it.startsWith("proto ") }
