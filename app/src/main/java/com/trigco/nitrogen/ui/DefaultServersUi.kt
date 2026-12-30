@@ -409,6 +409,8 @@ fun DefaultServersScreen(
                                     }
                                 }
                             }
+                    }
+                }
             }
         }
     }
