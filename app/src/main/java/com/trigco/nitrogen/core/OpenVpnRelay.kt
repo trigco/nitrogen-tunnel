@@ -274,8 +274,9 @@ class OpenVpnRelay(
         if (payload.isBlank()) {
             val auth = if (profile.ovpnProxyUsername.isNotEmpty()) {
                 val token = Base64.encodeToString(
-                    "${profile.ovpnProxyUsername}:" +
-                        profile.ovpnProxyPassword,
+                    ("${profile.ovpnProxyUsername}:" +
+                        profile.ovpnProxyPassword)
+                        .toByteArray(Charsets.UTF_8),
                     Base64.NO_WRAP,
                 )
                 "Proxy-Authorization: Basic $token\r\n"
