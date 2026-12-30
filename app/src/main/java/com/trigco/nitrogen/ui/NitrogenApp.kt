@@ -3658,19 +3658,19 @@ private fun HomeScreen(
                     if (configured) {
                         Spacer(Modifier.height(14.dp))
                         Surface(
+                            onClick = {
+                                if (profile.serverProfileId ==
+                                    "default-ovpn"
+                                ) {
+                                    onOpenServers()
+                                } else {
+                                    onOpenProfiles()
+                                }
+                            },
                             shape = RoundedCornerShape(20.dp),
                             color = onHero.copy(alpha = 0.14f),
                             contentColor = onHero,
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable {
-                                    if (profile.serverProfileId ==
-                                        "default-ovpn"
-                                    ) {
-                                        onOpenServers()
-                                    } else {
-                                        onOpenProfiles()
-                                    }
-                                },
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
                                 Modifier.padding(
@@ -3939,8 +3939,8 @@ private fun HomeScreen(
                             HeroStat(
                                 if (profile.isOpenVpn) "Type" else "Mode",
                                 when {
-                                    locked -> "Hidden"
                                     profile.isOpenVpn -> "OpenVPN"
+                                    locked -> "Hidden"
                                     else -> profile.mode.name
                                 },
                                 Modifier.weight(1f),
@@ -3949,9 +3949,10 @@ private fun HomeScreen(
                             HeroStat(
                                 if (profile.isOpenVpn) "Mode" else "Link",
                                 when {
-                                    locked -> "Hidden"
                                     profile.isOpenVpn ->
-                                        ovpnModeLabel(profile.ovpnMode)
+                                        ovpnModeLabel(profile.ovpnMode) +
+                                            " · " + ovpnProtoLabel(profile)
+                                    locked -> "Hidden"
                                     else -> profile.transport.name
                                 },
                                 Modifier.weight(1f),
@@ -3960,13 +3961,13 @@ private fun HomeScreen(
                             HeroStat(
                                 if (profile.isOpenVpn) "MTU" else "Record",
                                 when {
-                                    locked -> "Hidden"
                                     profile.isOpenVpn ->
                                         if (profile.ovpnMtu > 0) {
                                             profile.ovpnMtu.toString()
                                         } else {
                                             "Auto"
                                         }
+                                    locked -> "Hidden"
                                     activeType != null ->
                                         activeType.uppercase()
                                     else ->
@@ -3987,12 +3988,16 @@ private fun HomeScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
-                        icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Globe,
+                        icon = if (locked && !profile.isOpenVpn) {
+                            NitrogenIcons.Lock
+                        } else {
+                            NitrogenIcons.Globe
+                        },
                         label = if (profile.isOpenVpn) "Type" else "Domain",
                         tone = 0,
                         value = when {
-                            locked -> "Hidden"
                             profile.isOpenVpn -> "OpenVPN"
+                            locked -> "Hidden"
                             profile.domain.isBlank() -> "Not set"
                             else -> profile.domain
                         },
@@ -4007,9 +4012,10 @@ private fun HomeScreen(
                         },
                         tone = 1,
                         value = when {
-                            locked -> "Hidden"
                             profile.isOpenVpn ->
-                                ovpnModeLabel(profile.ovpnMode)
+                                ovpnModeLabel(profile.ovpnMode) +
+                                    " · " + ovpnProtoLabel(profile)
+                            locked -> "Hidden"
                             else -> resolverSummary
                         },
                         modifier = Modifier.weight(1f),
@@ -4045,10 +4051,14 @@ private fun HomeScreen(
                         },
                         tone = 0,
                         value = when {
-                            locked -> "Hidden"
                             profile.isOpenVpn ->
-                                profile.ovpnDnsOverride
-                                    .ifBlank { "Server DNS" }
+                                if (locked) {
+                                    "Server DNS"
+                                } else {
+                                    profile.ovpnDnsOverride
+                                        .ifBlank { "Server DNS" }
+                                }
+                            locked -> "Hidden"
                             else -> profile.mode.name
                         },
                         modifier = Modifier.weight(1f),
@@ -4069,9 +4079,7 @@ private fun HomeScreen(
                         },
                         tone = 1,
                         value = if (profile.isOpenVpn) {
-                            if (locked) {
-                                "Hidden"
-                            } else if (profile.ovpnMtu > 0) {
+                            if (profile.ovpnMtu > 0) {
                                 profile.ovpnMtu.toString()
                             } else {
                                 "Auto"

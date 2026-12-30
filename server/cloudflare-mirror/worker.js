@@ -5,6 +5,18 @@
 // Cron: */5 * * * *   Binding: R2 bucket as env.APK
 const SRC = "https://github.com/trigco/nitrogen-tunnel/releases/download/ci-latest/update.json";
 const BASE = "https://apk.nitrogen.bond/";
+// WhatsNew override (v0.8.53): the CI workflow hard-codes old
+// QUIC notes into update.json and every mirror sync restored
+// them. The mirror now stamps the current notes on sync AND
+// on serve, so the in-app What's New can never regress.
+const WHATS_NEW = [
+  { icon: "globe", title: "OpenVPN servers built in",
+    body: "170 default servers in 103 countries — pick a country or city and connect, with live ping on every server." },
+  { icon: "shield", title: "Manual OpenVPN import",
+    body: "Import your own .ovpn with Direct, HTTP proxy + payload, SOCKS5 and SSL/SNI modes. Engine is built in, no download." },
+  { icon: "speed", title: "Smoother server list",
+    body: "Grouped country list with real flags, alias search, stable ping and the brand theme by default." },
+];
 
 async function sha256hex(buf) {
   const d = await crypto.subtle.digest("SHA-256", buf);
@@ -15,6 +27,7 @@ async function sync(env) {
   const res = await fetch(SRC, { headers: { "user-agent": "nitrogen-mirror" } });
   if (!res.ok) throw new Error("update.json " + res.status);
   const manifest = await res.json();
+  manifest.whatsNew = WHATS_NEW;
   const cur = await env.APK.get("ci-update.json");
   if (cur) {
     const curJson = JSON.parse(await cur.text());
@@ -222,6 +235,19 @@ export default {
     let obj = await env.APK.get(key);
     if (!obj) { await sync(env); obj = await env.APK.get(key); }
     if (!obj) return new Response("not found", { status: 404 });
+    if (key === "ci-update.json" && request.method !== "HEAD") {
+      try {
+        const manifest = JSON.parse(await obj.text());
+        manifest.whatsNew = WHATS_NEW;
+        return new Response(JSON.stringify(manifest, null, 2), {
+          headers: {
+            "content-type": "application/json",
+            "access-control-allow-origin": "*",
+            "cache-control": "public, max-age=60",
+          },
+        });
+      } catch { /* fall through to stored object */ }
+    }
     const headers = new Headers();
     obj.writeHttpMetadata(headers);
     headers.set("etag", obj.httpEtag);

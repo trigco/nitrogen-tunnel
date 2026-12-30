@@ -24,8 +24,8 @@ import androidx.compose.ui.unit.dp
 private data class FlagSpec(val kind: String, val colors: List<String>)
 
 private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
-        "Albania" to FlagSpec("D", listOf("#E41E20","#000000")),
-        "Algeria" to FlagSpec("V", listOf("#006233","#FFFFFF")),
+        "Albania" to FlagSpec("AL", listOf("#E41E20","#000000")),
+        "Algeria" to FlagSpec("DZ", listOf("#006233","#FFFFFF","#D21034")),
         "Andorra" to FlagSpec("V", listOf("#0018A8","#FEDF00","#D50032")),
         "Argentina" to FlagSpec("H", listOf("#74ACDF","#FFFFFF","#74ACDF")),
         "Armenia" to FlagSpec("H", listOf("#D90012","#0033A0","#F2A800")),
@@ -38,7 +38,7 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Belize" to FlagSpec("BZ", listOf("#003F87","#D21034")),
         "Bhutan" to FlagSpec("D", listOf("#FF671F","#FFD520")),
         "Bolivia" to FlagSpec("H", listOf("#D52B1E","#F9E300","#007934")),
-        "Bosnia and Herzegovina" to FlagSpec("D", listOf("#002395","#FECB00")),
+        "Bosnia and Herzegovina" to FlagSpec("BA", listOf("#002395","#FECB00")),
         "Brazil" to FlagSpec("BR", listOf("#009739","#FEDD00","#012169")),
         "Brunei" to FlagSpec("H", listOf("#F7E017","#FFFFFF","#000000")),
         "Bulgaria" to FlagSpec("H", listOf("#FFFFFF","#00966E","#D62612")),
@@ -303,6 +303,58 @@ fun PremiumFlag(
                     size = Size(this.size.width, this.size.minDimension*0.18f))
                 drawRect(Color.Black, size = Size(this.size.width*0.30f, this.size.height))
                 drawCircle(Color(0xFFF7B500), this.size.minDimension*0.12f, Offset(this.size.width*0.15f, center.y))
+            }
+            "AL" -> {
+                // Red field, black double-headed eagle (stylised
+                // symmetric wings + body, never a plain disc).
+                drawRect(colors[0])
+                val ink = colors[1]
+                val w = this.size.width; val h = this.size.height
+                val eagle = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(center.x, h * 0.18f)
+                    lineTo(w * 0.58f, h * 0.30f); lineTo(w * 0.86f, h * 0.16f)
+                    lineTo(w * 0.80f, h * 0.42f); lineTo(w * 0.94f, h * 0.40f)
+                    lineTo(w * 0.78f, h * 0.62f); lineTo(w * 0.62f, h * 0.56f)
+                    lineTo(w * 0.66f, h * 0.86f); lineTo(center.x, h * 0.72f)
+                    lineTo(w * 0.34f, h * 0.86f); lineTo(w * 0.38f, h * 0.56f)
+                    lineTo(w * 0.22f, h * 0.62f); lineTo(w * 0.06f, h * 0.40f)
+                    lineTo(w * 0.20f, h * 0.42f); lineTo(w * 0.14f, h * 0.16f)
+                    lineTo(w * 0.42f, h * 0.30f); close()
+                }
+                drawPath(eagle, ink)
+                drawCircle(ink, this.size.minDimension * 0.07f,
+                    Offset(w * 0.40f, h * 0.20f))
+                drawCircle(ink, this.size.minDimension * 0.07f,
+                    Offset(w * 0.60f, h * 0.20f))
+            }
+            "DZ" -> {
+                // Green/white halves, red crescent + star centre.
+                drawRect(colors[0], size = Size(this.size.width / 2, this.size.height))
+                drawRect(colors[1], topLeft = Offset(this.size.width / 2, 0f),
+                    size = Size(this.size.width / 2, this.size.height))
+                drawCircle(colors[2], this.size.minDimension * 0.30f, center)
+                drawCircle(colors[1], this.size.minDimension * 0.25f,
+                    Offset(center.x + this.size.minDimension * 0.10f, center.y))
+                drawCircle(colors[2], this.size.minDimension * 0.10f,
+                    Offset(center.x + this.size.minDimension * 0.06f, center.y))
+            }
+            "BA" -> {
+                // Blue field, yellow right triangle, white stars
+                // along the hypotenuse (never a yellow disc).
+                drawRect(colors[0])
+                val w = this.size.width; val h = this.size.height
+                val tri = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.42f, 0f); lineTo(w, 0f)
+                    lineTo(w, h); close()
+                }
+                drawPath(tri, colors[1])
+                listOf(0.50f to 0.10f, 0.58f to 0.28f, 0.66f to 0.46f,
+                    0.74f to 0.64f, 0.82f to 0.82f)
+                    .forEach { (x, y) ->
+                        drawCircle(Color.White,
+                            this.size.minDimension * 0.055f,
+                            Offset(w * x, h * y))
+                    }
             }
             "BR" -> {
                 drawRect(colors[0])

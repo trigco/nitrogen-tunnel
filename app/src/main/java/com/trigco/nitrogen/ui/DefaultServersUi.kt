@@ -8,7 +8,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -50,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -59,8 +63,11 @@ import com.trigco.nitrogen.data.DefaultServer
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.DefaultServers
 import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.ui.theme.NitrogenFontFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,7 +113,7 @@ private fun matches(server: DefaultServer, rawQuery: String): Boolean {
  * mode/proxy/SNI/payload in the connect sheet — nothing fixed
  * over the scrolling list. Selecting a server is ephemeral.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DefaultServersScreen(
     onBack: () -> Unit,
@@ -144,16 +151,32 @@ fun DefaultServersScreen(
         )
     }
 
+    var pingJob by remember { mutableStateOf<Job?>(null) }
     fun pingAll(servers: List<DefaultServer>) {
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                servers.chunked(16).forEach { chunk ->
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            // Measure off the UI thread, apply on Main in small
+            // batches: updating the snapshot map from IO (and
+            // twice, cache + fresh list) made ping stutter.
+            servers.chunked(16).forEach { chunk ->
+                val results = withContext(Dispatchers.IO) {
                     chunk.map { server ->
                         async { server.id to DefaultServers.pingMs(server) }
-                    }.awaitAll().forEach { (id, ms) ->
-                        if (ms > 0) pings[id] = ms
+                    }.awaitAll()
+                }
+                results.forEach { (id, ms) ->
+                    if (ms > 0) {
+                        val old = pings[id]
+                        // Keep the shown value stable: ignore
+                        // small jitter around the cached median.
+                        if (old == null || old <= 0 ||
+                            kotlin.math.abs(ms - old) > maxOf(12, old / 6)
+                        ) {
+                            pings[id] = ms
+                        }
                     }
                 }
+                delay(90)
             }
             prefs.edit().putString(
                 "pings",
@@ -162,7 +185,7 @@ fun DefaultServersScreen(
         }
     }
 
-    fun load() {
+    fun load(pingAfter: Boolean = true) {
         error = null
         scope.launch {
             try {
@@ -170,19 +193,20 @@ fun DefaultServersScreen(
                     DefaultServers.fetch(context)
                 }
                 list = fresh
-                pingAll(fresh.servers)
+                if (pingAfter) pingAll(fresh.servers)
             } catch (e: Exception) {
                 if (list == null) {
                     error = e.message ?: "Server list failed to load."
-                } else {
-                    list?.let { pingAll(it.servers) }
                 }
             }
         }
     }
     LaunchedEffect(Unit) {
-        list?.let { pingAll(it.servers) }
-        load()
+        // Cached list + cached ping show instantly; one ping
+        // sweep only (the old cache+fresh double sweep janked).
+        val cached = list
+        if (cached != null) pingAll(cached.servers)
+        load(pingAfter = cached == null)
     }
 
     fun toggleFavorite(server: DefaultServer) {
@@ -194,245 +218,285 @@ fun DefaultServersScreen(
         prefs.edit().putStringSet("favorites", favorites).apply()
     }
 
+    // App font everywhere on this page (v0.8.53): pin the
+    // brand family at the root so no text falls back to the
+    // system font, styled or not.
+    CompositionLocalProvider(
+        LocalTextStyle provides TextStyle(
+            fontFamily = NitrogenFontFamily,
+            fontWeight = FontWeight.Normal,
+        ),
+    ) {
     Surface(Modifier.fillMaxSize(), color = colors.background) {
-        Column(
+        // Header + search are list items (v0.8.53): they scroll
+        // away with the content instead of overlaying/clipping
+        // the rows underneath.
+        LazyColumn(
             Modifier.fillMaxSize().statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 20.dp),
+            contentPadding = PaddingValues(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(NitrogenIcons.Close, contentDescription = "Back")
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Servers",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
+            item(key = "header") {
+                Column(Modifier.padding(bottom = 9.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                NitrogenIcons.Close,
+                                contentDescription = "Back",
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Servers",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            Text(
+                                list?.let {
+                                    "${it.servers.size} servers · " +
+                                        "${it.servers.map { s -> s.country }.distinct().size} countries"
+                                } ?: "Loading server list…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = { list?.let { pingAll(it.servers) } },
+                        ) {
+                            Icon(
+                                NitrogenIcons.Speed,
+                                contentDescription = "Refresh ping",
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search country or city") },
+                        leadingIcon = {
+                            Icon(
+                                NitrogenIcons.Search,
+                                contentDescription = null,
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        list?.let {
-                            "${it.servers.size} servers · " +
-                                "${it.servers.map { s -> s.country }.distinct().size} countries"
-                        } ?: "Loading server list…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = { list?.let { pingAll(it.servers) } }) {
-                    Icon(NitrogenIcons.Speed, contentDescription = "Refresh ping")
                 }
             }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search country or city") },
-                leadingIcon = {
-                    Icon(NitrogenIcons.Search, contentDescription = null)
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
             val current = list
             when {
-                error != null && current == null -> Column(
-                    Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Spacer(Modifier.height(24.dp))
-                    Text(error!!, color = colors.error)
-                    FilterChip(
-                        selected = false,
-                        onClick = { load() },
-                        label = { Text("Retry") },
-                    )
-                }
-                current == null -> Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    repeat(7) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = colors.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth().height(68.dp),
-                        ) {}
+                error != null && current == null -> item(key = "error") {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Spacer(Modifier.height(24.dp))
+                        Text(error!!, color = colors.error)
+                        FilterChip(
+                            selected = false,
+                            onClick = { load() },
+                            label = { Text("Retry") },
+                        )
                     }
                 }
+                current == null -> items(7, key = { "skel$it" }) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth().height(68.dp),
+                    ) {}
+                }
                 else -> {
-                    val filtered = current.servers.filter { matches(it, query) }
+                    val filtered = current.servers.filter {
+                        matches(it, query)
+                    }
                     val byId = current.servers.associateBy { it.id }
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        if (query.isBlank()) {
-                            val fastest = pings.entries
-                                .filter { it.value > 0 }
-                                .minByOrNull { it.value }
-                                ?.let { byId[it.key] }
-                            val favs = favorites.mapNotNull { byId[it] }
-                            val recentServers = recents.mapNotNull { byId[it] }
-                            if (fastest != null || favs.isNotEmpty() ||
-                                recentServers.isNotEmpty()
-                            ) {
-                                item(key = "quick") {
-                                    Surface(
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = colors.primaryContainer,
-                                        contentColor = colors.onPrimaryContainer,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Column(
-                                            Modifier.padding(12.dp),
-                                            verticalArrangement =
-                                                Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            if (fastest != null) {
-                                                Text(
-                                                    "Fastest",
-                                                    style = MaterialTheme
-                                                        .typography.titleSmall,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                )
-                                                ServerRow(
-                                                    fastest, pings[fastest.id],
-                                                    fastest.id in favorites,
-                                                    tonal = true,
-                                                    onFavorite = {
-                                                        toggleFavorite(fastest)
-                                                    },
-                                                ) { sheetServer = fastest }
-                                            }
-                                            if (favs.isNotEmpty()) {
-                                                Text(
-                                                    "Favorites",
-                                                    style = MaterialTheme
-                                                        .typography.titleSmall,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    modifier = Modifier
-                                                        .padding(top = 6.dp),
-                                                )
-                                                favs.forEach { server ->
-                                                    ServerRow(
-                                                        server, pings[server.id],
-                                                        true, tonal = true,
-                                                        onFavorite = {
-                                                            toggleFavorite(server)
-                                                        },
-                                                    ) { sheetServer = server }
-                                                }
-                                            }
-                                            if (recentServers.isNotEmpty()) {
-                                                Text(
-                                                    "Recent",
-                                                    style = MaterialTheme
-                                                        .typography.titleSmall,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    modifier = Modifier
-                                                        .padding(top = 6.dp),
-                                                )
-                                                recentServers.forEach { server ->
-                                                    ServerRow(
-                                                        server, pings[server.id],
-                                                        server.id in favorites,
-                                                        tonal = true,
-                                                        onFavorite = {
-                                                            toggleFavorite(server)
-                                                        },
-                                                    ) { sheetServer = server }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            item(key = "all-label") {
-                                Text(
-                                    "All countries",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                            }
-                        }
-                        filtered.groupBy { it.country }.toSortedMap()
-                            .forEach { (country, servers) ->
-                                item(key = "c$country") {
-                                    val isOpen = expanded == country ||
-                                        query.isNotBlank()
+                    if (query.isBlank()) {
+                        val fastest = pings.entries
+                            .filter { it.value > 0 }
+                            .minByOrNull { it.value }
+                            ?.let { byId[it.key] }
+                        val favs = favorites.mapNotNull { byId[it] }
+                        val recentServers =
+                            recents.mapNotNull { byId[it] }
+                        if (fastest != null || favs.isNotEmpty() ||
+                            recentServers.isNotEmpty()
+                        ) {
+                            item(key = "quick") {
+                                // Calm tonal container (v0.8.53),
+                                // never a saturated block.
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = colors.surfaceContainerLow,
+                                    contentColor = colors.onSurface,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .animateItem(),
+                                ) {
                                     Column(
+                                        Modifier.padding(10.dp),
                                         verticalArrangement =
                                             Arrangement.spacedBy(3.dp),
                                     ) {
-                                        CountryHeader(
-                                            country = country,
-                                            count = servers.size,
-                                            ping = servers
-                                                .mapNotNull { pings[it.id] }
-                                                .filter { it > 0 }
-                                                .minOrNull(),
-                                            expanded = isOpen,
-                                            single = servers.size == 1,
-                                            onClick = {
-                                                if (servers.size == 1) {
-                                                    sheetServer = servers[0]
-                                                } else {
-                                                    expanded =
-                                                        if (expanded == country) {
-                                                            null
-                                                        } else {
-                                                            country
-                                                        }
-                                                }
-                                            },
-                                        )
-                                        AnimatedVisibility(
-                                            visible = isOpen &&
-                                                servers.size > 1,
-                                            enter = expandVertically(
-                                                spring(
-                                                    dampingRatio = 0.85f,
-                                                    stiffness = 380f,
-                                                ),
-                                            ) + fadeIn(),
-                                            exit = shrinkVertically(
-                                                spring(
-                                                    dampingRatio = 0.9f,
-                                                    stiffness = 420f,
-                                                ),
-                                            ) + fadeOut(),
-                                        ) {
-                                            Column(
-                                                verticalArrangement =
-                                                    Arrangement.spacedBy(3.dp),
-                                            ) {
-                                                servers.forEachIndexed { idx, server ->
+                                        if (fastest != null) {
+                                            SectionLabel("Fastest")
+                                            ServerRow(
+                                                fastest,
+                                                pings[fastest.id],
+                                                fastest.id in favorites,
+                                                grouped = true,
+                                                first = true,
+                                                last = true,
+                                                tonal = true,
+                                                onFavorite = {
+                                                    toggleFavorite(fastest)
+                                                },
+                                            ) { sheetServer = fastest }
+                                        }
+                                        if (favs.isNotEmpty()) {
+                                            SectionLabel("Favorites")
+                                            favs.forEachIndexed { i, server ->
+                                                ServerRow(
+                                                    server,
+                                                    pings[server.id],
+                                                    true,
+                                                    grouped = true,
+                                                    first = i == 0,
+                                                    last = i == favs.lastIndex,
+                                                    tonal = true,
+                                                    onFavorite = {
+                                                        toggleFavorite(server)
+                                                    },
+                                                ) { sheetServer = server }
+                                            }
+                                        }
+                                        if (recentServers.isNotEmpty()) {
+                                            SectionLabel("Recent")
+                                            recentServers
+                                                .forEachIndexed { i, server ->
                                                     ServerRow(
                                                         server,
                                                         pings[server.id],
                                                         server.id in favorites,
                                                         grouped = true,
-                                                        last = idx ==
-                                                            servers.lastIndex,
-                                                        cityOnly = true,
+                                                        first = i == 0,
+                                                        last = i ==
+                                                            recentServers
+                                                                .lastIndex,
+                                                        tonal = true,
                                                         onFavorite = {
-                                                            toggleFavorite(server)
+                                                            toggleFavorite(
+                                                                server,
+                                                            )
                                                         },
-                                                    ) { sheetServer = server }
+                                                    ) {
+                                                        sheetServer = server
+                                                    }
                                                 }
-                                            }
                                         }
                                     }
                                 }
+                                Spacer(Modifier.height(12.dp))
                             }
+                        }
+                        item(key = "all-label") {
+                            Text(
+                                "All countries",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    top = 2.dp, bottom = 6.dp,
+                                ),
+                            )
+                        }
                     }
+                    // True M3 grouped list: each country is one
+                    // connected group (3dp gaps, connected
+                    // radius), groups separated by space.
+                    filtered.groupBy { it.country }.toSortedMap()
+                        .forEach { (country, servers) ->
+                            item(key = "c$country") {
+                                val isOpen = expanded == country ||
+                                    query.isNotBlank()
+                                Column(
+                                    Modifier.animateItem(),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(3.dp),
+                                ) {
+                                    CountryHeader(
+                                        country = country,
+                                        count = servers.size,
+                                        ping = servers
+                                            .mapNotNull { pings[it.id] }
+                                            .filter { it > 0 }
+                                            .minOrNull(),
+                                        protocol = servers.firstOrNull()
+                                            ?.proto?.uppercase(),
+                                        expanded = isOpen,
+                                        single = servers.size == 1,
+                                        onClick = {
+                                            if (servers.size == 1) {
+                                                sheetServer = servers[0]
+                                            } else {
+                                                expanded =
+                                                    if (expanded == country) {
+                                                        null
+                                                    } else {
+                                                        country
+                                                    }
+                                            }
+                                        },
+                                    )
+                                    AnimatedVisibility(
+                                        visible = isOpen &&
+                                            servers.size > 1,
+                                        enter = expandVertically(
+                                            spring(
+                                                dampingRatio = 0.85f,
+                                                stiffness = 380f,
+                                            ),
+                                        ) + fadeIn(),
+                                        exit = shrinkVertically(
+                                            spring(
+                                                dampingRatio = 0.9f,
+                                                stiffness = 420f,
+                                            ),
+                                        ) + fadeOut(),
+                                    ) {
+                                        Column(
+                                            verticalArrangement =
+                                                Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            servers.forEachIndexed { idx, server ->
+                                                ServerRow(
+                                                    server,
+                                                    pings[server.id],
+                                                    server.id in favorites,
+                                                    grouped = true,
+                                                    last = idx ==
+                                                        servers.lastIndex,
+                                                    cityOnly = true,
+                                                    onFavorite = {
+                                                        toggleFavorite(server)
+                                                    },
+                                                ) { sheetServer = server }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(9.dp))
+                                }
+                            }
+                        }
                 }
             }
         }
+    }
     }
 
     sheetServer?.let { server ->
@@ -509,7 +573,7 @@ private fun ConnectSheet(
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        ping?.let { "$it ms" } ?: "Measuring ping…",
+                        ping?.let { "$it ms · ${server.proto.uppercase()}" } ?: "Measuring ping…",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -664,7 +728,18 @@ private fun ConnectSheet(
 }
 
 @Composable
-private fun PingText(ping: Int?) {
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.ExtraBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun PingText(ping: Int?, protocol: String? = null) {
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically) {
         val bars = when {
@@ -700,6 +775,15 @@ private fun PingText(ping: Int?) {
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )
+        if (!protocol.isNullOrBlank()) {
+            Spacer(Modifier.width(7.dp))
+            Text(
+                protocol,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+            )
+        }
     }
 }
 
@@ -709,6 +793,7 @@ private fun ServerRow(
     ping: Int?,
     favorite: Boolean,
     grouped: Boolean = false,
+    first: Boolean = false,
     last: Boolean = true,
     tonal: Boolean = false,
     cityOnly: Boolean = false,
@@ -716,10 +801,15 @@ private fun ServerRow(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    // Surface(onClick) clips the press ripple to the shape —
+    // Modifier.clickable outside Surface painted square
+    // corners on press (v0.8.53).
     Surface(
+        onClick = onClick,
         shape = if (grouped) {
             RoundedCornerShape(
-                topStart = 6.dp, topEnd = 6.dp,
+                topStart = if (first) 20.dp else 6.dp,
+                topEnd = if (first) 20.dp else 6.dp,
                 bottomStart = if (last) 20.dp else 6.dp,
                 bottomEnd = if (last) 20.dp else 6.dp,
             )
@@ -731,7 +821,7 @@ private fun ServerRow(
         } else {
             colors.surfaceContainerLow
         },
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -751,7 +841,7 @@ private fun ServerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                PingText(ping)
+                PingText(ping, server.proto.uppercase())
             }
             IconButton(onClick = onFavorite) {
                 Icon(
@@ -782,6 +872,7 @@ private fun CountryHeader(
     country: String,
     count: Int,
     ping: Int?,
+    protocol: String? = null,
     expanded: Boolean,
     single: Boolean,
     onClick: () -> Unit,
@@ -793,6 +884,7 @@ private fun CountryHeader(
         label = "chevron",
     )
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(
             topStart = 20.dp, topEnd = 20.dp,
             bottomStart = if (expanded && !single) 6.dp else 20.dp,
@@ -803,7 +895,7 @@ private fun CountryHeader(
         } else {
             colors.surfaceContainerLow
         },
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -828,7 +920,7 @@ private fun CountryHeader(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
-                    PingText(ping)
+                    PingText(ping, protocol)
                 }
             }
             if (single) {
