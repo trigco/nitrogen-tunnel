@@ -519,7 +519,7 @@ fun EngineDownloadSheet(
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        "One-time download · " +
+                        Built in · " +
                             "${OpenVpnEngineManager.downloadSizeMb()} MB",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
@@ -577,7 +577,7 @@ fun EngineDownloadSheet(
                     ) {
                         "Connect"
                     } else {
-                        "Download & connect"
+                        "Connect"
                     },
                     icon = NitrogenIcons.Download,
                     height = 54.dp,
@@ -594,11 +594,11 @@ fun EngineDownloadSheet(
                             scope.launch {
                                 try {
                                     OpenVpnEngineManager
-                                        .ensureDownloaded(context)
+                                        .ensureLoaded(context)
                                     onReady()
                                 } catch (e: Exception) {
                                     error = e.message
-                                        ?: "Download failed. " +
+                                        ?: Engine failed to load. " +
                                         "Check connection and retry."
                                 }
                             }
@@ -697,7 +697,7 @@ fun EngineSettingsRow(tunnelActive: Boolean) {
                 )
             } else {
                 PillButton(
-                    text = "Download engine",
+                    text = "Built-in engine",
                     icon = NitrogenIcons.Download,
                     kind = PillKind.Tonal,
                     height = 48.dp,
@@ -709,10 +709,10 @@ fun EngineSettingsRow(tunnelActive: Boolean) {
                         scope.launch {
                             try {
                                 OpenVpnEngineManager
-                                    .ensureDownloaded(context)
+                                    .ensureLoaded(context)
                             } catch (e: Exception) {
                                 error = e.message
-                                    ?: "Download failed."
+                                    ?: "Engine failed to load."
                             }
                         }
                     },
