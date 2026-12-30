@@ -519,8 +519,7 @@ fun EngineDownloadSheet(
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        Built in · " +
-                            "${OpenVpnEngineManager.downloadSizeMb()} MB",
+                        "Built in · no download needed",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -598,7 +597,7 @@ fun EngineDownloadSheet(
                                     onReady()
                                 } catch (e: Exception) {
                                     error = e.message
-                                        ?: Engine failed to load. " +
+                                        ?: "Engine failed to load. " +
                                         "Check connection and retry."
                                 }
                             }
@@ -646,11 +645,7 @@ fun EngineSettingsRow(tunnelActive: Boolean) {
                 Text(
                     when (val current = state) {
                         is OpenVpnEngineManager.State.Installed ->
-                            "Version ${current.version} · " +
-                                String.format(
-                                    "%.1f MB on device",
-                                    current.sizeBytes / 1_000_000.0,
-                                )
+                            "Built in · version ${current.version}"
                         is OpenVpnEngineManager.State.Downloading ->
                             "Downloading… " +
                                 "${(current.fraction * 100).toInt()}%"
