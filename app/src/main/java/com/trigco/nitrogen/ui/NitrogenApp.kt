@@ -10138,7 +10138,7 @@ private fun WizardWelcome(
             title = "Paste .ovpn config",
             body = "Paste the config text and set mode, proxy, " +
                 "payload, SNI and credentials here.",
-            index = 1,
+            index = 2,
             onClick = onOpenVpnPaste,
         )
     }
