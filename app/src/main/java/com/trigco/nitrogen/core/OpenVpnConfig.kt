@@ -348,10 +348,11 @@ object OpenVpnConfig {
                     head == "proto" || head == "remote-random" ||
                     head == "remote-random-hostname") -> Unit
                 head == "persist-tun" -> Unit
-                // OpenVPN3 core rejects/ignores these legacy
-                // directives; compress also breaks some servers.
-                head == "compress" || head == "comp-lzo" ||
-                    head == "disable-occ" || head == "fast-io" ||
+                // Proven path: the config's own compress/comp-lzo
+                // and cipher stay exactly as shipped — stripping
+                // compression broke servers that frame with it.
+                // Only directives the core rejects are dropped.
+                head == "disable-occ" || head == "fast-io" ||
                     head == "persist-key" -> Unit
                 relayPort != null && head == "explicit-exit-notify" -> Unit
                 head == "auth-user-pass" -> {
@@ -376,15 +377,44 @@ object OpenVpnConfig {
         ) {
             out.appendLine("auth-user-pass")
         }
-        if (!profile.ovpnConfig.lineSequence().any {
-                it.trim().lowercase().startsWith("data-ciphers")
+        // Cipher proven path: a config that names data-ciphers
+        // is left untouched. A legacy `cipher X` config gets X
+        // first in data-ciphers + as fallback, so NCP negotiation
+        // can never strand it on a cipher the server rejects.
+        // No cipher at all: GCM first, CBC tail for old servers.
+        val configCipher = profile.ovpnConfig.lineSequence()
+            .map { it.trim() }
+            .firstOrNull {
+                it.lowercase().startsWith("cipher ") ||
+                    it.lowercase().startsWith("cipher\t")
             }
-        ) {
-            out.appendLine(
-                "data-ciphers AES-256-GCM:AES-128-GCM:" +
-                    "AES-256-CBC:AES-128-CBC",
-            )
-            out.appendLine("data-ciphers-fallback AES-128-CBC")
+            ?.let { splitDirective(it).getOrNull(1) }
+            ?.uppercase()
+            ?.takeIf { it.isNotEmpty() && it != "NONE" }
+        val hasDataCiphers = profile.ovpnConfig.lineSequence().any {
+            it.trim().lowercase().startsWith("data-ciphers")
+        }
+        if (!hasDataCiphers) {
+            if (configCipher != null) {
+                val rest = listOf(
+                    "AES-256-GCM", "AES-128-GCM",
+                    "AES-256-CBC", "AES-128-CBC",
+                ).filter { it != configCipher }
+                out.appendLine(
+                    "data-ciphers " +
+                        (listOf(configCipher) + rest)
+                            .joinToString(":"),
+                )
+                out.appendLine(
+                    "data-ciphers-fallback $configCipher",
+                )
+            } else {
+                out.appendLine(
+                    "data-ciphers AES-256-GCM:AES-128-GCM:" +
+                        "AES-256-CBC:AES-128-CBC",
+                )
+                out.appendLine("data-ciphers-fallback AES-128-CBC")
+            }
         }
         // Android TUN is always tun; keep the core from asking for tap.
         if (!profile.ovpnConfig.lineSequence().any {
@@ -404,6 +434,14 @@ object OpenVpnConfig {
         }
         return out.toString()
     }
+
+    /** True when config itself asks for compression framing. */
+    fun hasCompression(text: String): Boolean =
+        text.lineSequence().any {
+            val head = it.trim().lowercase()
+                .substringBefore(' ').substringBefore('\t')
+            head == "compress" || head == "comp-lzo"
+        }
 
     /** True when config carries inline client cert+key. */
     fun hasClientCert(text: String): Boolean =

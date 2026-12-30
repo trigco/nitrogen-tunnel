@@ -59,9 +59,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.trigco.nitrogen.data.DefaultDnsProfile
 import com.trigco.nitrogen.data.DefaultServer
 import com.trigco.nitrogen.data.DefaultServerList
+import com.trigco.nitrogen.data.AutoPoolSelector
+import com.trigco.nitrogen.data.AutoPoolStrategy
 import com.trigco.nitrogen.data.DefaultServers
+import com.trigco.nitrogen.model.PROFILE_FLAG_COUNTRIES
 import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.ui.theme.NitrogenFontFamily
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +122,11 @@ private fun matches(server: DefaultServer, rawQuery: String): Boolean {
 fun DefaultServersScreen(
     onBack: () -> Unit,
     onConnect: (DefaultServerList, DefaultServer, DefaultConnectOptions) -> Unit,
+    onListRefreshed: (DefaultServerList) -> Unit = {},
+    onConnectAuto: (
+        DefaultServerList, DefaultConnectOptions, Map<String, Int>,
+    ) -> Unit = { _, _, _ -> },
+    onConnectDns: (DefaultDnsProfile) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -127,9 +136,19 @@ fun DefaultServersScreen(
     }
     var list by remember { mutableStateOf(DefaultServers.loadCache(context)) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 0 = OpenVPN servers, 1 = DNS profiles (panel dnsProfiles[]).
+    var tab by remember { mutableStateOf(0) }
+    // Stale cache: shown instantly, banner says so, and connect
+    // refetches first instead of dialing with old config/creds.
+    var stale by remember {
+        mutableStateOf(list?.isStale() ?: false)
+    }
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshFailed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf<String?>(null) }
     var sheetServer by remember { mutableStateOf<DefaultServer?>(null) }
+    var showAutoSheet by remember { mutableStateOf(false) }
     val pings = remember {
         mutableStateMapOf<String, Int>().apply {
             prefs.getString("pings", "")!!.split(",")
@@ -193,11 +212,52 @@ fun DefaultServersScreen(
                     DefaultServers.fetch(context)
                 }
                 list = fresh
+                onListRefreshed(fresh)
+                stale = false
+                refreshFailed = false
                 if (pingAfter) pingAll(fresh.servers)
             } catch (e: Exception) {
                 if (list == null) {
                     error = e.message ?: "Server list failed to load."
+                } else {
+                    // Cached list stays visible but is marked
+                    // stale; connect will refetch before dialing.
+                    stale = true
+                    refreshFailed = true
                 }
+            }
+        }
+    }
+
+    /**
+     * Connect gate: a stale cached payload is refetched first
+     * and the FRESH entry connects; if the refetch fails the
+     * connect does not proceed on stale config/credentials.
+     */
+    fun ensureFreshThen(action: (DefaultServerList) -> Unit) {
+        val current = list
+        if (current == null) return
+        if (!stale && !current.isStale()) {
+            action(current)
+            return
+        }
+        if (refreshing) return
+        refreshing = true
+        refreshFailed = false
+        scope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) {
+                    DefaultServers.fetch(context)
+                }
+                list = fresh
+                stale = false
+                refreshing = false
+                pingAll(fresh.servers)
+                action(fresh)
+            } catch (_: Exception) {
+                refreshing = false
+                stale = true
+                refreshFailed = true
             }
         }
     }
@@ -255,8 +315,12 @@ fun DefaultServersScreen(
                             )
                             Text(
                                 list?.let {
-                                    "${it.servers.size} servers · " +
-                                        "${it.servers.map { s -> s.country }.distinct().size} countries"
+                                    if (tab == 1) {
+                                        "${it.dnsProfiles.size} DNS servers"
+                                    } else {
+                                        "${it.servers.size} servers · " +
+                                            "${it.servers.map { s -> s.country }.distinct().size} countries"
+                                    }
                                 } ?: "Loading server list…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
@@ -271,11 +335,80 @@ fun DefaultServersScreen(
                             )
                         }
                     }
+                    Spacer(Modifier.height(12.dp))
+                    ExpressiveSegmented(
+                        options = listOf("OpenVPN", "DNS"),
+                        selectedIndex = tab,
+                        onSelect = { tab = it },
+                        icons = listOf(
+                            NitrogenIcons.Globe,
+                            NitrogenIcons.Shield,
+                        ),
+                    )
+                    if (list != null &&
+                        (stale || refreshing || refreshFailed)
+                    ) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.secondaryContainer,
+                            contentColor = colors.onSecondaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(
+                                    horizontal = 14.dp,
+                                    vertical = 10.dp,
+                                ),
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Info,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    when {
+                                        refreshing ->
+                                            "Refreshing server list…"
+                                        refreshFailed ->
+                                            "Showing saved list — " +
+                                                "refresh failed. " +
+                                                "Connect retries first."
+                                        else ->
+                                            "Showing saved list — " +
+                                                "refreshing in background."
+                                    },
+                                    style = MaterialTheme
+                                        .typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (refreshFailed && !refreshing) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { load() },
+                                        label = { Text("Retry") },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("Search country or city") },
+                        placeholder = {
+                            Text(
+                                if (tab == 1) {
+                                    "Search DNS server"
+                                } else {
+                                    "Search country or city"
+                                },
+                            )
+                        },
                         leadingIcon = {
                             Icon(
                                 NitrogenIcons.Search,
@@ -312,11 +445,160 @@ fun DefaultServersScreen(
                         modifier = Modifier.fillMaxWidth().height(68.dp),
                     ) {}
                 }
+                tab == 1 -> {
+                    // DNS profiles: icon/name/description only —
+                    // domain and key stay hidden (locked slot).
+                    val dnsFiltered = current.dnsProfiles.filter {
+                        query.isBlank() ||
+                            query.trim().lowercase() in
+                            (it.name + " " + it.description)
+                                .lowercase()
+                    }
+                    if (dnsFiltered.isEmpty()) {
+                        item(key = "dns-empty") {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .padding(top = 24.dp),
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally,
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Shield,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Text(
+                                    if (current.dnsProfiles.isEmpty()) {
+                                        "No DNS servers yet"
+                                    } else {
+                                        "No DNS server matches"
+                                    },
+                                    style = MaterialTheme
+                                        .typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    "DNS servers from the panel " +
+                                        "will appear here.",
+                                    style = MaterialTheme
+                                        .typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    } else {
+                        items(
+                            dnsFiltered,
+                            key = { "dns-" + it.id },
+                        ) { dns ->
+                            DnsRow(
+                                dns = dns,
+                                first = dns == dnsFiltered.first(),
+                                last = dns == dnsFiltered.last(),
+                            ) {
+                                ensureFreshThen { fresh ->
+                                    fresh.dnsProfiles
+                                        .firstOrNull { it.id == dns.id }
+                                        ?.let(onConnectDns)
+                                }
+                            }
+                        }
+                    }
+                }
                 else -> {
                     val filtered = current.servers.filter {
                         matches(it, query)
                     }
                     val byId = current.servers.associateBy { it.id }
+                    val pool = current.poolServers()
+                    val q = query.trim().lowercase()
+                    if (pool.isNotEmpty() &&
+                        (q.isBlank() || "auto".startsWith(q))
+                    ) {
+                        item(key = "auto") {
+                            val best = AutoPoolSelector
+                                .ranked(pool, pings).firstOrNull()
+                            val bestPing = AutoPoolSelector
+                                .bestPing(pool, pings)
+                            val flagCode = best?.let { b ->
+                                PROFILE_FLAG_COUNTRIES.entries
+                                    .firstOrNull {
+                                        it.value == b.country
+                                    }?.key
+                            }
+                            // Tonal primary container, calm —
+                            // never a saturated block.
+                            Surface(
+                                onClick = { showAutoSheet = true },
+                                shape = RoundedCornerShape(24.dp),
+                                color = colors.primaryContainer,
+                                contentColor =
+                                    colors.onPrimaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                                    .animateItem(),
+                            ) {
+                                Row(
+                                    Modifier.padding(
+                                        horizontal = 14.dp,
+                                        vertical = 12.dp,
+                                    ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    ProfileIcon(
+                                        icon = flagCode?.let {
+                                            "flag:$it"
+                                        } ?: "default-shield-flag",
+                                        size = 48.dp,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Auto",
+                                            style = MaterialTheme
+                                                .typography.titleMedium,
+                                            fontWeight =
+                                                FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            autoStrategyLabel(
+                                                current.autoPool
+                                                    .strategy,
+                                            ) + " · ${pool.size} " +
+                                                "servers" +
+                                                (best?.let {
+                                                    " · best " +
+                                                        it.displayName
+                                                } ?: ""),
+                                            style = MaterialTheme
+                                                .typography.bodySmall,
+                                            color = colors
+                                                .onPrimaryContainer
+                                                .copy(alpha = 0.8f),
+                                            maxLines = 1,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    PingText(bestPing)
+                                    Spacer(Modifier.width(10.dp))
+                                    Icon(
+                                        NitrogenIcons.Power,
+                                        contentDescription = "Connect",
+                                        tint = colors
+                                            .onPrimaryContainer,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
                     if (query.isBlank()) {
                         val fastest = pings.entries
                             .filter { it.value > 0 }
@@ -499,19 +781,54 @@ fun DefaultServersScreen(
     }
     }
 
+    if (showAutoSheet) {
+        val current = list
+        val pool = current?.poolServers().orEmpty()
+        val best = AutoPoolSelector.ranked(pool, pings).firstOrNull()
+        if (current != null && best != null) {
+            val flagCode = PROFILE_FLAG_COUNTRIES.entries
+                .firstOrNull { it.value == best.country }?.key
+            ConnectSheet(
+                server = best,
+                ping = AutoPoolSelector.bestPing(pool, pings),
+                autoPoolSize = pool.size,
+                autoStrategy = autoStrategyLabel(
+                    current.autoPool.strategy,
+                ),
+                autoHasTcp = pool.any { it.isTcp },
+                autoIcon = flagCode?.let { "flag:$it" }
+                    ?: "default-shield-flag",
+                onDismiss = { showAutoSheet = false },
+                onConnect = { options ->
+                    showAutoSheet = false
+                    onConnectAuto(current, options, pings.toMap())
+                },
+            )
+        } else {
+            showAutoSheet = false
+        }
+    }
+
     sheetServer?.let { server ->
         ConnectSheet(
             server = server,
             ping = pings[server.id],
             onDismiss = { sheetServer = null },
             onConnect = { options ->
-                val current = list ?: return@ConnectSheet
-                recents = (listOf(server.id) + recents).distinct().take(8)
-                prefs.edit().putString(
-                    "recents", recents.joinToString(","),
-                ).apply()
                 sheetServer = null
-                onConnect(current, server, options)
+                // Stale cache refetches before connect; the
+                // fresh config + credential pair is what dials.
+                ensureFreshThen { fresh ->
+                    val freshServer = fresh.servers
+                        .firstOrNull { it.id == server.id }
+                        ?: server
+                    recents = (listOf(freshServer.id) + recents)
+                        .distinct().take(8)
+                    prefs.edit().putString(
+                        "recents", recents.joinToString(","),
+                    ).apply()
+                    onConnect(fresh, freshServer, options)
+                }
             },
         )
     }
@@ -524,6 +841,14 @@ private fun ConnectSheet(
     ping: Int?,
     onDismiss: () -> Unit,
     onConnect: (DefaultConnectOptions) -> Unit,
+    // Auto pool generalisation: autoPoolSize 0 = plain server
+    // sheet; otherwise [server] is only the best pool server
+    // shown in the header and non-Direct modes validate that
+    // the pool has a TCP member.
+    autoPoolSize: Int = 0,
+    autoStrategy: String = "",
+    autoHasTcp: Boolean = true,
+    autoIcon: String = "default-shield-flag",
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -564,16 +889,32 @@ private fun ConnectSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PremiumFlag(country = server.country, size = 52.dp)
+                if (autoPoolSize > 0) {
+                    ProfileIcon(icon = autoIcon, size = 52.dp)
+                } else {
+                    PremiumFlag(country = server.country, size = 52.dp)
+                }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        server.displayName,
+                        if (autoPoolSize > 0) {
+                            "Auto"
+                        } else {
+                            server.displayName
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        ping?.let { "$it ms · ${server.proto.uppercase()}" } ?: "Measuring ping…",
+                        if (autoPoolSize > 0) {
+                            "$autoStrategy · $autoPoolSize servers" +
+                                (ping?.let { " · best $it ms" }
+                                    ?: " · measuring ping…")
+                        } else {
+                            ping?.let {
+                                "$it ms · ${server.proto.uppercase()}"
+                            } ?: "Measuring ping…"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -677,7 +1018,17 @@ private fun ConnectSheet(
             }
             Button(
                 onClick = {
-                    if (mode != OvpnMode.DIRECT && !server.isTcp) {
+                    if (mode != OvpnMode.DIRECT &&
+                        autoPoolSize > 0 && !autoHasTcp
+                    ) {
+                        notice = "${ovpnModeLabel(mode)} needs a TCP " +
+                            "server — the Auto pool has none. " +
+                            "Pick Direct mode or a TCP server."
+                        return@Button
+                    }
+                    if (mode != OvpnMode.DIRECT &&
+                        autoPoolSize == 0 && !server.isTcp
+                    ) {
                         notice = "${ovpnModeLabel(mode)} needs a TCP " +
                             "server — ${server.displayName} is UDP. " +
                             "Pick a TCP server or Direct mode."
@@ -725,6 +1076,14 @@ private fun ConnectSheet(
             }
         }
     }
+}
+
+private fun autoStrategyLabel(
+    strategy: AutoPoolStrategy,
+): String = when (strategy) {
+    AutoPoolStrategy.LOWEST_PING -> "Lowest ping"
+    AutoPoolStrategy.LOAD_BALANCE -> "Load balance"
+    AutoPoolStrategy.FAILOVER -> "Failover"
 }
 
 @Composable
@@ -938,6 +1297,103 @@ private fun CountryHeader(
                     modifier = Modifier.rotate(rotation),
                 )
             }
+        }
+    }
+}
+
+/** Panel icon name -> in-app icon; unknown falls back to Shield. */
+private fun dnsIcon(name: String) = when (name.trim().lowercase()) {
+    "globe", "world", "earth" -> NitrogenIcons.Globe
+    "bolt", "fast", "speed", "zap" -> NitrogenIcons.Bolt
+    "lock", "secure", "privacy" -> NitrogenIcons.Lock
+    "router", "wifi", "network" -> NitrogenIcons.Router
+    "star", "premium" -> NitrogenIcons.Star
+    "check", "verified" -> NitrogenIcons.CheckCircle
+    else -> NitrogenIcons.Shield
+}
+
+/**
+ * DNS server row (grouped M3 geometry like the OpenVPN rows):
+ * tonal icon disc, name, description, lock + connect affordance.
+ * Domain/key are never rendered.
+ */
+@Composable
+private fun DnsRow(
+    dns: DefaultDnsProfile,
+    first: Boolean,
+    last: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(
+            topStart = if (first) 20.dp else 6.dp,
+            topEnd = if (first) 20.dp else 6.dp,
+            bottomStart = if (last) 20.dp else 6.dp,
+            bottomEnd = if (last) 20.dp else 6.dp,
+        ),
+        color = colors.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    // Short panel glyph (e.g. emoji) shows as-is;
+                    // named icons map to the in-app icon set.
+                    if (dns.icon.isNotBlank() &&
+                        dns.icon.length <= 2 &&
+                        dns.icon.none { it.isLetterOrDigit() }
+                    ) {
+                        Text(dns.icon)
+                    } else {
+                        Icon(
+                            dnsIcon(dns.icon),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    dns.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (dns.description.isNotBlank()) {
+                    Text(
+                        dns.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(
+                NitrogenIcons.Lock,
+                contentDescription = "Locked",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                NitrogenIcons.Power,
+                contentDescription = "Connect",
+                tint = colors.primary,
+            )
         }
     }
 }

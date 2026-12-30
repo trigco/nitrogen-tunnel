@@ -117,6 +117,70 @@ class OpenVpnConfigTest {
     }
 
     @Test
+    fun cipherAndCompressProvenPathKept() {
+        // Legacy cipher + comp-lzo config: both survive, cipher
+        // leads data-ciphers and is the fallback.
+        val legacy = TunnelProfile(
+            profileType = ProfileType.OPENVPN,
+            ovpnConfig = udpConfig
+                .replace("cipher AES-256-GCM", "cipher AES-128-CBC") +
+                "\ncomp-lzo yes",
+            ovpnUsername = "user",
+            ovpnPassword = "pass",
+        )
+        val prepared = OpenVpnConfig.prepareForCore(legacy, null)
+        assertTrue(prepared.contains("comp-lzo yes"))
+        assertTrue(prepared.contains("cipher AES-128-CBC"))
+        assertTrue(
+            prepared.contains(
+                "data-ciphers AES-128-CBC:AES-256-GCM",
+            ),
+        )
+        assertTrue(
+            prepared.contains(
+                "data-ciphers-fallback AES-128-CBC",
+            ),
+        )
+        assertTrue(OpenVpnConfig.hasCompression(legacy.ovpnConfig))
+        assertFalse(OpenVpnConfig.hasCompression(udpConfig))
+
+        // Config naming its own data-ciphers is untouched.
+        val own = legacy.copy(
+            ovpnConfig = udpConfig +
+                "\ndata-ciphers AES-256-GCM",
+        )
+        val ownPrepared = OpenVpnConfig.prepareForCore(own, null)
+        assertEquals(
+            1,
+            ownPrepared.lines().count {
+                it.startsWith("data-ciphers ")
+            },
+        )
+        assertFalse(
+            ownPrepared.contains("data-ciphers-fallback"),
+        )
+    }
+
+    @Test
+    fun ephemeralSlotSharedByOvpnAndDns() {
+        val ovpn = TunnelProfile(
+            name = "Server", locked = true,
+            serverProfileId = "default-ovpn",
+            profileType = ProfileType.OPENVPN,
+        )
+        val dns = TunnelProfile(
+            name = "DNS", locked = true,
+            serverProfileId = "default-dns",
+            profileType = ProfileType.DNS,
+        )
+        val lib = ProfileLibrary().replaceEphemeral(ovpn)
+            .replaceEphemeral(dns)
+        assertEquals(1, lib.profiles.size)
+        assertEquals("default-dns", lib.active?.serverProfileId)
+        assertTrue(lib.active!!.isDefaultEphemeral)
+    }
+
+    @Test
     fun payloadExpansion() {
         val expanded = OpenVpnConfig.expandPayload(
             "CONNECT [host_port] [protocol][crlf]Host: [host]" +

@@ -112,6 +112,13 @@ data class TunnelProfile(
      * re-exported after one.
      */
     val boundHwid: String = "",
+    /**
+     * Profile icon selection: "default-shield-flag" (Shield N
+     * disc + flag badge), "flag:XX", "operator:ID" or
+     * "custom:https://…" — see ProfileIcons. Flat-with-default:
+     * old saved/.nit profiles decode as the default icon.
+     */
+    val icon: String = PROFILE_ICON_DEFAULT,
     // ---- OpenVPN (v0.8.48) -------------------------------------------
     // Flat-with-defaults like every other field: old saved profiles
     // and old .nit payloads decode as DNS with empty OVPN fields.
@@ -131,12 +138,26 @@ data class TunnelProfile(
     /** auth-user-pass credentials; saved only if the user keeps them. */
     val ovpnUsername: String = "",
     val ovpnPassword: String = "",
+    /**
+     * Second credential PAIR for default servers (inline config
+     * pair vs shared pair): tried once, atomically, only when the
+     * primary pair is rejected with an auth failure. Never mixed
+     * half-and-half with the primary.
+     */
+    val ovpnAltUsername: String = "",
+    val ovpnAltPassword: String = "",
     /** DNS server override; "" = config/server-pushed DNS. */
     val ovpnDnsOverride: String = "",
     /** TUN MTU override; 0 = config/server value. */
     val ovpnMtu: Int = 0,
 ) {
     val isOpenVpn: Boolean get() = profileType == ProfileType.OPENVPN
+
+    /** Ephemeral default-server slot (OpenVPN or DNS): locked,
+     * hidden from My Profiles, never exportable. */
+    val isDefaultEphemeral: Boolean
+        get() = serverProfileId == "default-ovpn" ||
+            serverProfileId == "default-dns"
 
     /** Library kind pill label; locked details stay hidden. */
     val kindLabel: String

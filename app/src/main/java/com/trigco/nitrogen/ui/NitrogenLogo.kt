@@ -266,20 +266,15 @@ fun NitrogenLaunchScreen(
     val (left, right) = markColors()
     var started by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        // Wait for the system splash exit (~400ms hold) so the
-        // assemble spring is actually SEEN, not spent underneath
-        // the splash (owner: splash had no animation, just a green
-        // stage then a black logo).
-        delay(380)
+        // Short beat only: logo/text are already visible on the
+        // first frame (alpha floor below), so no long hold is
+        // needed before the assemble spring starts.
+        delay(120)
         started = true
         // Brand beat: shards assemble, gradient sweeps, wordmark
-        // lands, then the caller fades/scales this surface out —
-        // one continuous motion, no hard cut. 1150ms lets the
-        // assemble spring actually settle before dismissal (owner
-        // report: app appeared before the splash finished); the
-        // system splash hold (900ms in MainActivity) overlaps most
-        // of this, so Home still arrives at ~1.2s.
-        delay(1150)
+        // lands, then the caller fades/scales this surface out.
+        // 720ms lets the spring settle without holding Home back.
+        delay(720)
         onAnimationFinished?.invoke()
     }
     // Shards assemble: split -> settled on an expressive spring.
@@ -292,15 +287,17 @@ fun NitrogenLaunchScreen(
         label = "splashAssemble",
     )
     val logoScale by animateFloatAsState(
-        targetValue = if (started) 1f else 0.82f,
+        targetValue = if (started) 1f else 0.92f,
         animationSpec = spring(
             dampingRatio = 0.68f,
             stiffness = Spring.StiffnessMediumLow,
         ),
         label = "launchLogoScale",
     )
+    // Alpha floor 0.92: mark is visible on the very first frame,
+    // never a blank stage waiting for the spring.
     val logoAlpha by animateFloatAsState(
-        targetValue = if (started) 1f else 0f,
+        targetValue = if (started) 1f else 0.92f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium,
@@ -319,11 +316,11 @@ fun NitrogenLaunchScreen(
     )
     var textStarted by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay(620)
+        delay(260)
         textStarted = true
     }
     val textAlpha by animateFloatAsState(
-        targetValue = if (textStarted) 1f else 0f,
+        targetValue = if (textStarted) 1f else 0.92f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow,

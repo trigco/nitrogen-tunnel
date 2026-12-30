@@ -235,6 +235,11 @@ import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.model.isValidPublicKey
 import com.trigco.nitrogen.model.isValidTunnelDomain
+import com.trigco.nitrogen.data.AutoPoolSelector
+import com.trigco.nitrogen.data.AutoPoolStrategy
+import com.trigco.nitrogen.data.DefaultServer
+import com.trigco.nitrogen.data.DefaultServerList
+import com.trigco.nitrogen.data.DefaultServers
 import com.trigco.nitrogen.data.DeviceHwid
 import com.trigco.nitrogen.data.ExportDuration
 import com.trigco.nitrogen.data.Hwid
@@ -258,6 +263,8 @@ import com.trigco.nitrogen.ui.theme.NitrogenPillShape
 import com.trigco.nitrogen.ui.theme.ThemeMode
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -977,7 +984,7 @@ private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
  * indicator then fades out instead of pointing at a wrong segment.
  */
 @Composable
-private fun ExpressiveSegmented(
+internal fun ExpressiveSegmented(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
@@ -1207,6 +1214,26 @@ private fun NitrogenSnackbarHost(hostState: SnackbarHostState) {
     }
 }
 
+/**
+ * Live Auto pool session (v0.8.54): the panel pool + connect
+ * options chosen in the Auto sheet, the server currently
+ * connected, and the failure/health bookkeeping that drives
+ * rotation. One session at a time; manual disconnect, manual
+ * server pick or profile switch ends it.
+ */
+private class AutoSession(
+    var serverList: DefaultServerList,
+    val options: DefaultConnectOptions,
+) {
+    var current: DefaultServer? = null
+    val failedIds = mutableSetOf<String>()
+    var wasConnected = false
+    var rotating = false
+    var connectedSinceMs = 0L
+    var lastHealthMs = 0L
+    var unhealthyStreak = 0
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NitrogenApp(
@@ -1395,8 +1422,14 @@ fun NitrogenApp(
         }
     }
 
+    var autoSession by remember {
+        mutableStateOf<AutoSession?>(null)
+    }
+
     fun toggleConnection() {
         if (TunnelController.isAnyActive()) {
+            // Manual disconnect ends any Auto session.
+            autoSession = null
             appScope.launch { TunnelController.disconnect(context) }
             return
         }
@@ -1424,6 +1457,9 @@ fun NitrogenApp(
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
+    var announcementFeed by remember {
+        mutableStateOf<DefaultServerList?>(null)
+    }
     // UDP default server failed -> auto-fallback to TCP server
     // in the same country once (v0.8.52).
     var fallbackAction by remember {
@@ -1437,6 +1473,272 @@ fun NitrogenApp(
         }
         if (status.state == TunnelState.CONNECTED) {
             fallbackAction = null
+        }
+    }
+
+    // ---- Auto pool session manager (v0.8.54) ----
+    // Pool filtered to TCP when the chosen mode needs it
+    // (proxy/payload/SNI); Direct uses the whole pool.
+    fun autoPoolFor(session: AutoSession): List<DefaultServer> {
+        val pool = session.serverList.poolServers()
+        return if (session.options.mode == OvpnMode.DIRECT) {
+            pool
+        } else {
+            pool.filter { it.isTcp }
+        }
+    }
+
+    // Chunked parallel ping sweep. The app is VPN-disallowed,
+    // so health pings bypass the tunnel and stay honest.
+    suspend fun measureAutoPings(
+        pool: List<DefaultServer>,
+    ): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        pool.chunked(16).forEach { chunk ->
+            val results = withContext(Dispatchers.IO) {
+                chunk.map { server ->
+                    async {
+                        server.id to DefaultServers.pingMs(server)
+                    }
+                }.awaitAll()
+            }
+            results.forEach { (id, ms) -> out[id] = ms }
+        }
+        return out
+    }
+
+    // Create the ephemeral Auto profile and connect. Returns
+    // false when profile creation refuses (bad config/creds) so
+    // the caller can mark the server failed and rotate.
+    suspend fun connectAutoServer(
+        session: AutoSession,
+        server: DefaultServer,
+    ): Boolean {
+        val options = session.options
+        val ok = viewModel.createDefaultServerProfile(
+            name = "Auto · ${server.displayName}",
+            config = server.config,
+            mode = options.mode,
+            username = session.serverList.username,
+            password = session.serverList.password,
+            proxyHost = options.proxyHost,
+            proxyPort = options.proxyPort,
+            proxyUsername = options.proxyUsername,
+            proxyPassword = options.proxyPassword,
+            payload = options.payload,
+            sni = options.sni,
+        )
+        if (!ok) return false
+        session.current = server
+        // Pool rotation is Auto's rescue; the same-country
+        // UDP->TCP fallback must not also fire.
+        fallbackAction = null
+        if (TunnelController.isAnyActive()) {
+            TunnelController.disconnect(context)
+            // Disconnect is fire-and-forget; wait for the
+            // service to actually stop before toggling, or the
+            // toggle would read as a disconnect.
+            var waited = 0
+            while (TunnelController.isAnyActive() && waited < 60) {
+                delay(100)
+                waited++
+            }
+        }
+        viewModel.toggleConnection()
+        return true
+    }
+
+    fun endAutoAllFailed(session: AutoSession) {
+        if (autoSession === session) autoSession = null
+        Toast.makeText(
+            context,
+            "Auto: every pool server failed. " +
+                "Pick a server manually.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    // Rotate to the next pool server. Problem rotation excludes
+    // the current server for the rest of the cycle; timer /
+    // faster-server rotation excludes it only for this pick.
+    fun rotateAuto(session: AutoSession, markCurrentFailed: Boolean) {
+        if (session.rotating || autoSession !== session) return
+        session.rotating = true
+        appScope.launch {
+            try {
+                val current = session.current
+                if (markCurrentFailed && current != null) {
+                    session.failedIds += current.id
+                }
+                while (true) {
+                    val pool = autoPoolFor(session)
+                    if (pool.isEmpty() ||
+                        pool.all { it.id in session.failedIds }
+                    ) {
+                        endAutoAllFailed(session)
+                        return@launch
+                    }
+                    val excluded = if (markCurrentFailed) {
+                        session.failedIds.toSet()
+                    } else {
+                        session.failedIds +
+                            listOfNotNull(current?.id)
+                    }
+                    val pings = measureAutoPings(pool)
+                    val next = AutoPoolSelector.pick(
+                        session.serverList.autoPool.strategy,
+                        pool, pings, excluded,
+                        currentId = current?.id,
+                    )
+                    if (next == null ||
+                        next.id in session.failedIds
+                    ) {
+                        endAutoAllFailed(session)
+                        return@launch
+                    }
+                    Toast.makeText(
+                        context,
+                        "Auto: switching to ${next.displayName}…",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    if (connectAutoServer(session, next)) {
+                        session.wasConnected = false
+                        return@launch
+                    }
+                    session.failedIds += next.id
+                }
+            } finally {
+                session.rotating = false
+            }
+        }
+    }
+
+    fun startAuto(
+        list: DefaultServerList,
+        options: DefaultConnectOptions,
+        knownPings: Map<String, Int>,
+    ) {
+        val session = AutoSession(list, options)
+        autoSession = session
+        appScope.launch {
+            val pool = autoPoolFor(session)
+            if (pool.isEmpty()) {
+                endAutoAllFailed(session)
+                return@launch
+            }
+            // Trust the servers-screen sweep when it already
+            // has a healthy pool ping; measure otherwise.
+            val pings = if (AutoPoolSelector.bestPing(
+                    pool, knownPings,
+                ) != null
+            ) {
+                knownPings
+            } else {
+                measureAutoPings(pool)
+            }
+            while (true) {
+                if (pool.all { it.id in session.failedIds }) {
+                    endAutoAllFailed(session)
+                    return@launch
+                }
+                val next = AutoPoolSelector.pick(
+                    list.autoPool.strategy, pool, pings,
+                    session.failedIds.toSet(),
+                )
+                if (next == null ||
+                    next.id in session.failedIds
+                ) {
+                    endAutoAllFailed(session)
+                    return@launch
+                }
+                if (connectAutoServer(session, next)) {
+                    return@launch
+                }
+                session.failedIds += next.id
+            }
+        }
+    }
+
+    // Auto state reactions: connected resets the cycle, an
+    // error rotates to the next pool server, a clean
+    // disconnect Auto did not initiate is the user ending it.
+    LaunchedEffect(status.state) {
+        val session = autoSession ?: return@LaunchedEffect
+        when (status.state) {
+            TunnelState.CONNECTED -> {
+                session.wasConnected = true
+                session.failedIds.clear()
+                session.connectedSinceMs =
+                    System.currentTimeMillis()
+                session.lastHealthMs = session.connectedSinceMs
+                session.unhealthyStreak = 0
+            }
+            TunnelState.ERROR -> if (!session.rotating) {
+                rotateAuto(session, markCurrentFailed = true)
+            }
+            TunnelState.DISCONNECTED -> if (session.wasConnected &&
+                !session.rotating
+            ) {
+                autoSession = null
+            }
+            TunnelState.CONNECTING -> Unit
+        }
+    }
+
+    // Health + timer loop: 5s tick while connected. Timer
+    // rotation (never for failover), dead-current detection
+    // (2 consecutive failed health pings), and lowest-ping
+    // switching only to a >=30% faster server (anti-flap).
+    // Load-balance keeps its connect-time pick until timer or
+    // problem; failover never ping-switches.
+    LaunchedEffect(autoSession) {
+        val session = autoSession ?: return@LaunchedEffect
+        while (autoSession === session) {
+            delay(5_000)
+            if (NitrogenVpnService.status.value.state !=
+                TunnelState.CONNECTED
+            ) {
+                continue
+            }
+            val config = session.serverList.autoPool
+            val now = System.currentTimeMillis()
+            if (config.rotateMinutes > 0 &&
+                config.strategy != AutoPoolStrategy.FAILOVER &&
+                session.connectedSinceMs > 0 &&
+                now - session.connectedSinceMs >=
+                config.rotateMinutes * 60_000L
+            ) {
+                rotateAuto(session, markCurrentFailed = false)
+                continue
+            }
+            if (now - session.lastHealthMs <
+                config.healthCheckSeconds * 1000L
+            ) {
+                continue
+            }
+            session.lastHealthMs = now
+            val pool = autoPoolFor(session)
+            if (pool.isEmpty()) continue
+            val pings = measureAutoPings(pool)
+            val current = session.current ?: continue
+            val currentPing = pings[current.id]
+            if (currentPing == null || currentPing <= 0) {
+                session.unhealthyStreak++
+                if (session.unhealthyStreak >= 2) {
+                    session.unhealthyStreak = 0
+                    rotateAuto(session, markCurrentFailed = true)
+                }
+                continue
+            }
+            session.unhealthyStreak = 0
+            if (config.strategy ==
+                AutoPoolStrategy.LOWEST_PING
+            ) {
+                val best = AutoPoolSelector.bestPing(pool, pings)
+                if (best != null && best < currentPing * 0.7) {
+                    rotateAuto(session, markCurrentFailed = false)
+                }
+            }
         }
     }
 
@@ -1650,6 +1952,7 @@ fun NitrogenApp(
                     profiles = profileLibrary.profiles,
                     activeProfileId = profileLibrary.activeId,
                     onSwitchProfile = { id ->
+                        autoSession = null
                         disconnectIfConnected()
                         viewModel.switchProfile(id)
                     },
@@ -1803,8 +2106,14 @@ fun NitrogenApp(
     if (showServers) {
         DefaultServersScreen(
             onBack = { showServers = false },
+            onListRefreshed = { announcementFeed = it },
+            onConnectAuto = { serverList, options, knownPings ->
+                showServers = false
+                tab = 0
+                startAuto(serverList, options, knownPings)
+            },
             onConnect = { serverList, server, options ->
-                disconnectIfConnected()
+                autoSession = null
                 val ok = viewModel.createDefaultServerProfile(
                     name = server.displayName,
                     config = server.config,
@@ -1842,18 +2151,41 @@ fun NitrogenApp(
                                         password = serverList.password,
                                     )
                                 if (ok2) {
-                                    viewModel.toggleConnection()
+                                    viewModel.connectWhenInactive()
                                 }
                             }
                         }
                     } else {
                         null
                     }
-                    viewModel.toggleConnection()
+                    viewModel.connectWhenInactive()
+                }
+            },
+            onConnectDns = { dns ->
+                // Locked ephemeral DNS profile; domain/key stay
+                // hidden, connect waits out any live tunnel.
+                if (viewModel.createDefaultDnsProfile(dns)) {
+                    autoSession = null
+                    showServers = false
+                    tab = 0
+                    fallbackAction = null
+                    viewModel.connectWhenInactive()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "This DNS server is not available.",
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
             },
         )
     }
+    AnnouncementHost(
+        feed = announcementFeed,
+        enabled = !showLaunch && !showServers &&
+            !showAddProfile && !showHotspot,
+        onViewServers = { showServers = true },
+    )
     BackHandler(enabled = showHotspot) { showHotspot = false }
     AnimatedVisibility(
         visible = showHotspot,
@@ -3559,8 +3891,7 @@ private fun HomeScreen(
                     ) {
                         FilterChip(
                             selected =
-                                profile.serverProfileId ==
-                                    "default-ovpn",
+                                profile.isDefaultEphemeral,
                             onClick = onOpenServers,
                             colors = FilterChipDefaults
                                 .filterChipColors(
@@ -3578,7 +3909,7 @@ private fun HomeScreen(
                             border = FilterChipDefaults
                                 .filterChipBorder(
                                     enabled = true,
-                                    selected = profile.serverProfileId == "default-ovpn",
+                                    selected = profile.isDefaultEphemeral,
                                     borderColor = onHero
                                         .copy(alpha = 0.5f),
                                     selectedBorderColor =
@@ -3602,8 +3933,8 @@ private fun HomeScreen(
                         )
                         FilterChip(
                             selected =
-                                profile.serverProfileId !=
-                                    "default-ovpn" && configured,
+                                !profile.isDefaultEphemeral &&
+                                    configured,
                             onClick = onOpenProfiles,
                             colors = FilterChipDefaults
                                 .filterChipColors(
@@ -3621,7 +3952,7 @@ private fun HomeScreen(
                             border = FilterChipDefaults
                                 .filterChipBorder(
                                     enabled = true,
-                                    selected = profile.serverProfileId != "default-ovpn" && configured,
+                                    selected = !profile.isDefaultEphemeral && configured,
                                     borderColor = onHero
                                         .copy(alpha = 0.5f),
                                     selectedBorderColor =
@@ -3659,9 +3990,7 @@ private fun HomeScreen(
                         Spacer(Modifier.height(14.dp))
                         Surface(
                             onClick = {
-                                if (profile.serverProfileId ==
-                                    "default-ovpn"
-                                ) {
+                                if (profile.isDefaultEphemeral) {
                                     onOpenServers()
                                 } else {
                                     onOpenProfiles()
@@ -3688,15 +4017,20 @@ private fun HomeScreen(
                                             .substringBefore(" ·"),
                                         size = 40.dp,
                                     )
-                                } else {
+                                } else if (profile.isOpenVpn) {
                                     Icon(
-                                        if (profile.isOpenVpn) {
-                                            NitrogenIcons.Globe
-                                        } else {
-                                            NitrogenIcons.Shield
-                                        },
+                                        NitrogenIcons.Globe,
                                         contentDescription = null,
                                         tint = onHero,
+                                    )
+                                } else {
+                                    // DNS profile icon: Shield N
+                                    // disc + flag badge (or the
+                                    // selected flag/operator/
+                                    // custom variant).
+                                    ProfileIcon(
+                                        profile = profile,
+                                        size = 40.dp,
                                     )
                                 }
                                 Spacer(Modifier.width(12.dp))
@@ -3716,6 +4050,11 @@ private fun HomeScreen(
                                             "default-ovpn"
                                         ) {
                                             "Default server · tap to change"
+                                        } else if (
+                                            profile.serverProfileId ==
+                                            "default-dns"
+                                        ) {
+                                            "Default DNS · tap to change"
                                         } else if (profile.isOpenVpn) {
                                             "My OpenVPN profile · tap to change"
                                         } else {
@@ -8065,7 +8404,7 @@ private fun ProfileLibraryCard(
     // v0.8.52: default server selection is ephemeral, never
     // listed as a profile here.
     val visibleProfiles = profiles.filterNot {
-        it.serverProfileId == "default-ovpn"
+        it.isDefaultEphemeral
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(
@@ -8093,14 +8432,20 @@ private fun ProfileLibraryCard(
             val isActive = entry.id == activeProfileId
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(
-                        when {
-                            entry.locked -> NitrogenIcons.Lock
-                            entry.isOpenVpn -> NitrogenIcons.Globe
-                            else -> NitrogenIcons.Shield
-                        },
-                        shapeKey = entry.id,
-                    )
+                    if (entry.isOpenVpn) {
+                        IconBadge(
+                            if (entry.locked) {
+                                NitrogenIcons.Lock
+                            } else {
+                                NitrogenIcons.Globe
+                            },
+                            shapeKey = entry.id,
+                        )
+                    } else {
+                        // DNS: Shield N disc + flag badge (locked
+                        // state still reads from the kind chip).
+                        ProfileIcon(profile = entry, size = 48.dp)
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -8424,7 +8769,7 @@ private fun ProfileFileCard(
     }
 
     fun buildExport(): Pair<ByteArray, String>? {
-        if (profile.serverProfileId == "default-ovpn") {
+        if (profile.isDefaultEphemeral) {
             statusMessage =
                 "Default server profiles cannot be exported."
             return null

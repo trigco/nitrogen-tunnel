@@ -18,6 +18,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Outcome categories for a controller connect/disconnect/toggle. */
@@ -110,6 +111,21 @@ object TunnelController {
     fun isAnyActive(): Boolean =
         isActive(NitrogenVpnService.status.value) ||
             isActive(GoTunnelEngine.sharedStatus.value)
+
+    /**
+     * Wait until no engine reports CONNECTED/CONNECTING (bounded).
+     * Server-switch taps must await this after disconnect before
+     * connecting, or the connect is swallowed as AlreadyActive /
+     * toggle disconnects the new attempt (toggle race).
+     */
+    suspend fun awaitInactive(timeoutMs: Long = 8_000): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (isAnyActive()) {
+            if (System.currentTimeMillis() >= deadline) return false
+            delay(100)
+        }
+        return true
+    }
 
     /** Status the UI shows for [profile]'s mode. OpenVPN is always VPN. */
     fun statusFor(profile: TunnelProfile): TunnelStatus =
@@ -225,7 +241,7 @@ object TunnelController {
         // daily; revoked/expired refuses connect. Offline inside the
         // window uses the cached validation.
         if (profile.serverProfileId.isNotEmpty() &&
-            profile.serverProfileId != "default-ovpn" &&
+            !profile.isDefaultEphemeral &&
             ServerKeyClient.needsRevalidation(
                 appContext, profile.serverProfileId,
             )

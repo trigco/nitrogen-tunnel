@@ -6,6 +6,7 @@ import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
+import com.trigco.nitrogen.model.ProfileIcons
 import com.trigco.nitrogen.model.TunnelProfile
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -802,6 +803,7 @@ object ProfileNit {
             "note" to profile.note,
             "expiresAtEpochMs" to profile.expiresAtEpochMs,
             "boundHwid" to profile.boundHwid,
+            "icon" to ProfileIcons.sanitize(profile.icon),
             "profileType" to profile.profileType.name,
             "ovpnConfig" to profile.ovpnConfig,
             "ovpnMode" to profile.ovpnMode.name,
@@ -855,6 +857,7 @@ object ProfileNit {
                 expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)
                     ?.toLong() ?: 0L,
                 boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+                icon = ProfileIcons.sanitize(str("icon")),
                 profileSet = true,
                 profileCustomized = true,
             )
@@ -937,6 +940,7 @@ object ProfileNit {
             note = str("note"),
             expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
             boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+            icon = ProfileIcons.sanitize(str("icon")),
             // Imported profiles are real profiles by definition.
             profileSet = true,
             profileCustomized = true,

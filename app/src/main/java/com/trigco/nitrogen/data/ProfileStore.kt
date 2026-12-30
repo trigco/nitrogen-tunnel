@@ -18,6 +18,7 @@ import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
+import com.trigco.nitrogen.model.ProfileIcons
 import com.trigco.nitrogen.model.TunnelProfile
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -268,6 +269,7 @@ class ProfileStore(context: Context) {
             .put("expiresAt", profile.expiresAtEpochMs)
             .put("serverProfileId", profile.serverProfileId)
             .put("boundHwid", profile.boundHwid)
+            .put("icon", ProfileIcons.sanitize(profile.icon))
             .put("profileType", profile.profileType.name)
             .put("ovpnConfig", CredentialCipher.encrypt(profile.ovpnConfig))
             .put("ovpnMode", profile.ovpnMode.name)
@@ -279,6 +281,11 @@ class ProfileStore(context: Context) {
             .put("ovpnSni", profile.ovpnSni)
             .put("ovpnUsername", profile.ovpnUsername)
             .put("ovpnPassword", CredentialCipher.encrypt(profile.ovpnPassword))
+            .put("ovpnAltUsername", profile.ovpnAltUsername)
+            .put(
+                "ovpnAltPassword",
+                CredentialCipher.encrypt(profile.ovpnAltPassword),
+            )
             .put("ovpnDnsOverride", profile.ovpnDnsOverride)
             .put("ovpnMtu", profile.ovpnMtu)
 
@@ -332,6 +339,7 @@ class ProfileStore(context: Context) {
             expiresAtEpochMs = obj.optLong("expiresAt", 0L),
             serverProfileId = obj.optString("serverProfileId"),
             boundHwid = obj.optString("boundHwid"),
+            icon = ProfileIcons.sanitize(obj.optString("icon")),
             profileType = enumOrDefault(
                 obj.optString("profileType"), ProfileType.DNS,
             ),
@@ -347,6 +355,10 @@ class ProfileStore(context: Context) {
             ovpnSni = obj.optString("ovpnSni"),
             ovpnUsername = obj.optString("ovpnUsername"),
             ovpnPassword = CredentialCipher.decrypt(obj.optString("ovpnPassword")),
+            ovpnAltUsername = obj.optString("ovpnAltUsername"),
+            ovpnAltPassword = CredentialCipher.decrypt(
+                obj.optString("ovpnAltPassword"),
+            ),
             ovpnDnsOverride = obj.optString("ovpnDnsOverride"),
             ovpnMtu = obj.optInt("ovpnMtu", 0),
         )

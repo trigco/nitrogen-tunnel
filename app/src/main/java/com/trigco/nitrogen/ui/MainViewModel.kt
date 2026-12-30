@@ -14,6 +14,7 @@ import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.TunnelMode
+import com.trigco.nitrogen.model.ProfileIcons
 import com.trigco.nitrogen.model.ProfileLibrary
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.model.isValidPublicKey
@@ -131,6 +132,16 @@ class MainViewModel(
     }
 
     /** Delete a profile; caller disconnects if it was active+connected. */
+    /**
+     * Set the active profile's icon ("default-shield-flag",
+     * "flag:XX", "operator:ID", "custom:https://…"). Sanitised;
+     * locked profiles stay frozen via update()'s guard. Picker
+     * UI is a later batch — import/.nit already carry the value.
+     */
+    fun setProfileIcon(icon: String) = update { profile ->
+        profile.copy(icon = ProfileIcons.sanitize(icon))
+    }
+
     fun deleteProfile(id: String) {
         applyLibrary(_library.value.delete(id))
     }
@@ -436,6 +447,8 @@ class MainViewModel(
             ovpnSni = "",
             ovpnUsername = "",
             ovpnPassword = "",
+            ovpnAltUsername = "",
+            ovpnAltPassword = "",
             ovpnDnsOverride = "",
             ovpnMtu = 0,
             smartTransport = smartTransport,
@@ -542,6 +555,8 @@ class MainViewModel(
             ovpnSni = sni.trim(),
             ovpnUsername = username,
             ovpnPassword = password,
+            ovpnAltUsername = "",
+            ovpnAltPassword = "",
             ovpnDnsOverride = dnsOverride.trim(),
             ovpnMtu = if (mtu == 0 || mtu in 576..1500) mtu else 0,
         )
@@ -571,16 +586,35 @@ class MainViewModel(
         sni: String = "",
     ): Boolean {
         if (config.isBlank()) return false
-        // Inline <auth-user-pass> in the server config wins over
-        // the shared credential (Surfshark servers carry their
-        // own; using the shared one failed auth, v0.8.52).
+        // Credential PAIRS are atomic: inline <auth-user-pass>
+        // pair wins only when BOTH halves exist (Surfshark
+        // servers carry their own; the shared pair failed auth,
+        // v0.8.52). Never mix inline user + shared password.
+        // The other complete pair rides along as the one-shot
+        // auth-failure fallback.
         val inline = runCatching {
             OpenVpnConfig.parse(config, mode)
         }.getOrNull()
-        val effUser = inline?.inlineUsername
-            ?.takeIf { it.isNotBlank() } ?: username
-        val effPass = inline?.inlinePassword
-            ?.takeIf { it.isNotBlank() } ?: password
+        val inlinePair = inline?.let {
+            if (it.inlineUsername.isNotBlank() &&
+                it.inlinePassword.isNotBlank()
+            ) {
+                it.inlineUsername to it.inlinePassword
+            } else {
+                null
+            }
+        }
+        val sharedPair = if (username.isNotBlank() &&
+            password.isNotBlank()
+        ) {
+            username to password
+        } else {
+            null
+        }
+        val primaryPair = inlinePair ?: sharedPair
+            ?: (username to password)
+        val altPair = listOfNotNull(inlinePair, sharedPair)
+            .firstOrNull { it != primaryPair }
         val next = _profile.value.copy(
             id = "", name = name, domain = "", publicKey = "",
             profileSet = true, profileCustomized = true,
@@ -594,8 +628,71 @@ class MainViewModel(
             ovpnProxyUsername = proxyUsername,
             ovpnProxyPassword = proxyPassword,
             ovpnPayload = payload, ovpnSni = sni.trim(),
-            ovpnUsername = effUser, ovpnPassword = effPass,
+            ovpnUsername = primaryPair.first,
+            ovpnPassword = primaryPair.second,
+            ovpnAltUsername = altPair?.first ?: "",
+            ovpnAltPassword = altPair?.second ?: "",
             ovpnDnsOverride = "", ovpnMtu = 0,
+        )
+        if (!next.hasUsableCredentials) return false
+        applyLibrary(_library.value.replaceEphemeral(next))
+        return true
+    }
+
+    /**
+     * Default DNS selection: same ONE ephemeral slot as OpenVPN
+     * servers, locked so domain/key never show or edit anywhere.
+     */
+    fun createDefaultDnsProfile(
+        dns: com.trigco.nitrogen.data.DefaultDnsProfile,
+    ): Boolean {
+        val domain = dns.domain.trim().lowercase()
+        val key = dns.publicKey.trim().lowercase()
+        if (!isValidTunnelDomain(domain) ||
+            !isValidPublicKey(key)
+        ) {
+            return false
+        }
+        val base = _profile.value
+        val resolver = dns.resolver.trim()
+        val knownRecords = RecordTypes.all.map { it.name }.toSet()
+        val records = dns.recordTypes
+            .map { it.trim().uppercase() }
+            .filter { it in knownRecords }
+            .toSet()
+        val next = base.copy(
+            id = "", name = dns.name,
+            domain = domain, publicKey = key,
+            profileSet = true, profileCustomized = true,
+            locked = true, serverProfileId = "default-dns",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.DNS,
+            ovpnConfig = "", ovpnMode = OvpnMode.DIRECT,
+            ovpnProxyHost = "", ovpnProxyPort = 0,
+            ovpnProxyUsername = "", ovpnProxyPassword = "",
+            ovpnPayload = "", ovpnSni = "",
+            ovpnUsername = "", ovpnPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnDnsOverride = "", ovpnMtu = 0,
+            resolver = resolver.ifEmpty { base.resolver },
+            selectedResolvers = if (resolver.isEmpty()) {
+                base.selectedResolvers
+            } else {
+                base.selectedResolvers + resolver
+            },
+            resolvers = if (resolver.isEmpty() ||
+                base.resolvers.any {
+                    it.address.equals(resolver, ignoreCase = true)
+                }
+            ) {
+                base.resolvers
+            } else {
+                base.resolvers + ResolverEntry(
+                    name = resolver, address = resolver, custom = true,
+                )
+            },
+            recordTypes = records.ifEmpty { base.recordTypes },
         )
         if (!next.hasUsableCredentials) return false
         applyLibrary(_library.value.replaceEphemeral(next))
@@ -652,6 +749,26 @@ class MainViewModel(
     fun toggleConnection() {
         viewModelScope.launch {
             com.trigco.nitrogen.core.TunnelController.toggle(
+                getApplication(), profileOverride = _profile.value,
+            )
+        }
+    }
+
+    /**
+     * Connect the active profile, waiting out any tunnel that is
+     * still tearing down first. The old server-tap path fired
+     * disconnect + toggle back-to-back: toggle saw the tunnel
+     * still active and disconnected instead of connecting.
+     */
+    fun connectWhenInactive() {
+        viewModelScope.launch {
+            val controller =
+                com.trigco.nitrogen.core.TunnelController
+            if (controller.isAnyActive()) {
+                controller.disconnect(getApplication())
+                controller.awaitInactive()
+            }
+            controller.connect(
                 getApplication(), profileOverride = _profile.value,
             )
         }

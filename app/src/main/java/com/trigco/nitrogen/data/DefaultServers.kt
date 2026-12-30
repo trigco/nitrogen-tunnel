@@ -32,18 +32,267 @@ data class DefaultServer(
     val host: String,
     val port: Int,
     val config: String,
+    /** Member of the panel Auto pool (payload servers[].autoPool). */
+    val autoPool: Boolean = false,
 ) {
     val displayName: String
         get() = if (city.isBlank()) country else "$country · $city"
     val isTcp: Boolean get() = proto.equals("tcp", true)
 }
 
+
+/**
+ * Panel announcement (admin panel -> app sheet), one entry of
+ * the payload `announcements[]` beside the top-level
+ * `configVersion`: {id,title,body,image,icon,type,
+ * configVersion,showOnce,expiry,enabled}. [type] is
+ * server/feature/maintenance (unknown reads as feature).
+ * [icon] is a profile-icon spec ("flag:BD", "operator:robi",
+ * "resolver:cloudflare", "record:TXT", "proto:doh",
+ * "custom:https://…"); blank/shield-flag is the type glyph.
+ * [image] is an https banner URL. [configVersion] 0 inherits
+ * the payload version. [expiry] epoch s/ms or ISO date/instant,
+ * blank = never. Queue rules: [DefaultServers.announcementQueue].
+ */
+data class PanelAnnouncement(
+    val id: String,
+    val title: String,
+    val body: String = "",
+    val image: String = "",
+    val icon: String = "shield-flag",
+    val type: String = "feature",
+    val configVersion: Int = 0,
+    val showOnce: Boolean = true,
+    val expiry: String = "",
+    val enabled: Boolean = true,
+) {
+    val normalizedType: String
+        get() = when (type.trim().lowercase()) {
+            "server", "servers" -> "server"
+            "maintenance", "maint", "downtime" -> "maintenance"
+            else -> "feature"
+        }
+
+    fun effectiveConfigVersion(payloadConfigVersion: Int): Int =
+        if (configVersion > 0) configVersion
+        else payloadConfigVersion
+
+    fun isExpired(nowMs: Long): Boolean {
+        val expiryMs = parseAnnouncementExpiry(expiry)
+        return expiryMs > 0L && nowMs >= expiryMs
+    }
+}
+
+fun parseAnnouncementExpiry(raw: String?): Long {
+    val value = raw?.trim().orEmpty()
+    if (value.isEmpty() || value.equals("null", true)) return 0L
+    value.toLongOrNull()?.let { epoch ->
+        return when {
+            epoch <= 0L -> 0L
+            epoch < 100_000_000_000L -> epoch * 1000L
+            else -> epoch
+        }
+    }
+    try {
+        return java.time.Instant.parse(value).toEpochMilli()
+    } catch (_: Exception) {
+    }
+    try {
+        return java.time.OffsetDateTime.parse(value)
+            .toInstant().toEpochMilli()
+    } catch (_: Exception) {
+    }
+    return try {
+        java.time.LocalDate.parse(value).plusDays(1)
+            .atStartOfDay(java.time.ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
+    } catch (_: Exception) {
+        0L
+    }
+}
+
+/** Auto pool pick strategy (payload autoPool.strategy). */
+enum class AutoPoolStrategy {
+    LOWEST_PING, LOAD_BALANCE, FAILOVER;
+
+    companion object {
+        /** Unknown reads as lowest-ping; _/case variants and
+         *  random/weighted (load-balance) + sticky (failover)
+         *  aliases accepted. */
+        fun parse(raw: String?): AutoPoolStrategy =
+            when (raw?.trim()?.lowercase()
+                ?.replace('_', '-')?.replace(' ', '-')) {
+                "load-balance", "loadbalance", "random",
+                "weighted" -> LOAD_BALANCE
+                "failover", "fail-over", "sticky" -> FAILOVER
+                else -> LOWEST_PING
+            }
+    }
+}
+
+/**
+ * Panel Auto pool config: top-level payload `autoPool`
+ * {enabled, strategy, rotateMinutes, healthCheckSeconds};
+ * members are servers flagged `autoPool: true`.
+ */
+data class AutoPoolConfig(
+    val enabled: Boolean = false,
+    val strategy: AutoPoolStrategy = AutoPoolStrategy.LOWEST_PING,
+    val rotateMinutes: Int = 0,
+    val healthCheckSeconds: Int = 60,
+) {
+    fun sanitized(): AutoPoolConfig = copy(
+        rotateMinutes = rotateMinutes.coerceIn(0, 1440),
+        healthCheckSeconds = healthCheckSeconds.coerceIn(15, 3600),
+    )
+}
+
+/**
+ * Pure Auto pool selection (unit-tested). Pings are measured ms;
+ * a missing entry is unmeasured, <= 0 is measured-dead.
+ */
+object AutoPoolSelector {
+
+    /**
+     * Healthy (ping > 0) by ping, then unmeasured in payload
+     * order, then measured-dead. [excluded] servers are dropped
+     * unless that would empty the list.
+     */
+    fun ranked(
+        pool: List<DefaultServer>,
+        pings: Map<String, Int>,
+        excluded: Set<String> = emptySet(),
+    ): List<DefaultServer> {
+        val kept = pool.filter { it.id !in excluded }
+            .ifEmpty { pool }
+        val healthy = kept.filter { (pings[it.id] ?: 0) > 0 }
+            .sortedBy { pings[it.id] }
+        val unmeasured = kept.filter { it.id !in pings }
+        val dead = kept.filter {
+            it.id in pings && (pings[it.id] ?: 0) <= 0
+        }
+        return healthy + unmeasured + dead
+    }
+
+    /** Fastest healthy ping in the pool, or null. */
+    fun bestPing(
+        pool: List<DefaultServer>,
+        pings: Map<String, Int>,
+    ): Int? = pool.mapNotNull { pings[it.id] }
+        .filter { it > 0 }.minOrNull()
+
+    /**
+     * Pick by [strategy]. FAILOVER stays on [currentId] while it
+     * is healthy or unmeasured and not excluded. LOAD_BALANCE is
+     * weighted random (weight = 1/ping; unmeasured counts as the
+     * median healthy ping; measured-dead never draws while a
+     * healthy/unmeasured server exists); [random] is injected
+     * (0..1) for deterministic tests.
+     */
+    fun pick(
+        strategy: AutoPoolStrategy,
+        pool: List<DefaultServer>,
+        pings: Map<String, Int>,
+        excluded: Set<String> = emptySet(),
+        currentId: String? = null,
+        random: Double = Math.random(),
+    ): DefaultServer? {
+        if (pool.isEmpty()) return null
+        val ranked = ranked(pool, pings, excluded)
+        return when (strategy) {
+            AutoPoolStrategy.LOWEST_PING -> ranked.first()
+            AutoPoolStrategy.FAILOVER -> {
+                val current = pool.firstOrNull {
+                    it.id == currentId && it.id !in excluded &&
+                        ((pings[it.id] ?: 1) > 0)
+                }
+                current ?: ranked.first()
+            }
+            AutoPoolStrategy.LOAD_BALANCE -> {
+                val alive = ranked.filter {
+                    it.id !in pings || (pings[it.id] ?: 0) > 0
+                }
+                val candidates = alive.ifEmpty { ranked }
+                val healthyPings = candidates
+                    .mapNotNull { pings[it.id] }
+                    .filter { it > 0 }.sorted()
+                val median = if (healthyPings.isEmpty()) {
+                    100.0
+                } else {
+                    healthyPings[healthyPings.size / 2].toDouble()
+                }
+                // Pool order keeps the draw deterministic.
+                val ordered = pool.filter { it in candidates }
+                val weights = ordered.map { server ->
+                    val ping = pings[server.id]
+                    if (ping != null && ping > 0) {
+                        1.0 / ping
+                    } else {
+                        1.0 / median
+                    }
+                }
+                val total = weights.sum()
+                var roll = random.coerceIn(0.0, 0.999999) * total
+                for (i in ordered.indices) {
+                    roll -= weights[i]
+                    if (roll < 0) return ordered[i]
+                }
+                ordered.last()
+            }
+        }
+    }
+}
+
+/**
+ * Default DNS profile from the panel payload (`dnsProfiles[]`).
+ * Domain/key are connect-only secrets: the UI shows icon, name
+ * and description only, never the domain or key.
+ */
+data class DefaultDnsProfile(
+    val id: String,
+    val name: String,
+    val description: String,
+    val icon: String,
+    val domain: String,
+    val publicKey: String,
+    val resolver: String = "",
+    val recordTypes: List<String> = emptyList(),
+)
+
 data class DefaultServerList(
     val version: Int,
     val servers: List<DefaultServer>,
     val username: String,
     val password: String,
-)
+    /** Panel config version; bumped on every panel publish. */
+    val configVersion: Int = 1,
+    val announcements: List<PanelAnnouncement> = emptyList(),
+    val autoPool: AutoPoolConfig = AutoPoolConfig(),
+    val dnsProfiles: List<DefaultDnsProfile> = emptyList(),
+    /** When this payload was fetched; 0 = unknown-age cache. */
+    val fetchedAtMs: Long = 0L,
+) {
+    /**
+     * Auto pool members: empty when the pool is disabled or
+     * there are no servers; flagged servers otherwise — and if
+     * enabled but none flagged, ALL servers (a forgotten flag
+     * must not dead-end Auto).
+     */
+    fun poolServers(): List<DefaultServer> {
+        if (!autoPool.enabled || servers.isEmpty()) {
+            return emptyList()
+        }
+        return servers.filter { it.autoPool }.ifEmpty { servers }
+    }
+
+    /** Cached payload old enough that connect must refetch first. */
+    fun isStale(nowMs: Long = System.currentTimeMillis()): Boolean =
+        fetchedAtMs <= 0L || nowMs - fetchedAtMs > STALE_AFTER_MS
+
+    companion object {
+        const val STALE_AFTER_MS = 6L * 60 * 60 * 1000
+    }
+}
 
 object DeviceIntegrity {
     fun tampered(): Boolean {
@@ -129,7 +378,9 @@ object DefaultServers {
             ),
             "AES",
         )
-        return decode(body, sessionKey).also { saveCache(context, it) }
+        return decode(body, sessionKey)
+            .copy(fetchedAtMs = System.currentTimeMillis())
+            .also { saveCache(context, it) }
     }
 
     fun decode(
@@ -180,11 +431,44 @@ object DefaultServers {
                 arr.put(JSONObject().put("id", s.id)
                     .put("country", s.country).put("city", s.city)
                     .put("proto", s.proto).put("host", s.host)
-                    .put("port", s.port).put("config", s.config))
+                    .put("port", s.port).put("config", s.config)
+                    .put("autoPool", s.autoPool))
+            }
+            val dnsArr = JSONArray()
+            list.dnsProfiles.forEach { d ->
+                dnsArr.put(JSONObject().put("id", d.id)
+                    .put("name", d.name)
+                    .put("description", d.description)
+                    .put("icon", d.icon).put("domain", d.domain)
+                    .put("publicKey", d.publicKey)
+                    .put("resolver", d.resolver)
+                    .put("recordTypes", JSONArray(d.recordTypes)))
             }
             val root = JSONObject().put("version", list.version)
                 .put("servers", arr).put("username", list.username)
                 .put("password", list.password)
+                .put("configVersion", list.configVersion)
+                .put("announcements", JSONArray().also { ja ->
+                    list.announcements.forEach { a -> ja.put(
+                        JSONObject().put("id", a.id)
+                            .put("title", a.title)
+                            .put("body", a.body)
+                            .put("image", a.image)
+                            .put("icon", a.icon)
+                            .put("type", a.type)
+                            .put("configVersion", a.configVersion)
+                            .put("showOnce", a.showOnce)
+                            .put("expiry", a.expiry)
+                            .put("enabled", a.enabled)) }
+                })
+                .put("autoPool", JSONObject()
+                    .put("enabled", list.autoPool.enabled)
+                    .put("strategy", list.autoPool.strategy.name)
+                    .put("rotateMinutes", list.autoPool.rotateMinutes)
+                    .put("healthCheckSeconds",
+                        list.autoPool.healthCheckSeconds))
+                .put("dnsProfiles", dnsArr)
+                .put("fetchedAtMs", list.fetchedAtMs)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
             val enc = cipher.doFinal(root.toString().toByteArray())
@@ -207,13 +491,166 @@ object DefaultServers {
                 host = s.optString("host"),
                 port = s.optInt("port", 1194),
                 config = s.getString("config"),
+                autoPool = s.optBoolean("autoPool"),
             )
+        }
+        val annArr = root.optJSONArray("announcements")
+        val announcements = ArrayList<PanelAnnouncement>()
+        if (annArr != null) {
+            for (i in 0 until annArr.length()) {
+                val a = annArr.optJSONObject(i) ?: continue
+                val title = a.optString("title")
+                if (title.isBlank()) continue
+                announcements += PanelAnnouncement(
+                    id = a.optString("id").ifBlank { "ann-$i" },
+                    title = title,
+                    body = a.optString("body"),
+                    image = a.optString("image"),
+                    icon = a.optString("icon", "shield-flag"),
+                    type = a.optString("type", "feature"),
+                    configVersion = a.optInt("configVersion", 0),
+                    showOnce = a.optBoolean("showOnce", true),
+                    expiry = a.optString("expiry"),
+                    enabled = a.optBoolean("enabled", true),
+                )
+            }
+        }
+        val poolObj = root.optJSONObject("autoPool")
+        val autoPool = if (poolObj == null) {
+            AutoPoolConfig()
+        } else {
+            AutoPoolConfig(
+                enabled = poolObj.optBoolean("enabled"),
+                strategy = AutoPoolStrategy.parse(
+                    poolObj.optString("strategy"),
+                ),
+                rotateMinutes = poolObj.optInt("rotateMinutes", 0),
+                healthCheckSeconds =
+                    poolObj.optInt("healthCheckSeconds", 60),
+            ).sanitized()
         }
         return DefaultServerList(
             version = root.optInt("version", 1), servers = servers,
             username = root.optString("username"),
             password = root.optString("password"),
+            configVersion = root.optInt("configVersion", 1),
+            announcements = announcements,
+            autoPool = autoPool,
+            dnsProfiles = parseDnsProfiles(root),
+            fetchedAtMs = root.optLong("fetchedAtMs", 0L),
         )
+    }
+
+    // ---- announcement queue + seen-state ----
+
+    fun announcementQueue(
+        list: DefaultServerList,
+        storedConfigVersion: Int,
+        dismissedIds: Set<String>,
+        sessionShownIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<PanelAnnouncement> {
+        val seen = HashSet<String>()
+        return list.announcements.filter { a ->
+            if (!a.enabled || a.title.isBlank()) {
+                return@filter false
+            }
+            if (a.isExpired(nowMs)) return@filter false
+            if (a.id in sessionShownIds) return@filter false
+            if (!seen.add(a.id)) return@filter false
+            if (!a.showOnce) return@filter true
+            if (a.id in dismissedIds) return@filter false
+            val effective =
+                a.effectiveConfigVersion(list.configVersion)
+            effective == 0 || effective > storedConfigVersion
+        }
+    }
+
+    private fun annPrefs(context: Context) =
+        context.getSharedPreferences("panel_announce", 0)
+
+    fun announcementSeenState(
+        context: Context,
+    ): Pair<Int, Set<String>> {
+        val prefs = annPrefs(context)
+        return prefs.getInt("seen_config_version", 0) to
+            (prefs.getStringSet("seen_ids", emptySet())
+                ?: emptySet()).toSet()
+    }
+
+    fun rememberAnnouncementDismissed(
+        context: Context, id: String,
+    ) {
+        val prefs = annPrefs(context)
+        val ids = (prefs.getStringSet("seen_ids", emptySet())
+            ?: emptySet()).toMutableSet()
+        ids += id
+        prefs.edit()
+            .putStringSet("seen_ids", ids.toList().takeLast(100).toSet())
+            .apply()
+    }
+
+    fun advanceAnnouncementConfigVersion(
+        context: Context, version: Int,
+    ) {
+        val prefs = annPrefs(context)
+        val stored = prefs.getInt("seen_config_version", 0)
+        if (version > stored) {
+            prefs.edit()
+                .putInt("seen_config_version", version).apply()
+        }
+    }
+
+    /**
+     * Panel `dnsProfiles[]`: tolerant of field naming
+     * (name/title, description/desc, publicKey/key, records as
+     * array or CSV). Entries without a usable domain+key are
+     * dropped, never shown as dead rows.
+     */
+    private fun parseDnsProfiles(
+        root: JSONObject,
+    ): List<DefaultDnsProfile> {
+        val arr = root.optJSONArray("dnsProfiles")
+            ?: root.optJSONArray("dns_profiles")
+            ?: return emptyList()
+        val out = ArrayList<DefaultDnsProfile>(arr.length())
+        for (i in 0 until arr.length()) {
+            val d = arr.optJSONObject(i) ?: continue
+            fun first(vararg keys: String): String =
+                keys.firstNotNullOfOrNull { k ->
+                    d.optString(k).trim().takeIf { it.isNotEmpty() }
+                }.orEmpty()
+            val domain = first("domain", "host")
+            val key = first("publicKey", "public_key", "key")
+            if (domain.isEmpty() || key.isEmpty()) continue
+            val records = mutableListOf<String>()
+            val recArr = d.optJSONArray("recordTypes")
+                ?: d.optJSONArray("records")
+            if (recArr != null) {
+                for (j in 0 until recArr.length()) {
+                    recArr.optString(j).trim().uppercase()
+                        .takeIf { it.isNotEmpty() }?.let { records += it }
+                }
+            } else {
+                first("recordTypes", "records").split(",")
+                    .map { it.trim().uppercase() }
+                    .filter { it.isNotEmpty() }
+                    .forEach { records += it }
+            }
+            out += DefaultDnsProfile(
+                id = first("id").ifEmpty { "dns-$i" },
+                name = first("name", "title").ifEmpty { "DNS server" },
+                description = first(
+                    "description", "desc", "subtitle",
+                ),
+                icon = first("icon"),
+                domain = domain,
+                publicKey = key,
+                resolver = first("resolver"),
+                recordTypes = records.distinct(),
+            )
+        }
+        return out
     }
 
     /** Real measured ping: median of 3 TCP connects, stable. */
