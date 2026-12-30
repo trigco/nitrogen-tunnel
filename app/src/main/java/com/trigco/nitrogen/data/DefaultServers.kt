@@ -2,9 +2,16 @@ package com.trigco.nitrogen.data
 
 import android.content.Context
 import android.util.Base64
+import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.PortUnreachableException
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -745,27 +752,168 @@ object DefaultServers {
         return out
     }
 
-    /** Real measured ping: median of 3 TCP connects, stable. */
+    /**
+     * Real measured ping in ms, -1 when the host does not
+     * answer at all. Blocking; call on IO.
+     *
+     * The old probe TCP-connected to port 443 for every UDP
+     * server: most OpenVPN hosts listen on UDP only, so the
+     * connect was refused/dropped, every sample failed, and
+     * the row stayed on "… ms" forever (USA's 53 cities).
+     * Now a UDP server gets a real OpenVPN probe — a
+     * P_CONTROL_HARD_RESET_CLIENT_V2 to its own port, RTT to
+     * the server's hard-reset/ACK reply — and only if that
+     * stays silent (tls-auth servers drop unauthenticated
+     * resets) falls back to a TCP 443 probe of the same host,
+     * where a RST refusal also counts: the refusal packet's
+     * round trip is a measured host RTT (tcping semantics).
+     * A TCP server is probed on its own port, refusal there
+     * means the service is down, so it reads dead (-1).
+     *
+     * Bounded: resolve once (IPv4 preferred — carriers here
+     * often have no working IPv6 route, and a v6-first answer
+     * used to burn the whole timeout), at most ~4.5s for a
+     * fully silent host instead of the old 3x2.5s, median of
+     * up to 3 samples so the shown value is stable.
+     */
     fun pingMs(server: DefaultServer): Int {
+        val address = try {
+            val all = InetAddress.getAllByName(server.host)
+            all.firstOrNull { it is Inet4Address }
+                ?: all.firstOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: return -1
+        return if (server.isTcp) {
+            median(
+                tcpSamples(address, server.port, countRefusal = false),
+            )
+        } else {
+            val udp = udpOpenVpnSamples(address, server.port)
+            if (udp.isNotEmpty()) {
+                median(udp)
+            } else {
+                median(
+                    tcpSamples(address, 443, countRefusal = true),
+                )
+            }
+        }
+    }
+
+    private fun median(samples: List<Int>): Int =
+        if (samples.isEmpty()) {
+            -1
+        } else {
+            samples.sorted()[samples.size / 2]
+        }
+
+    /**
+     * Up to 3 TCP connect RTTs. First sample gets the long
+     * timeout; a silent first sample ends the probe (retrying
+     * a dropped SYN three times is what made the old sweep
+     * take over a minute to reach the last countries).
+     */
+    private fun tcpSamples(
+        address: InetAddress,
+        port: Int,
+        countRefusal: Boolean,
+    ): List<Int> {
         val samples = ArrayList<Int>()
-        repeat(3) {
+        repeat(3) { attempt ->
             val started = System.nanoTime()
             try {
                 Socket().use {
                     it.connect(
-                        InetSocketAddress(
-                            server.host,
-                            if (server.isTcp) server.port else 443,
-                        ),
-                        2_500,
+                        InetSocketAddress(address, port),
+                        if (attempt == 0) 1_800 else 1_200,
                     )
                 }
-                samples += ((System.nanoTime() - started) / 1_000_000)
-                    .toInt().coerceAtLeast(1)
+                samples += elapsedMs(started)
+            } catch (e: ConnectException) {
+                // RST: host answered, port closed.
+                if (countRefusal) samples += elapsedMs(started)
+                else if (samples.isEmpty()) return samples
+            } catch (_: SocketTimeoutException) {
+                if (samples.isEmpty()) return samples
             } catch (_: Exception) {
+                if (samples.isEmpty()) return samples
             }
         }
-        if (samples.isEmpty()) return -1
-        return samples.sorted()[samples.size / 2]
+        return samples
     }
+
+    /**
+     * OpenVPN hard-reset probe RTTs. Sends
+     * P_CONTROL_HARD_RESET_CLIENT_V2 (opcode 7) and times the
+     * server's reply (hard-reset-server/ACK/control, opcodes
+     * 4-8). One retry on silence covers a lost packet; a
+     * reply earns two more probes for a stable median.
+     */
+    private fun udpOpenVpnSamples(
+        address: InetAddress,
+        port: Int,
+    ): List<Int> {
+        val samples = ArrayList<Int>()
+        try {
+            DatagramSocket().use { socket ->
+                socket.connect(address, port)
+                val session = ByteArray(8)
+                java.security.SecureRandom().nextBytes(session)
+                // opcode/key-id, session id, ack-array length 0,
+                // message packet-id 0.
+                val probe = ByteArray(14)
+                probe[0] = (7 shl 3).toByte()
+                session.copyInto(probe, 1)
+                var packetId = 0
+                var waitMs = 1_400
+                var silent = 0
+                while (samples.size < 3 && silent < 2) {
+                    probe[10] = 0
+                    probe[11] = (packetId ushr 16).toByte()
+                    probe[12] = (packetId ushr 8).toByte()
+                    probe[13] = packetId.toByte()
+                    packetId++
+                    val started = System.nanoTime()
+                    try {
+                        socket.soTimeout = waitMs
+                        socket.send(
+                            DatagramPacket(
+                                probe, probe.size, address, port,
+                            ),
+                        )
+                        val buf = ByteArray(256)
+                        val reply = DatagramPacket(buf, buf.size)
+                        socket.receive(reply)
+                        val opcode = if (reply.length > 0) {
+                            (buf[0].toInt() and 0xFF) ushr 3
+                        } else {
+                            -1
+                        }
+                        if (opcode in 4..8) {
+                            val rtt = elapsedMs(started)
+                            samples += rtt
+                            waitMs = (rtt * 3).coerceIn(500, 1_200)
+                        } else {
+                            silent++
+                        }
+                    } catch (_: PortUnreachableException) {
+                        // ICMP unreachable: UDP port closed,
+                        // no point waiting out more timeouts.
+                        return samples
+                    } catch (_: SocketTimeoutException) {
+                        silent++
+                        waitMs = 1_000
+                    } catch (_: Exception) {
+                        return samples
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return samples
+    }
+
+    private fun elapsedMs(startedNanos: Long): Int =
+        ((System.nanoTime() - startedNanos) / 1_000_000)
+            .toInt().coerceAtLeast(1)
 }

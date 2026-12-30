@@ -71,9 +71,12 @@ import com.trigco.nitrogen.ui.theme.NitrogenFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /** Connect options chosen in the server sheet (v0.8.52). */
@@ -171,40 +174,141 @@ fun DefaultServersScreen(
     }
 
     var pingJob by remember { mutableStateOf<Job?>(null) }
-    fun pingAll(servers: List<DefaultServer>) {
+    // Last sweep identity: the cached-list sweep, the fresh
+    // list landing seconds later, and a connect-time refetch
+    // must not each cancel and restart the sweep from the
+    // first country — that restart loop (plus chunk barriers)
+    // is why late-alphabet countries like USA sat on "… ms"
+    // forever. Same id set within 90s = sweep already covers
+    // it; only the refresh button forces a new one.
+    var lastSweepIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var lastSweepAt by remember { mutableStateOf(0L) }
+    fun pingAll(servers: List<DefaultServer>, force: Boolean = false) {
+        if (servers.isEmpty()) return
+        val ids = servers.map { it.id }.toSet()
+        val nowMs = System.currentTimeMillis()
+        if (!force && ids == lastSweepIds &&
+            nowMs - lastSweepAt < 90_000
+        ) {
+            return
+        }
+        lastSweepIds = ids
+        lastSweepAt = nowMs
         pingJob?.cancel()
-        pingJob = scope.launch {
-            // Measure off the UI thread, apply on Main in small
-            // batches: updating the snapshot map from IO (and
-            // twice, cache + fresh list) made ping stutter.
-            servers.chunked(16).forEach { chunk ->
-                val results = withContext(Dispatchers.IO) {
-                    chunk.map { server ->
-                        async { server.id to DefaultServers.pingMs(server) }
-                    }.awaitAll()
+        // One probe per endpoint (cities can share a host);
+        // unmeasured/dead endpoints first so rows still on
+        // "… ms" fill in before cached values refresh.
+        val groups = servers
+            .groupBy { "${it.host}|${it.port}|${it.proto.lowercase()}" }
+            .values
+            .sortedBy { group ->
+                when {
+                    group.any { pings[it.id] == null } -> 0
+                    group.any { (pings[it.id] ?: 0) <= 0 } -> 1
+                    else -> 2
                 }
-                results.forEach { (id, ms) ->
-                    if (ms > 0) {
+            }
+        pingJob = scope.launch {
+            // 40 probes in flight, no chunk barrier: one silent
+            // host no longer stalls the next 15 servers, and
+            // results apply on Main in throttled batches
+            // (10 results or 150ms) so the list never stutters.
+            val pending = ArrayDeque<Pair<List<String>, Int>>()
+            var lastFlushAt = 0L
+            var lastPersistAt = 0L
+            fun persist() {
+                lastPersistAt = System.currentTimeMillis()
+                prefs.edit().putString(
+                    "pings",
+                    pings.entries
+                        .filter { it.key in ids }
+                        .joinToString(",") { "${it.key}:${it.value}" },
+                ).apply()
+            }
+            fun flush(forcePersist: Boolean = false) {
+                if (pending.isEmpty()) {
+                    if (forcePersist) persist()
+                    return
+                }
+                lastFlushAt = System.currentTimeMillis()
+                while (pending.isNotEmpty()) {
+                    val (groupIds, ms) = pending.removeFirst()
+                    groupIds.forEach { id ->
                         val old = pings[id]
-                        // Keep the shown value stable: ignore
-                        // small jitter around the cached median.
-                        if (old == null || old <= 0 ||
-                            kotlin.math.abs(ms - old) > maxOf(12, old / 6)
-                        ) {
-                            pings[id] = ms
+                        when {
+                            ms > 0 -> {
+                                // Keep the shown value stable:
+                                // ignore small jitter around
+                                // the cached median.
+                                if (old == null || old <= 0 ||
+                                    kotlin.math.abs(ms - old) >
+                                    maxOf(12, old / 6)
+                                ) {
+                                    pings[id] = ms
+                                }
+                            }
+                            // Measured dead: record it so the
+                            // row settles on "— ms" instead of
+                            // "… ms" forever. A previous real
+                            // value stays (last measured, the
+                            // next sweep re-checks it).
+                            old == null -> pings[id] = -1
                         }
                     }
                 }
-                delay(90)
+                // Persist as results land, not only at the end:
+                // leaving the screen mid-sweep used to throw
+                // away every measurement, so the next visit
+                // started from "… ms" all over again.
+                if (forcePersist ||
+                    System.currentTimeMillis() - lastPersistAt >= 1_000
+                ) {
+                    persist()
+                }
             }
-            prefs.edit().putString(
-                "pings",
-                pings.entries.joinToString(",") { "${it.key}:${it.value}" },
-            ).apply()
+            try {
+                val results = Channel<Pair<List<String>, Int>>(
+                    Channel.UNLIMITED,
+                )
+                val producer = launch {
+                    try {
+                        coroutineScope {
+                            val gate = Semaphore(40)
+                            groups.map { group ->
+                                async(Dispatchers.IO) {
+                                    gate.withPermit {
+                                        val ms = DefaultServers
+                                            .pingMs(group.first())
+                                        results.trySend(
+                                            group.map { it.id } to ms,
+                                        )
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    } finally {
+                        results.close()
+                    }
+                }
+                for (result in results) {
+                    pending.addLast(result)
+                    if (pending.size >= 10 ||
+                        System.currentTimeMillis() - lastFlushAt >= 150
+                    ) {
+                        flush()
+                    }
+                }
+                producer.join()
+                flush(forcePersist = true)
+            } finally {
+                // Cancelled (left screen / forced restart):
+                // keep whatever already measured.
+                flush(forcePersist = true)
+            }
         }
     }
 
-    fun load(pingAfter: Boolean = true) {
+    fun load() {
         error = null
         scope.launch {
             try {
@@ -215,7 +319,7 @@ fun DefaultServersScreen(
                 onListRefreshed(fresh)
                 stale = false
                 refreshFailed = false
-                if (pingAfter) pingAll(fresh.servers)
+                pingAll(fresh.servers)
             } catch (e: Exception) {
                 if (list == null) {
                     error = e.message ?: "Server list failed to load."
@@ -262,11 +366,15 @@ fun DefaultServersScreen(
         }
     }
     LaunchedEffect(Unit) {
-        // Cached list + cached ping show instantly; one ping
-        // sweep only (the old cache+fresh double sweep janked).
+        // Cached list + cached ping show instantly and the
+        // sweep starts on the cached list; when the fresh
+        // list lands, pingAll's same-set guard keeps that
+        // sweep running (no restart jank), while a changed
+        // server set starts a sweep with the new, still
+        // unmeasured servers first.
         val cached = list
         if (cached != null) pingAll(cached.servers)
-        load(pingAfter = cached == null)
+        load()
     }
 
     fun toggleFavorite(server: DefaultServer) {
@@ -276,6 +384,22 @@ fun DefaultServersScreen(
             favorites + server.id
         }
         prefs.edit().putStringSet("favorites", favorites).apply()
+    }
+
+    // The DNS tab exists only when the panel actually
+    // published DNS profiles: with none (or while the list
+    // is still loading) the segmented control is hidden
+    // entirely and OpenVPN is the only view. If a refresh
+    // removes the last DNS profile while that tab is open,
+    // fall back to OpenVPN instead of stranding the user
+    // on an empty tab with no way back.
+    val hasDnsProfiles = list?.dnsProfiles?.isNotEmpty() == true
+    val effectiveTab = if (hasDnsProfiles) tab else 0
+    LaunchedEffect(hasDnsProfiles) {
+        if (!hasDnsProfiles && tab == 1) {
+            tab = 0
+            query = ""
+        }
     }
 
     // App font everywhere on this page (v0.8.53): pin the
@@ -315,7 +439,7 @@ fun DefaultServersScreen(
                             )
                             Text(
                                 list?.let {
-                                    if (tab == 1) {
+                                    if (effectiveTab == 1) {
                                         "${it.dnsProfiles.size} DNS servers"
                                     } else {
                                         "${it.servers.size} servers · " +
@@ -327,7 +451,11 @@ fun DefaultServersScreen(
                             )
                         }
                         IconButton(
-                            onClick = { list?.let { pingAll(it.servers) } },
+                            onClick = {
+                                list?.let {
+                                    pingAll(it.servers, force = true)
+                                }
+                            },
                         ) {
                             Icon(
                                 NitrogenIcons.Speed,
@@ -336,18 +464,20 @@ fun DefaultServersScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    ExpressiveSegmented(
-                        options = listOf("OpenVPN", "DNS"),
-                        selectedIndex = tab,
-                        onSelect = { tab = it },
-                        icons = listOf(
-                            NitrogenIcons.Globe,
-                            NitrogenIcons.Shield,
-                        ),
-                    )
-                    if (list != null &&
+                    if (hasDnsProfiles) {
+                        ExpressiveSegmented(
+                            options = listOf("OpenVPN", "DNS"),
+                            selectedIndex = effectiveTab,
+                            onSelect = { tab = it },
+                            icons = listOf(
+                                NitrogenIcons.Globe,
+                                NitrogenIcons.Shield,
+                            ),
+                        )
+                    }
+                    val showStaleBanner = list != null &&
                         (stale || refreshing || refreshFailed)
-                    ) {
+                    if (showStaleBanner) {
                         Spacer(Modifier.height(10.dp))
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -396,13 +526,23 @@ fun DefaultServersScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    // No tab and no banner: the 12dp above is
+                    // already the header-to-search gap.
+                    Spacer(
+                        Modifier.height(
+                            if (hasDnsProfiles || showStaleBanner) {
+                                10.dp
+                            } else {
+                                0.dp
+                            },
+                        ),
+                    )
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
                         placeholder = {
                             Text(
-                                if (tab == 1) {
+                                if (effectiveTab == 1) {
                                     "Search DNS server"
                                 } else {
                                     "Search country or city"
@@ -445,7 +585,7 @@ fun DefaultServersScreen(
                         modifier = Modifier.fillMaxWidth().height(68.dp),
                     ) {}
                 }
-                tab == 1 -> {
+                effectiveTab == 1 -> {
                     // DNS profiles: icon/name/description only —
                     // domain and key stay hidden (locked slot).
                     val dnsFiltered = current.dnsProfiles.filter {
@@ -470,19 +610,17 @@ fun DefaultServersScreen(
                                     tint = colors.onSurfaceVariant,
                                     modifier = Modifier.size(36.dp),
                                 )
+                                // Tab is hidden when there are
+                                // no DNS profiles at all, so this
+                                // empty state is search-only.
                                 Text(
-                                    if (current.dnsProfiles.isEmpty()) {
-                                        "No DNS servers yet"
-                                    } else {
-                                        "No DNS server matches"
-                                    },
+                                    "No DNS server matches",
                                     style = MaterialTheme
                                         .typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
                                 Text(
-                                    "DNS servers from the panel " +
-                                        "will appear here.",
+                                    "Try a different search.",
                                     style = MaterialTheme
                                         .typography.bodySmall,
                                     color = colors.onSurfaceVariant,
@@ -523,6 +661,13 @@ fun DefaultServersScreen(
                                 .ranked(pool, pings).firstOrNull()
                             val bestPing = AutoPoolSelector
                                 .bestPing(pool, pings)
+                                ?: if (pool.all {
+                                    pings[it.id] != null
+                                }) {
+                                    -1
+                                } else {
+                                    null
+                                }
                             val flagCode = best?.let { b ->
                                 PROFILE_FLAG_COUNTRIES.entries
                                     .firstOrNull {
@@ -714,10 +859,21 @@ fun DefaultServersScreen(
                                     CountryHeader(
                                         country = country,
                                         count = servers.size,
+                                        // Best city ping; once
+                                        // every city is measured
+                                        // dead the header settles
+                                        // on "— ms", not "… ms".
                                         ping = servers
                                             .mapNotNull { pings[it.id] }
                                             .filter { it > 0 }
-                                            .minOrNull(),
+                                            .minOrNull()
+                                            ?: if (servers.all {
+                                                pings[it.id] != null
+                                            }) {
+                                                -1
+                                            } else {
+                                                null
+                                            },
                                         protocol = servers.firstOrNull()
                                             ?.proto?.uppercase(),
                                         expanded = isOpen,
@@ -790,7 +946,12 @@ fun DefaultServersScreen(
                 .firstOrNull { it.value == best.country }?.key
             ConnectSheet(
                 server = best,
-                ping = AutoPoolSelector.bestPing(pool, pings),
+                ping = AutoPoolSelector.bestPing(pool, pings)
+                    ?: if (pool.all { pings[it.id] != null }) {
+                        -1
+                    } else {
+                        null
+                    },
                 autoPoolSize = pool.size,
                 autoStrategy = autoStrategyLabel(
                     current.autoPool.strategy,
@@ -908,12 +1069,22 @@ private fun ConnectSheet(
                     Text(
                         if (autoPoolSize > 0) {
                             "$autoStrategy · $autoPoolSize servers" +
-                                (ping?.let { " · best $it ms" }
-                                    ?: " · measuring ping…")
+                                when {
+                                    ping == null ->
+                                        " · measuring ping…"
+                                    ping > 0 -> " · best $ping ms"
+                                    else -> " · no ping reply"
+                                }
                         } else {
-                            ping?.let {
-                                "$it ms · ${server.proto.uppercase()}"
-                            } ?: "Measuring ping…"
+                            when {
+                                ping == null -> "Measuring ping…"
+                                ping > 0 ->
+                                    "$ping ms · " +
+                                        server.proto.uppercase()
+                                else ->
+                                    "No ping reply · " +
+                                        server.proto.uppercase()
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,

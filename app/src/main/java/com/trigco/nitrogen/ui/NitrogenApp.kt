@@ -268,6 +268,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -1521,23 +1523,21 @@ fun NitrogenApp(
         }
     }
 
-    // Chunked parallel ping sweep. The app is VPN-disallowed,
-    // so health pings bypass the tunnel and stay honest.
+    // Parallel ping sweep, 40 in flight, no chunk barrier
+    // (a silent host used to stall its whole chunk). The app
+    // is VPN-disallowed, so health pings bypass the tunnel
+    // and stay honest.
     suspend fun measureAutoPings(
         pool: List<DefaultServer>,
-    ): Map<String, Int> {
-        val out = HashMap<String, Int>()
-        pool.chunked(16).forEach { chunk ->
-            val results = withContext(Dispatchers.IO) {
-                chunk.map { server ->
-                    async {
-                        server.id to DefaultServers.pingMs(server)
-                    }
-                }.awaitAll()
+    ): Map<String, Int> = withContext(Dispatchers.IO) {
+        val gate = Semaphore(40)
+        pool.map { server ->
+            async {
+                gate.withPermit {
+                    server.id to DefaultServers.pingMs(server)
+                }
             }
-            results.forEach { (id, ms) -> out[id] = ms }
-        }
-        return out
+        }.awaitAll().toMap()
     }
 
     // Create the ephemeral Auto profile and connect. Returns
