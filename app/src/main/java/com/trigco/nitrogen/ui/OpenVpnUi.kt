@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -314,7 +315,7 @@ fun OvpnFormFields(
                     },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.weight(1.6f),
+                    modifier = Modifier.weight(1f).height(64.dp),
                 )
                 OutlinedTextField(
                     value = form.proxyPort,
@@ -327,7 +328,7 @@ fun OvpnFormFields(
                         keyboardType = KeyboardType.Number,
                     ),
                     shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).height(64.dp),
                 )
             }
         }
@@ -338,10 +339,10 @@ fun OvpnFormFields(
                 OutlinedTextField(
                     value = form.proxyUsername,
                     onValueChange = { form.proxyUsername = it },
-                    label = { Text("Proxy username (optional)") },
+                    label = { Text("Proxy user") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).height(64.dp),
                 )
                 OutlinedTextField(
                     value = form.proxyPassword,
@@ -350,7 +351,7 @@ fun OvpnFormFields(
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).height(64.dp),
                 )
             }
         }
@@ -403,7 +404,7 @@ fun OvpnFormFields(
                 label = { Text("Username") },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).height(64.dp),
             )
             OutlinedTextField(
                 value = form.password,
@@ -412,7 +413,7 @@ fun OvpnFormFields(
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).height(64.dp),
             )
         }
         Row(
@@ -432,11 +433,11 @@ fun OvpnFormFields(
             OutlinedTextField(
                 value = form.dnsOverride,
                 onValueChange = { form.dnsOverride = it },
-                label = { Text("DNS override (optional)") },
+                label = { Text("DNS override") },
                 placeholder = { Text("Server DNS") },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.weight(1.4f),
+                modifier = Modifier.weight(1f).height(64.dp),
             )
             OutlinedTextField(
                 value = form.mtu,
@@ -450,7 +451,7 @@ fun OvpnFormFields(
                     keyboardType = KeyboardType.Number,
                 ),
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).height(64.dp),
             )
         }
         form.error?.let { error ->
@@ -464,7 +465,7 @@ fun OvpnFormFields(
 }
 
 /**
- * One-time engine download sheet: size up front, progress, SHA-256
+ * Built-in engine sheet (never shown: engine ships in APK).: size up front, progress, SHA-256
  * note, then [onReady] so connect continues without another tap.
  */
 @OptIn(ExperimentalMaterial3Api::class)

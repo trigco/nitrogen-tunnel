@@ -373,11 +373,22 @@ object OpenVpnConfig {
         ) {
             out.appendLine("dev tun")
         }
+        // Auth-only config (no client cert): without this the
+        // core assumes External PKI and fails with "Missing
+        // External PKI alias" (Md device test v0.8.48).
+        if (!hasClientCert(profile.ovpnConfig)) {
+            out.appendLine("setenv CLIENT_CERT 0")
+        }
         if (profile.ovpnMtu in 576..1500) {
             out.appendLine("tun-mtu ${profile.ovpnMtu}")
         }
         return out.toString()
     }
+
+    /** True when config carries inline client cert+key. */
+    fun hasClientCert(text: String): Boolean =
+        text.contains("<cert>", ignoreCase = true) &&
+            text.contains("<key>", ignoreCase = true)
 
     /** Split markers become sentinels the relay sends in parts. */
     const val SPLIT_MARKER = "\u0001"

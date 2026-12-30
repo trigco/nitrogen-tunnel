@@ -1423,6 +1423,7 @@ fun NitrogenApp(
     var showLaunch by remember { mutableStateOf(true) }
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
+    var showServers by remember { mutableStateOf(false) }
 
     // .nit import (v0.8.19): sheet over Home, immediately — skip
     // the launch animation and any open overlay so a cold-start
@@ -1638,6 +1639,7 @@ fun NitrogenApp(
                         viewModel.switchProfile(id)
                     },
                     onOpenProfiles = { tab = 3 },
+                    onOpenServers = { showServers = true },
                 )
                 1 -> if (profile.isOpenVpn) {
                     EmptyState(
@@ -1768,6 +1770,10 @@ fun NitrogenApp(
                 showAddProfile = false
                 tab = 0
             },
+            onDefaultServers = {
+                showAddProfile = false
+                showServers = true
+            },
         )
     }
     if (showEngineSheet) {
@@ -1776,6 +1782,26 @@ fun NitrogenApp(
             onReady = {
                 showEngineSheet = false
                 toggleConnection()
+            },
+        )
+    }
+    if (showServers) {
+        DefaultServersScreen(
+            onBack = { showServers = false },
+            onConnect = { serverList, server, mode ->
+                disconnectIfConnected()
+                val ok = viewModel.createDefaultServerProfile(
+                    name = server.displayName,
+                    config = server.config,
+                    mode = mode,
+                    username = serverList.username,
+                    password = serverList.password,
+                )
+                if (ok) {
+                    showServers = false
+                    tab = 0
+                    viewModel.toggleConnection()
+                }
             },
         )
     }
@@ -3238,6 +3264,7 @@ private fun HomeScreen(
     activeProfileId: String = "",
     onSwitchProfile: (String) -> Unit = {},
     onOpenProfiles: () -> Unit = {},
+    onOpenServers: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val locked = profile.locked
@@ -3471,6 +3498,73 @@ private fun HomeScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         StatusPill(state)
+                    }
+                    // VPN-first Home (v0.8.50): Servers | My
+                    // Profiles. 170 default servers for every
+                    // user; DNS/custom/imported in My Profiles.
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected =
+                                profile.serverProfileId ==
+                                    "default-ovpn",
+                            onClick = onOpenServers,
+                            label = {
+                                Text(
+                                    if (profile.serverProfileId ==
+                                        "default-ovpn"
+                                    ) {
+                                        "Servers · " + profile.name
+                                    } else {
+                                        "Servers · 170"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    NitrogenIcons.Globe,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected =
+                                profile.serverProfileId !=
+                                    "default-ovpn" && configured,
+                            onClick = onOpenProfiles,
+                            label = {
+                                Text(
+                                    "My Profiles",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    NitrogenIcons.Shield,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (!configured) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Tap Servers and pick a country — " +
+                                "no setup needed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = onHero.copy(alpha = 0.85f),
+                        )
                     }
                     if (profiles.size > 1) {
                         Spacer(Modifier.height(14.dp))
@@ -8236,6 +8330,11 @@ private fun ProfileFileCard(
     }
 
     fun buildExport(): Pair<ByteArray, String>? {
+        if (profile.serverProfileId == "default-ovpn") {
+            statusMessage =
+                "Default server profiles cannot be exported."
+            return null
+        }
         if (!profile.isConfigured) {
             statusMessage = "Add a profile before exporting."
             return null
@@ -9542,6 +9641,7 @@ private fun AddProfileWizard(
     onDisconnect: () -> Unit,
     onClose: () -> Unit,
     onDone: () -> Unit,
+    onDefaultServers: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -9764,6 +9864,7 @@ private fun AddProfileWizard(
                                     error = null
                                     step = WizardStep.OpenVpn
                                 },
+                                onDefaultServers = onDefaultServers,
                             )
                             WizardStep.OpenVpn -> Column(
                                 verticalArrangement =
@@ -9889,6 +9990,7 @@ private fun WizardWelcome(
     onImport: () -> Unit,
     onManual: () -> Unit,
     onOpenVpnPaste: () -> Unit,
+    onDefaultServers: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -10022,6 +10124,14 @@ private fun WizardWelcome(
                 "are set in the next sheet.",
             index = 0,
             onClick = onImport,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Globe,
+            title = "Default servers",
+            body = "170 servers in 103 countries. Pick a " +
+                "country or city, connect in one tap.",
+            index = 1,
+            onClick = onDefaultServers,
         )
         WizardChoiceCard(
             icon = NitrogenIcons.Shield,

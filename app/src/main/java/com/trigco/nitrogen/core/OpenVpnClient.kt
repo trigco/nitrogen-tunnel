@@ -71,6 +71,9 @@ class OpenVpnClient(
             setGoogleDnsFallback(false)
             setSynchronousDnsLookup(true)
             connTimeout = 30
+            if (!OpenVpnConfig.hasClientCert(profile.ovpnConfig)) {
+                setDisableClientCert(true)
+            }
         }
         val eval = eval_config(config)
         if (eval.error) {

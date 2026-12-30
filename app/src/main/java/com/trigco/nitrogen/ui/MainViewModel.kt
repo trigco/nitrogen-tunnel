@@ -553,6 +553,47 @@ class MainViewModel(
         return true
     }
 
+    /** Default server one-tap (v0.8.50): locked, export-blocked. */
+    fun createDefaultServerProfile(
+        name: String,
+        config: String,
+        mode: OvpnMode,
+        username: String,
+        password: String,
+    ): Boolean {
+        if (config.isBlank()) return false
+        val existing = _library.value.profiles.firstOrNull {
+            it.locked && it.isOpenVpn && it.name == name &&
+                it.ovpnMode == mode &&
+                it.serverProfileId == "default-ovpn"
+        }
+        if (existing != null) {
+            switchProfile(existing.id)
+            return true
+        }
+        val next = _profile.value.copy(
+            id = "", name = name, domain = "", publicKey = "",
+            profileSet = true, profileCustomized = true,
+            locked = true, serverProfileId = "default-ovpn",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.OPENVPN,
+            ovpnConfig = config, ovpnMode = mode,
+            ovpnProxyHost = "", ovpnProxyPort = 0,
+            ovpnProxyUsername = "", ovpnProxyPassword = "",
+            ovpnPayload = "", ovpnSni = "",
+            ovpnUsername = username, ovpnPassword = password,
+            ovpnDnsOverride = "", ovpnMtu = 0,
+        )
+        if (!next.hasUsableCredentials) return false
+        if (_library.value.profiles.isEmpty()) {
+            applyLibrary(ProfileLibrary.fromSingle(next))
+        } else {
+            applyLibrary(_library.value.add(next))
+        }
+        return true
+    }
+
     /**
      * Replaces the current profile with an imported `.nit` profile.
      * Bypasses the locked guard on purpose: importing (plain or

@@ -146,11 +146,75 @@ async function syncEngine(env) {
   }
 }
 
+// Default OVPN servers (v0.8.50): master payload in R2 chunks,
+// AES-256-GCM under env.OVPN_MASTER_KEY (worker secret). App
+// POSTs HWID+ts+HMAC(app key); 5-min window; re-encrypt per
+// session bound to HWID+ts. GET refused, nothing logged.
+const APP_KEY_PARTS = ["nitro","gen-de","fault-","server","s-v1:",
+  "7f3a","c91e","-ovpn","-lock","ed-42"];
+function b64(buf){const u=new Uint8Array(buf);let out="";
+  for(let i=0;i<u.length;i+=32768)
+    out+=String.fromCharCode(...u.subarray(i,i+32768));
+  return btoa(out);}
+function unb64(str){return Uint8Array.from(atob(str),c=>c.charCodeAt(0));}
+function hex(buf){return [...new Uint8Array(buf)]
+  .map(b=>b.toString(16).padStart(2,"0")).join("");}
+async function ovpnServers(request, env){
+  if (request.method !== "POST")
+    return new Response("method not allowed",{status:405});
+  let body;
+  try { body = await request.json(); }
+  catch { return new Response("bad request",{status:400}); }
+  const {hwid, ts, sig} = body || {};
+  const now = Math.floor(Date.now()/1000);
+  if (!hwid || !/^[0-9a-fA-F-]{8,64}$/.test(hwid) ||
+      !ts || Math.abs(now - ts) > 300 || !sig)
+    return new Response("forbidden",{status:403});
+  const keyRaw = await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(APP_KEY_PARTS.join("")));
+  const hmacKey = await crypto.subtle.importKey(
+    "raw", keyRaw, {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
+  const expected = hex(await crypto.subtle.sign(
+    "HMAC", hmacKey, new TextEncoder().encode(hwid+"."+ts)));
+  if (expected !== sig)
+    return new Response("forbidden",{status:403});
+  if (!env.OVPN_MASTER_KEY)
+    return new Response("unavailable",{status:503});
+  let masterText = "";
+  for (let i = 0; ; i++) {
+    const part = await env.APK.get("ovpn-master-part-" + i);
+    if (!part) break;
+    masterText += await part.text();
+  }
+  if (!masterText)
+    return new Response("unavailable",{status:503});
+  const master = JSON.parse(masterText);
+  const masterKey = await crypto.subtle.importKey(
+    "raw", unb64(env.OVPN_MASTER_KEY), "AES-GCM", false,
+    ["decrypt"]);
+  const plain = await crypto.subtle.decrypt(
+    {name:"AES-GCM", iv:unb64(master.iv)}, masterKey,
+    unb64(master.data));
+  const sessionRaw = await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(hex(keyRaw)+":"+hwid+":"+ts));
+  const sessionKey = await crypto.subtle.importKey(
+    "raw", sessionRaw, "AES-GCM", false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt(
+    {name:"AES-GCM", iv}, sessionKey, plain);
+  return new Response(JSON.stringify(
+    {v:1, iv:b64(iv), data:b64(data)}), {
+    headers:{"content-type":"application/json",
+      "cache-control":"no-store"}});
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(sync(env)); },
   async fetch(request, env) {
     const url = new URL(request.url);
     const key = url.pathname.slice(1);
+    if (key === "ovpn-servers.json")
+      return ovpnServers(request, env);
     if (key !== "ci-update.json" &&
         !/^nitrogen-tunnel-.*\.apk$/.test(key) &&
         !/^ovpn-engine\/libovpn3-(arm64-v8a|armeabi-v7a)\.so\.gz$/.test(key))

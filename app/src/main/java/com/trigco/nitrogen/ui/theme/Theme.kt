@@ -358,9 +358,7 @@ object ThemePrefs {
         val prefs = context.getSharedPreferences(
             PREFS, Context.MODE_PRIVATE,
         )
-        return if (prefs.contains(KEY_DYNAMIC)) {
-            prefs.getBoolean(KEY_DYNAMIC, false)
-        } else {
+        return prefs.getBoolean(KEY_DYNAMIC, false) else {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         }
     }
@@ -382,12 +380,11 @@ object ThemePrefs {
     fun loadPreset(context: Context): ColorPreset {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_PRESET, null)
+        // Brand theme default (Md v0.8.50); dynamic opt-in via
+        // Settings writes explicit preset. Existing explicit
+        // choice is kept.
         return ColorPreset.entries.firstOrNull { it.name == raw }
-            ?: if (loadDynamic(context)) {
-                ColorPreset.Dynamic
-            } else {
-                ColorPreset.NitrogenEmerald
-            }
+            ?: ColorPreset.NitrogenEmerald
     }
 
     fun savePreset(context: Context, preset: ColorPreset) {
@@ -620,7 +617,7 @@ private fun ColorScheme.animated(): ColorScheme {
 @Composable
 fun NitrogenTheme(
     mode: ThemeMode = ThemeMode.Dark,
-    preset: ColorPreset = ColorPreset.Dynamic,
+    preset: ColorPreset = ColorPreset.NitrogenEmerald,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (mode) {
