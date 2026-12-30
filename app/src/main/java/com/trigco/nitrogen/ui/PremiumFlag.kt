@@ -29,11 +29,11 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Andorra" to FlagSpec("V", listOf("#0018A8","#FEDF00","#D50032")),
         "Argentina" to FlagSpec("H", listOf("#74ACDF","#FFFFFF","#74ACDF")),
         "Armenia" to FlagSpec("H", listOf("#D90012","#0033A0","#F2A800")),
-        "Australia" to FlagSpec("D", listOf("#00247D","#FFFFFF")),
+        "Australia" to FlagSpec("AU", listOf("#00247D","#FFFFFF")),
         "Austria" to FlagSpec("H", listOf("#ED2939","#FFFFFF","#ED2939")),
         "Azerbaijan" to FlagSpec("H", listOf("#00B5E2","#EF3340","#509E2F")),
         "Bahamas" to FlagSpec("H", listOf("#00A9CE","#FFC72C","#00A9CE")),
-        "Bangladesh" to FlagSpec("D", listOf("#006A4E","#F42A41")),
+        "Bangladesh" to FlagSpec("BD", listOf("#006A4E","#F42A41")),
         "Belgium" to FlagSpec("V", listOf("#000000","#FDDA24","#EF3340")),
         "Belize" to FlagSpec("H", listOf("#003F87","#FFFFFF","#003F87")),
         "Bhutan" to FlagSpec("D", listOf("#FF671F","#FFD520")),
@@ -43,14 +43,14 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Brunei" to FlagSpec("H", listOf("#F7E017","#FFFFFF","#000000")),
         "Bulgaria" to FlagSpec("H", listOf("#FFFFFF","#00966E","#D62612")),
         "Cambodia" to FlagSpec("H", listOf("#032EA1","#E00025","#032EA1")),
-        "Canada" to FlagSpec("V", listOf("#FF0000","#FFFFFF","#FF0000")),
-        "Chile" to FlagSpec("H", listOf("#FFFFFF","#D52B1E")),
-        "China" to FlagSpec("D", listOf("#DE2910","#FFDE00")),
+        "Canada" to FlagSpec("CA", listOf("#FF0000","#FFFFFF","#FF0000")),
+        "Chile" to FlagSpec("CL", listOf("#FFFFFF","#D52B1E")),
+        "China" to FlagSpec("CN", listOf("#DE2910","#FFDE00")),
         "Colombia" to FlagSpec("H", listOf("#FCD116","#FCD116","#003893","#CE1126")),
         "Costa Rica" to FlagSpec("H", listOf("#002B7F","#FFFFFF","#CE1126","#FFFFFF","#002B7F")),
         "Croatia" to FlagSpec("H", listOf("#FF0000","#FFFFFF","#171796")),
         "Cyprus" to FlagSpec("D", listOf("#FFFFFF","#D57800")),
-        "Czech Republic" to FlagSpec("H", listOf("#FFFFFF","#D7141A")),
+        "Czech Republic" to FlagSpec("CZ", listOf("#FFFFFF","#D7141A")),
         "Denmark" to FlagSpec("X", listOf("#C8102E","#FFFFFF")),
         "Ecuador" to FlagSpec("H", listOf("#FFDD00","#FFDD00","#034EA2","#ED1C24")),
         "Egypt" to FlagSpec("H", listOf("#CE1126","#FFFFFF","#000000")),
@@ -60,7 +60,7 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Georgia" to FlagSpec("X", listOf("#FFFFFF","#FF0000")),
         "Germany" to FlagSpec("H", listOf("#000000","#DD0000","#FFCC00")),
         "Ghana" to FlagSpec("H", listOf("#CE1126","#FCD116","#006B3F")),
-        "Greece" to FlagSpec("H", listOf("#0D5EAF","#FFFFFF","#0D5EAF","#FFFFFF","#0D5EAF")),
+        "Greece" to FlagSpec("GR", listOf("#0D5EAF","#FFFFFF","#0D5EAF","#FFFFFF","#0D5EAF")),
         "Greenland" to FlagSpec("H", listOf("#FFFFFF","#D00C33")),
         "Guatemala" to FlagSpec("V", listOf("#4997D0","#FFFFFF","#4997D0")),
         "Hong Kong" to FlagSpec("D", listOf("#DE2910","#FFFFFF")),
@@ -72,7 +72,7 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Isle of Man" to FlagSpec("D", listOf("#CF142B","#FFFFFF")),
         "Israel" to FlagSpec("H", listOf("#FFFFFF","#0038B8","#FFFFFF")),
         "Italy" to FlagSpec("V", listOf("#009246","#FFFFFF","#CE2B37")),
-        "Japan" to FlagSpec("D", listOf("#FFFFFF","#BC002D")),
+        "Japan" to FlagSpec("JP", listOf("#FFFFFF","#BC002D")),
         "Kazakhstan" to FlagSpec("D", listOf("#00AFCA","#FEC50C")),
         "Laos" to FlagSpec("H", listOf("#CE1126","#002868","#CE1126")),
         "Latvia" to FlagSpec("H", listOf("#9D2235","#FFFFFF","#9D2235")),
@@ -80,7 +80,7 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Lithuania" to FlagSpec("H", listOf("#FDB913","#006A44","#C1272D")),
         "Luxembourg" to FlagSpec("H", listOf("#EF3340","#FFFFFF","#00A2E1")),
         "Macau" to FlagSpec("D", listOf("#067662","#FFFFFF")),
-        "Malaysia" to FlagSpec("H", listOf("#CC0001","#FFFFFF","#CC0001","#FFFFFF","#010066")),
+        "Malaysia" to FlagSpec("MY", listOf("#CC0001","#FFFFFF","#CC0001","#FFFFFF","#010066")),
         "Malta" to FlagSpec("V", listOf("#FFFFFF","#CF142B")),
         "Mexico" to FlagSpec("V", listOf("#006847","#FFFFFF","#CE1126")),
         "Moldova" to FlagSpec("V", listOf("#003DA5","#FFD100","#C8102E")),
@@ -91,7 +91,7 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Myanmar" to FlagSpec("H", listOf("#FECB00","#34B233","#EA2839")),
         "Nepal" to FlagSpec("D", listOf("#DC143C","#003893")),
         "Netherlands" to FlagSpec("H", listOf("#AE1C28","#FFFFFF","#21468B")),
-        "New Zealand" to FlagSpec("D", listOf("#00247D","#CC142B")),
+        "New Zealand" to FlagSpec("NZ", listOf("#00247D","#CC142B")),
         "Nigeria" to FlagSpec("V", listOf("#008751","#FFFFFF","#008751")),
         "North Macedonia" to FlagSpec("D", listOf("#D20000","#FFE600")),
         "Norway" to FlagSpec("X", listOf("#BA0C2F","#FFFFFF")),
@@ -99,7 +99,7 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Panama" to FlagSpec("H", listOf("#FFFFFF","#D21034")),
         "Paraguay" to FlagSpec("H", listOf("#D52B1E","#FFFFFF","#0038A8")),
         "Peru" to FlagSpec("V", listOf("#D91023","#FFFFFF","#D91023")),
-        "Philippines" to FlagSpec("H", listOf("#0038A8","#CE1126")),
+        "Philippines" to FlagSpec("PH", listOf("#0038A8","#CE1126")),
         "Poland" to FlagSpec("H", listOf("#FFFFFF","#DC143C")),
         "Portugal" to FlagSpec("V", listOf("#046A38","#DA291C","#DA291C")),
         "Puerto Rico" to FlagSpec("H", listOf("#ED0000","#FFFFFF","#ED0000","#FFFFFF","#ED0000")),
@@ -110,23 +110,23 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Singapore" to FlagSpec("H", listOf("#EF3340","#FFFFFF")),
         "Slovakia" to FlagSpec("H", listOf("#FFFFFF","#0B4EA2","#EE1C25")),
         "Slovenia" to FlagSpec("H", listOf("#FFFFFF","#005DA4","#ED1C24")),
-        "South Africa" to FlagSpec("H", listOf("#E03C31","#FFFFFF","#001489")),
-        "South Korea" to FlagSpec("D", listOf("#FFFFFF","#CD2E3A")),
+        "South Africa" to FlagSpec("ZA", listOf("#E03C31","#FFFFFF","#001489")),
+        "South Korea" to FlagSpec("KR", listOf("#FFFFFF","#CD2E3A")),
         "Spain" to FlagSpec("H", listOf("#AA151B","#F1BF00","#F1BF00","#AA151B")),
         "Sri Lanka" to FlagSpec("V", listOf("#00534E","#EB7400","#8D153A")),
         "Sweden" to FlagSpec("X", listOf("#006AA7","#FECC00")),
         "Switzerland" to FlagSpec("X", listOf("#DA291C","#FFFFFF")),
         "Taiwan" to FlagSpec("D", listOf("#FE0000","#000095")),
         "Thailand" to FlagSpec("H", listOf("#A51931","#FFFFFF","#2D2A4A","#FFFFFF","#A51931")),
-        "Turkey" to FlagSpec("D", listOf("#E30A17","#FFFFFF")),
-        "UAE" to FlagSpec("H", listOf("#00732F","#FFFFFF","#000000")),
+        "Turkey" to FlagSpec("TR", listOf("#E30A17","#FFFFFF")),
+        "UAE" to FlagSpec("AE", listOf("#00732F","#FFFFFF","#000000")),
         "Ukraine" to FlagSpec("H", listOf("#005BBB","#FFD500")),
-        "United Kingdom" to FlagSpec("X", listOf("#012169","#C8102E")),
-        "United States" to FlagSpec("H", listOf("#B22234","#FFFFFF","#B22234","#FFFFFF","#B22234")),
+        "United Kingdom" to FlagSpec("UK", listOf("#012169","#C8102E")),
+        "United States" to FlagSpec("US", listOf("#B22234","#FFFFFF","#B22234","#FFFFFF","#B22234")),
         "Uruguay" to FlagSpec("H", listOf("#FFFFFF","#0038A8","#FFFFFF","#0038A8","#FFFFFF")),
         "Uzbekistan" to FlagSpec("H", listOf("#0099B5","#FFFFFF","#1EB53A")),
         "Venezuela" to FlagSpec("H", listOf("#FCE300","#0033A0","#EF3340")),
-        "Vietnam" to FlagSpec("D", listOf("#DA251D","#FFFF00")),
+        "Vietnam" to FlagSpec("VN", listOf("#DA251D","#FFFF00")),
 )
 
 private fun flagColor(hex: String): Color =
@@ -170,7 +170,7 @@ fun PremiumFlag(
                 drawRect(colors[0])
                 drawCircle(
                     colors.getOrElse(1) { Color.White },
-                    radius = this.size.minDimension * 0.30f,
+                    radius = this.size.minDimension * 0.22f,
                     center = center,
                 )
             }
@@ -188,6 +188,121 @@ fun PremiumFlag(
                     topLeft = Offset(0f, this.size.height / 2 - w / 2),
                     size = Size(this.size.width, w),
                 )
+            }
+
+            "AU", "NZ" -> {
+                drawRect(colors[0])
+                // Union canton top-left
+                val cw = this.size.width * 0.52f
+                val ch = this.size.height * 0.5f
+                drawRect(Color.White, size = Size(cw, ch))
+                drawRect(Color(0xFF012169), size = Size(cw, ch))
+                val bw = ch * 0.34f
+                drawRect(Color.White, topLeft = Offset(cw/2-bw/2,0f), size = Size(bw,ch))
+                drawRect(Color.White, topLeft = Offset(0f,ch/2-bw/2), size = Size(cw,bw))
+                val rw = ch * 0.18f
+                drawRect(Color(0xFFC8102E), topLeft = Offset(cw/2-rw/2,0f), size = Size(rw,ch))
+                drawRect(Color(0xFFC8102E), topLeft = Offset(0f,ch/2-rw/2), size = Size(cw,rw))
+                // stars
+                val star = if (spec.kind == "AU") Color.White else Color(0xFFCC142B)
+                listOf(0.26f to 0.75f, 0.76f to 0.30f, 0.84f to 0.55f, 0.72f to 0.72f, 0.80f to 0.86f)
+                    .forEach { (x,y) -> drawCircle(star, this.size.minDimension*0.045f,
+                        Offset(this.size.width*x, this.size.height*y)) }
+            }
+            "US" -> {
+                repeat(7) { i -> drawRect(if (i%2==0) colors[0] else Color.White,
+                    topLeft = Offset(0f, this.size.height*i/7),
+                    size = Size(this.size.width, this.size.height/7)) }
+                drawRect(Color(0xFF3C3B6E), size = Size(this.size.width*0.45f, this.size.height*0.54f))
+                repeat(3) { r -> repeat(4) { c ->
+                    drawCircle(Color.White, this.size.minDimension*0.03f,
+                        Offset(this.size.width*(0.07f+c*0.11f), this.size.height*(0.12f+r*0.16f))) } }
+            }
+            "UK" -> {
+                drawRect(Color(0xFF012169))
+                val w = this.size.minDimension * 0.30f
+                drawRect(Color.White, topLeft = Offset(center.x-w/2,0f), size = Size(w,this.size.height))
+                drawRect(Color.White, topLeft = Offset(0f,center.y-w/2), size = Size(this.size.width,w))
+                val r = this.size.minDimension * 0.17f
+                drawRect(Color(0xFFC8102E), topLeft = Offset(center.x-r/2,0f), size = Size(r,this.size.height))
+                drawRect(Color(0xFFC8102E), topLeft = Offset(0f,center.y-r/2), size = Size(this.size.width,r))
+            }
+            "GR", "MY" -> {
+                val stripes = if (spec.kind=="GR") 9 else 7
+                repeat(stripes) { i -> drawRect(if (i%2==0) colors[0] else Color.White,
+                    topLeft = Offset(0f, this.size.height*i/stripes),
+                    size = Size(this.size.width, this.size.height/stripes)) }
+                val canton = if (spec.kind=="GR") colors[0] else Color(0xFF010066)
+                drawRect(canton, size = Size(this.size.width*0.45f, this.size.height*0.55f))
+                if (spec.kind=="GR") {
+                    val w = this.size.minDimension*0.14f
+                    drawRect(Color.White, topLeft = Offset(this.size.width*0.225f-w/2,0f), size = Size(w,this.size.height*0.55f))
+                    drawRect(Color.White, topLeft = Offset(0f,this.size.height*0.275f-w/2), size = Size(this.size.width*0.45f,w))
+                } else drawCircle(Color(0xFFFFCC00), this.size.minDimension*0.13f,
+                    Offset(this.size.width*0.20f, this.size.height*0.27f))
+            }
+            "CA" -> {
+                drawRect(Color.White)
+                drawRect(Color(0xFFFF0000), size = Size(this.size.width*0.25f, this.size.height))
+                drawRect(Color(0xFFFF0000), topLeft = Offset(this.size.width*0.75f,0f),
+                    size = Size(this.size.width*0.25f, this.size.height))
+                drawCircle(Color(0xFFFF0000), this.size.minDimension*0.16f, center)
+                drawRect(Color(0xFFFF0000), topLeft = Offset(center.x-this.size.minDimension*0.03f, center.y),
+                    size = Size(this.size.minDimension*0.06f, this.size.minDimension*0.22f))
+            }
+            "TR" -> {
+                drawRect(colors[0])
+                drawCircle(Color.White, this.size.minDimension*0.30f, Offset(this.size.width*0.42f, center.y))
+                drawCircle(colors[0], this.size.minDimension*0.24f, Offset(this.size.width*0.50f, center.y))
+                drawCircle(Color.White, this.size.minDimension*0.08f, Offset(this.size.width*0.72f, center.y))
+            }
+            "CN", "VN" -> {
+                drawRect(colors[0])
+                val c = if (spec.kind=="CN") Offset(this.size.width*0.28f, this.size.height*0.30f) else center
+                drawCircle(Color(0xFFFFDE00), this.size.minDimension*0.14f, c)
+                if (spec.kind=="CN") listOf(0.48f to 0.14f,0.52f to 0.30f,0.52f to 0.46f,0.46f to 0.60f)
+                    .forEach { (x,y)-> drawCircle(Color(0xFFFFDE00), this.size.minDimension*0.05f,
+                        Offset(this.size.width*x,this.size.height*y)) }
+            }
+            "BD", "JP", "KR" -> {
+                drawRect(colors[0])
+                val c = if (spec.kind=="BD") Offset(this.size.width*0.45f, center.y) else center
+                drawCircle(colors[1], this.size.minDimension*0.30f, c)
+                if (spec.kind=="KR") drawCircle(Color(0xFF0047A0), this.size.minDimension*0.30f,
+                    Offset(c.x, c.y+this.size.minDimension*0.12f))
+            }
+            "PH" -> {
+                drawRect(colors[0], size = Size(this.size.width, this.size.height/2))
+                drawRect(colors[1], topLeft = Offset(0f,this.size.height/2),
+                    size = Size(this.size.width, this.size.height/2))
+                drawCircle(Color.White, this.size.minDimension*0.20f, Offset(this.size.width*0.20f, center.y))
+                drawCircle(Color(0xFFFCD116), this.size.minDimension*0.09f, Offset(this.size.width*0.20f, center.y))
+            }
+            "CZ", "CL" -> {
+                drawRect(Color.White, size = Size(this.size.width, this.size.height/2))
+                drawRect(colors[1], topLeft = Offset(0f,this.size.height/2),
+                    size = Size(this.size.width, this.size.height/2))
+                val tri = if (spec.kind=="CZ") Color(0xFF11457E) else Color(0xFF0039A6)
+                drawRect(tri, size = Size(this.size.width*0.38f, this.size.height/2))
+                if (spec.kind=="CL") drawCircle(Color.White, this.size.minDimension*0.07f,
+                    Offset(this.size.width*0.19f, this.size.height*0.25f))
+            }
+            "AE" -> {
+                repeat(3) { i -> drawRect(colors[i],
+                    topLeft = Offset(0f, this.size.height*i/3),
+                    size = Size(this.size.width, this.size.height/3)) }
+                drawRect(Color(0xFFFF0000), size = Size(this.size.width*0.30f, this.size.height))
+            }
+            "ZA" -> {
+                drawRect(colors[0], size = Size(this.size.width, this.size.height*0.4f))
+                drawRect(Color.White, topLeft = Offset(0f,this.size.height*0.4f),
+                    size = Size(this.size.width, this.size.height*0.2f))
+                drawRect(colors[2], topLeft = Offset(0f,this.size.height*0.6f),
+                    size = Size(this.size.width, this.size.height*0.4f))
+                drawRect(Color(0xFF007749), topLeft = Offset(0f,center.y-this.size.minDimension*0.09f),
+                    size = Size(this.size.width, this.size.minDimension*0.18f))
+                drawRect(Color.Black, size = Size(this.size.width*0.30f, this.size.height))
+                drawCircle(Color(0xFFF7B500), this.size.minDimension*0.12f, Offset(this.size.width*0.15f, center.y))
             }
             else -> colors.forEachIndexed { i, color ->
                 drawRect(

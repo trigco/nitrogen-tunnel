@@ -1,6 +1,9 @@
 package com.trigco.nitrogen.ui
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,13 +69,14 @@ fun DefaultServersScreen(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var list by remember { mutableStateOf<DefaultServerList?>(null) }
+    var list by remember { mutableStateOf(DefaultServers.loadCache(context)) }
     var error by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(OvpnMode.DIRECT) }
     var notice by remember { mutableStateOf<String?>(null) }
     val pings = remember { mutableStateMapOf<String, Int>() }
     var pinging by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf<String?>(null) }
     val prefs = remember {
         context.getSharedPreferences(
             "default-servers", Context.MODE_PRIVATE,
@@ -97,7 +102,9 @@ fun DefaultServersScreen(
                     DefaultServers.fetch(context)
                 }
             } catch (e: Exception) {
-                error = e.message ?: "Server list failed to load."
+                if (list == null) {
+                    error = e.message ?: "Server list failed to load."
+                }
             }
         }
     }
@@ -201,23 +208,26 @@ fun DefaultServersScreen(
                 shape = RoundedCornerShape(28.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                OvpnMode.entries.forEach { entry ->
-                    FilterChip(
-                        selected = mode == entry,
-                        onClick = { mode = entry },
-                        label = {
-                            Text(
-                                ovpnModeLabel(entry),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OvpnMode.entries.chunked(2).forEach { rowModes ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        rowModes.forEach { entry ->
+                            FilterChip(
+                                selected = mode == entry,
+                                onClick = { mode = entry },
+                                label = {
+                                    Text(
+                                        ovpnModeLabel(entry),
+                                        maxLines = 1,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f).height(44.dp),
                             )
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+                        }
+                    }
                 }
             }
             if (notice != null) {
@@ -250,10 +260,46 @@ fun DefaultServersScreen(
                         label = { Text("Retry") },
                     )
                 }
-                current == null -> Box(
-                    Modifier.fillMaxWidth().padding(top = 48.dp),
-                    contentAlignment = Alignment.Center,
-                ) { CircularProgressIndicator() }
+                current == null -> Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    repeat(7) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = colors.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth().height(68.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.surfaceContainerHighest,
+                                    modifier = Modifier.size(44.dp),
+                                ) {}
+                                Spacer(Modifier.width(12.dp))
+                                Column(
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = colors.surfaceContainerHighest,
+                                        modifier = Modifier.width(140.dp)
+                                            .height(14.dp),
+                                    ) {}
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = colors.surfaceContainerHighest,
+                                        modifier = Modifier.width(80.dp)
+                                            .height(11.dp),
+                                    ) {}
+                                }
+                            }
+                        }
+                    }
+                }
                 else -> {
                     val filtered = current.servers.filter {
                         query.isBlank() ||
@@ -311,20 +357,58 @@ fun DefaultServersScreen(
                             .toSortedMap()
                             .forEach { (country, servers) ->
                                 item(key = "c$country") {
-                                    SectionLabel(country)
-                                }
-                                items(servers, key = { it.id }) {
-                                    ServerRow(
-                                        it, pings[it.id],
-                                        it.id in favorites, null,
-                                        onFavorite = {
-                                            toggleFavorite(it)
-                                        },
-                                    ) { connect(it) }
+                                    val isOpen = expanded == country ||
+                                        query.isNotBlank()
+                                    Column(
+                                        verticalArrangement =
+                                            Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        CountryHeader(
+                                            country = country,
+                                            count = servers.size,
+                                            expanded = isOpen,
+                                            single = servers.size == 1,
+                                            onClick = {
+                                                if (servers.size == 1) {
+                                                    connect(servers[0])
+                                                } else {
+                                                    expanded =
+                                                        if (expanded == country) {
+                                                            null
+                                                        } else {
+                                                            country
+                                                        }
+                                                }
+                                            },
+                                        )
+                                        AnimatedVisibility(
+                                            visible = isOpen &&
+                                                servers.size > 1,
+                                            enter = expandVertically(),
+                                            exit = shrinkVertically(),
+                                        ) {
+                                            Column(
+                                                verticalArrangement =
+                                                    Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                servers.forEachIndexed { idx, server ->
+                                                    ServerRow(
+                                                        server,
+                                                        pings[server.id],
+                                                        server.id in favorites,
+                                                        null,
+                                                        grouped = true,
+                                                        last = idx == servers.lastIndex,
+                                                        onFavorite = {
+                                                            toggleFavorite(server)
+                                                        },
+                                                    ) { connect(server) }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                    }
-                }
             }
         }
     }
@@ -347,12 +431,22 @@ private fun ServerRow(
     ping: Int?,
     favorite: Boolean,
     badge: String?,
+    grouped: Boolean = false,
+    last: Boolean = true,
     onFavorite: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = if (grouped) {
+            RoundedCornerShape(
+                topStart = 6.dp, topEnd = 6.dp,
+                bottomStart = if (last) 20.dp else 6.dp,
+                bottomEnd = if (last) 20.dp else 6.dp,
+            )
+        } else {
+            RoundedCornerShape(20.dp)
+        },
         color = colors.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth().clickable { onClick() },
     ) {
@@ -364,7 +458,11 @@ private fun ServerRow(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    server.displayName,
+                    if (grouped && server.city.isNotBlank()) {
+                        server.city
+                    } else {
+                        server.displayName
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -402,6 +500,61 @@ private fun ServerRow(
                 contentDescription = "Connect",
                 tint = colors.primary,
             )
+        }
+    }
+}
+
+@Composable
+private fun CountryHeader(
+    country: String,
+    count: Int,
+    expanded: Boolean,
+    single: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(
+            topStart = 20.dp, topEnd = 20.dp,
+            bottomStart = if (expanded && !single) 6.dp else 20.dp,
+            bottomEnd = if (expanded && !single) 6.dp else 20.dp,
+        ),
+        color = colors.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PremiumFlag(country = country)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    country,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (single) "1 server" else "$count cities",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Text(
+                if (single) "" else if (expanded) "⌄" else "›",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primary,
+                fontWeight = FontWeight.Bold,
+            )
+            if (single) {
+                Icon(
+                    NitrogenIcons.Power,
+                    contentDescription = "Connect",
+                    tint = colors.primary,
+                )
+            }
         }
     }
 }

@@ -3515,13 +3515,7 @@ private fun HomeScreen(
                             onClick = onOpenServers,
                             label = {
                                 Text(
-                                    if (profile.serverProfileId ==
-                                        "default-ovpn"
-                                    ) {
-                                        "Servers · " + profile.name
-                                    } else {
-                                        "Servers · 170"
-                                    },
+                                    "Servers",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

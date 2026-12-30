@@ -11,6 +11,7 @@ import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -128,7 +129,7 @@ object DefaultServers {
             ),
             "AES",
         )
-        return decode(body, sessionKey)
+        return decode(body, sessionKey).also { saveCache(context, it) }
     }
 
     fun decode(
@@ -147,16 +148,60 @@ object DefaultServers {
             Cipher.DECRYPT_MODE, decryptKey,
             GCMParameterSpec(128, iv),
         )
-        val root = JSONObject(
+        return parseRoot(JSONObject(
             String(cipher.doFinal(data), Charsets.UTF_8),
+        ))
+    }
+
+    // Encrypted local cache (v0.8.51): instant list on open,
+    // background refresh replaces it. Same app key, AES-GCM,
+    // app-private file — never plaintext on disk.
+    private fun cacheFile(context: Context) =
+        java.io.File(context.filesDir, "default-servers.cache")
+
+    fun loadCache(context: Context): DefaultServerList? = try {
+        val raw = cacheFile(context).readText()
+        val parts = raw.split(".", limit = 2)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE, key(),
+            GCMParameterSpec(128, Base64.decode(parts[0], Base64.DEFAULT)),
         )
+        parseRoot(JSONObject(String(
+            cipher.doFinal(Base64.decode(parts[1], Base64.DEFAULT)),
+            Charsets.UTF_8,
+        )))
+    } catch (_: Exception) { null }
+
+    private fun saveCache(context: Context, list: DefaultServerList) {
+        try {
+            val arr = JSONArray()
+            list.servers.forEach { s ->
+                arr.put(JSONObject().put("id", s.id)
+                    .put("country", s.country).put("city", s.city)
+                    .put("proto", s.proto).put("host", s.host)
+                    .put("port", s.port).put("config", s.config))
+            }
+            val root = JSONObject().put("version", list.version)
+                .put("servers", arr).put("username", list.username)
+                .put("password", list.password)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val enc = cipher.doFinal(root.toString().toByteArray())
+            cacheFile(context).writeText(
+                Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + "." +
+                    Base64.encodeToString(enc, Base64.NO_WRAP),
+            )
+        } catch (_: Exception) { }
+    }
+
+    private fun parseRoot(root: JSONObject): DefaultServerList {
         val arr = root.getJSONArray("servers")
         val servers = ArrayList<DefaultServer>(arr.length())
         for (i in 0 until arr.length()) {
             val s = arr.getJSONObject(i)
             servers += DefaultServer(
-                id = s.getString("id"),
-                country = s.getString("country"),
+                id = s.getString("id"), country = s.getString("country"),
                 city = s.optString("city"),
                 proto = s.optString("proto", "udp"),
                 host = s.optString("host"),
@@ -165,8 +210,7 @@ object DefaultServers {
             )
         }
         return DefaultServerList(
-            version = root.optInt("version", 1),
-            servers = servers,
+            version = root.optInt("version", 1), servers = servers,
             username = root.optString("username"),
             password = root.optString("password"),
         )

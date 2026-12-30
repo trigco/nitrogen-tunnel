@@ -225,6 +225,7 @@ object TunnelController {
         // daily; revoked/expired refuses connect. Offline inside the
         // window uses the cached validation.
         if (profile.serverProfileId.isNotEmpty() &&
+            profile.serverProfileId != "default-ovpn" &&
             ServerKeyClient.needsRevalidation(
                 appContext, profile.serverProfileId,
             )
