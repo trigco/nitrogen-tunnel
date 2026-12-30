@@ -18,7 +18,11 @@ async function sync(env) {
   const cur = await env.APK.get("ci-update.json");
   if (cur) {
     const curJson = JSON.parse(await cur.text());
-    if (curJson.version === manifest.version) {
+    const sameAssets = JSON.stringify(curJson.assets || {}) ===
+      JSON.stringify(Object.fromEntries(Object.entries(manifest.assets || {})
+        .map(([k, a]) => [k, { ...a, url: BASE + (a.url || "").split("/").pop(),
+          ...(a.downloadUrl ? { downloadUrl: BASE + a.downloadUrl.split("/").pop() } : {}) }])));
+    if (curJson.version === manifest.version && sameAssets) {
       await syncEngine(env);
       return "up-to-date " + manifest.version;
     }

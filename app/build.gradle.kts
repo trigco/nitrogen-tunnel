@@ -151,6 +151,12 @@ android {
             excludes += "**/libovpn3.so"
         }
     }
+    androidResources {
+        // Drop OpenVPN2 executable assets from the tim06 AAR.
+        ignoreAssetsPattern =
+            "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:" +
+            "!picasa.ini:!*~:pie_openvpn*"
+    }
     buildFeatures {
         compose = true
         buildConfig = true
