@@ -24,6 +24,10 @@ object DeviceHwid {
         return hwid
     }
 
+    /** Panel device code: sha256(hwid) hex, "" if unavailable. */
+    fun deviceCode(context: Context): String =
+        Hwid.deviceCode(current(context))
+
     /** Grouped display form, e.g. for Settings / copy button. */
     fun formatted(context: Context): String =
         current(context).takeIf { it.isNotEmpty() }?.let { Hwid.format(it) } ?: "Unavailable"

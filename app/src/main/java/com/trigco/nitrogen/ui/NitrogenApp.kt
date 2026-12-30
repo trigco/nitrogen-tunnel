@@ -240,6 +240,7 @@ import com.trigco.nitrogen.data.AutoPoolStrategy
 import com.trigco.nitrogen.data.DefaultServer
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.DefaultServers
+import com.trigco.nitrogen.data.PanelSubscription
 import com.trigco.nitrogen.data.DeviceHwid
 import com.trigco.nitrogen.data.ExportDuration
 import com.trigco.nitrogen.data.Hwid
@@ -1376,7 +1377,25 @@ fun NitrogenApp(
      */
     var showEngineSheet by remember { mutableStateOf(false) }
 
+    // Latest panel payload (v0.8.55): cached instantly, then
+    // AnnouncementHost/servers screen feed fresh copies in.
+    // Drives the Home subscription card + Access blocked sheet.
+    var announcementFeed by remember {
+        mutableStateOf<DefaultServerList?>(
+            DefaultServers.loadCache(context),
+        )
+    }
+    val subscription = announcementFeed?.subscription
+    val bannedSubscription = subscription?.takeIf { it.banned }
+    var showBlockedSheet by remember { mutableStateOf(false) }
+    var blockedDismissedKey by remember { mutableStateOf("") }
+
     fun connectViaController(onNeedsVpnPermission: () -> Unit) {
+        // Panel-banned device: sheet, never a connect attempt.
+        if (bannedSubscription != null) {
+            showBlockedSheet = true
+            return
+        }
         appScope.launch {
             val outcome = TunnelController.connect(
                 context,
@@ -1388,6 +1407,8 @@ fun NitrogenApp(
                     onNeedsVpnPermission()
                 TunnelActionResult.NeedsEngineDownload ->
                     showEngineSheet = true
+                TunnelActionResult.AccessBlocked ->
+                    showBlockedSheet = true
                 TunnelActionResult.Started,
                 TunnelActionResult.AlreadyActive -> Unit
                 else -> if (outcome.message.isNotBlank()) {
@@ -1450,6 +1471,21 @@ fun NitrogenApp(
         }
     }
 
+    // Panel ban discovered (cache or fresh payload): kill any
+    // live tunnel and show Access blocked once per ban state;
+    // dismissing keeps the Home card + connect guard.
+    LaunchedEffect(bannedSubscription) {
+        val banned = bannedSubscription ?: return@LaunchedEffect
+        autoSession = null
+        if (TunnelController.isAnyActive()) {
+            TunnelController.disconnect(context)
+        }
+        val key = banned.reason + "|" + banned.banExpiry
+        if (key != blockedDismissedKey) {
+            showBlockedSheet = true
+        }
+    }
+
     val colors = MaterialTheme.colorScheme
     // Premium in-app launch surface after the system splash; dismisses
     // itself via callback (~1.5s) and never blocks the tunnel state.
@@ -1457,9 +1493,6 @@ fun NitrogenApp(
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
-    var announcementFeed by remember {
-        mutableStateOf<DefaultServerList?>(null)
-    }
     // UDP default server failed -> auto-fallback to TCP server
     // in the same country once (v0.8.52).
     var fallbackAction by remember {
@@ -1958,6 +1991,8 @@ fun NitrogenApp(
                     },
                     onOpenProfiles = { tab = 3 },
                     onOpenServers = { showServers = true },
+                    subscription = subscription,
+                    onOpenBlocked = { showBlockedSheet = true },
                 )
                 1 -> if (profile.isOpenVpn) {
                     EmptyState(
@@ -2108,11 +2143,23 @@ fun NitrogenApp(
             onBack = { showServers = false },
             onListRefreshed = { announcementFeed = it },
             onConnectAuto = { serverList, options, knownPings ->
+                announcementFeed = serverList
                 showServers = false
                 tab = 0
-                startAuto(serverList, options, knownPings)
+                if (serverList.subscription?.banned == true) {
+                    showBlockedSheet = true
+                } else {
+                    startAuto(serverList, options, knownPings)
+                }
             },
             onConnect = { serverList, server, options ->
+                announcementFeed = serverList
+                if (serverList.subscription?.banned == true) {
+                    showServers = false
+                    tab = 0
+                    showBlockedSheet = true
+                    return@DefaultServersScreen
+                }
                 autoSession = null
                 val ok = viewModel.createDefaultServerProfile(
                     name = server.displayName,
@@ -2162,6 +2209,12 @@ fun NitrogenApp(
                 }
             },
             onConnectDns = { dns ->
+                if (bannedSubscription != null) {
+                    showServers = false
+                    tab = 0
+                    showBlockedSheet = true
+                    return@DefaultServersScreen
+                }
                 // Locked ephemeral DNS profile; domain/key stay
                 // hidden, connect waits out any live tunnel.
                 if (viewModel.createDefaultDnsProfile(dns)) {
@@ -2183,9 +2236,27 @@ fun NitrogenApp(
     AnnouncementHost(
         feed = announcementFeed,
         enabled = !showLaunch && !showServers &&
-            !showAddProfile && !showHotspot,
+            !showAddProfile && !showHotspot &&
+            !showBlockedSheet,
         onViewServers = { showServers = true },
+        onList = { announcementFeed = it },
     )
+    if (showBlockedSheet && !showLaunch) {
+        // Banned state may only be known from the controller
+        // guard (cache) before the feed lands; fall back to a
+        // plain blocked sheet rather than no feedback.
+        AccessBlockedSheet(
+            subscription = bannedSubscription
+                ?: PanelSubscription(banned = true),
+            onDismiss = {
+                showBlockedSheet = false
+                bannedSubscription?.let {
+                    blockedDismissedKey =
+                        it.reason + "|" + it.banExpiry
+                }
+            },
+        )
+    }
     BackHandler(enabled = showHotspot) { showHotspot = false }
     AnimatedVisibility(
         visible = showHotspot,
@@ -3646,6 +3717,8 @@ private fun HomeScreen(
     onSwitchProfile: (String) -> Unit = {},
     onOpenProfiles: () -> Unit = {},
     onOpenServers: () -> Unit = {},
+    subscription: PanelSubscription? = null,
+    onOpenBlocked: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val locked = profile.locked
@@ -4318,6 +4391,15 @@ private fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (subscription != null) {
+            item {
+                SubscriptionCard(
+                    subscription = subscription,
+                    onOpenBlocked = onOpenBlocked,
+                )
             }
         }
 
@@ -7101,8 +7183,9 @@ private fun HwidCard(snackbarHostState: SnackbarHostState? = null) {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val formatted = remember { DeviceHwid.formatted(context) }
+    val deviceCode = remember { DeviceHwid.deviceCode(context) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(NitrogenIcons.Shield, "Device HWID")
+        SectionHeader(NitrogenIcons.Shield, "Device")
         SettingsCard {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -7142,6 +7225,64 @@ private fun HwidCard(snackbarHostState: SnackbarHostState? = null) {
                             "HWID copied",
                             withDismissAction = true,
                         )
+                    }
+                },
+            )
+            HorizontalDivider(color = colors.outlineVariant)
+            // Device code (v0.8.55): sha256(hwid) for the admin
+            // panel Users tab — short form shown, full copied.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                IconBadge(
+                    NitrogenIcons.Shield, size = 44.dp,
+                    shapeKey = "device-code",
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Device code",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        if (deviceCode.isEmpty()) {
+                            "Unavailable"
+                        } else {
+                            deviceCode.take(16) + "…"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Give this code to your provider to assign " +
+                            "servers or a plan to this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            PillButton(
+                text = "Copy device code",
+                icon = NitrogenIcons.Copy,
+                kind = PillKind.Tonal,
+                height = 48.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    if (deviceCode.isNotEmpty()) {
+                        clipboard.setText(AnnotatedString(deviceCode))
+                        scope.launch {
+                            snackbarHostState?.currentSnackbarData
+                                ?.dismiss()
+                            snackbarHostState?.showSnackbar(
+                                "Device code copied",
+                                withDismissAction = true,
+                            )
+                        }
                     }
                 },
             )

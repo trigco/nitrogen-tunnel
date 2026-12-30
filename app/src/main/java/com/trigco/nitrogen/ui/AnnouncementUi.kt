@@ -80,6 +80,7 @@ fun AnnouncementHost(
     feed: DefaultServerList?,
     enabled: Boolean,
     onViewServers: () -> Unit,
+    onList: (DefaultServerList) -> Unit = {},
 ) {
     val context = LocalContext.current
     val queue = remember { mutableStateListOf<PanelAnnouncement>() }
@@ -115,11 +116,13 @@ fun AnnouncementHost(
             DefaultServers.loadCache(context)
         }
         enqueue(cached)
+        cached?.let(onList)
         val fresh = withContext(Dispatchers.IO) {
             runCatching { DefaultServers.fetch(context) }
                 .getOrNull()
         }
         enqueue(fresh)
+        fresh?.let(onList)
     }
     LaunchedEffect(feed) { enqueue(feed) }
 

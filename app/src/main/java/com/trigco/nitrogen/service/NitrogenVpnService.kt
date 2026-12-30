@@ -32,6 +32,7 @@ import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.OpenVpnEngineManager
 import com.trigco.nitrogen.core.OpenVpnRelay
 import com.trigco.nitrogen.core.TunnelState
+import com.trigco.nitrogen.core.UsageReporter
 import com.trigco.nitrogen.core.TunnelStatus
 import com.trigco.nitrogen.data.ProfileStore
 import com.trigco.nitrogen.model.OvpnMode
@@ -486,6 +487,11 @@ class NitrogenVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        // Usage loop must run even when the system recreated
+        // the service without TunnelController; blank labels
+        // keep the stored server/profile names.
+        UsageReporter.onConnect(applicationContext, "", "")
+
         if (intent?.getStringExtra(EXTRA_PROFILE_TYPE) == "openvpn") {
             val json = intent.getStringExtra(EXTRA_OVPN_PROFILE)
             val profile = json?.let {
@@ -821,6 +827,12 @@ class NitrogenVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        // Usage snapshot before engines stop (counters vanish
+        // with them); covers notification Disconnect, revoke
+        // and error teardown, not just TunnelController.
+        if (running || ovpnProfile != null) {
+            UsageReporter.onDisconnect(applicationContext)
+        }
         val wasOpenVpn = ovpnProfile != null
         connectedSinceMs = 0L
         downSpeedLabel = ""

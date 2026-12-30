@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import androidx.core.content.ContextCompat
+import com.trigco.nitrogen.data.DefaultServers
 import com.trigco.nitrogen.data.DeviceHwid
 import com.trigco.nitrogen.data.Hwid
 import com.trigco.nitrogen.data.ProfileStore
@@ -55,6 +56,14 @@ enum class TunnelActionResult {
 
     /** Server-locked profile failed key-service revalidation. */
     ServerValidationFailed,
+
+    /**
+     * Panel banned this device (v0.8.55): the last fetched
+     * server payload says banned, so no tunnel starts — tile,
+     * shortcuts and in-app alike. Server-side the payload also
+     * carries no servers/credentials; this is the UX guard.
+     */
+    AccessBlocked,
 
     /**
      * OpenVPN profile but the on-demand engine is not downloaded
@@ -165,6 +174,25 @@ object TunnelController {
         }
         val profile = profileOverride ?: loadProfile(appContext)
 
+        // Panel ban (v0.8.55): last fetched payload is cached
+        // encrypted on device; a banned device never connects,
+        // whatever profile/entry point asks. Opening the app
+        // refetches, so an unban clears this on next launch.
+        val subscription = try {
+            DefaultServers.loadCache(appContext)?.subscription
+        } catch (_: Exception) {
+            null
+        }
+        if (subscription?.banned == true) {
+            AppLog.add("profile", "Connect refused: access blocked")
+            return TunnelActionOutcome(
+                TunnelActionResult.AccessBlocked,
+                subscription.reason.ifBlank {
+                    "Access blocked for this device."
+                },
+            )
+        }
+
         if (!profile.isConfigured) {
             AppLog.add("profile", "Connect refused: no profile set up")
             return TunnelActionOutcome(
@@ -274,6 +302,15 @@ object TunnelController {
                 GoTunnelEngine.shared.start(profile)
             }
             refreshSurfaces(appContext, profile)
+            // Usage telemetry labels: display names only. The
+            // default-server profile name IS "Country · City"
+            // (Auto prefixes it); never domain/key/host.
+            UsageReporter.onConnect(
+                appContext,
+                serverLabel = profile.name
+                    .removePrefix("Auto · "),
+                profileLabel = profile.name,
+            )
             TunnelActionOutcome(TunnelActionResult.Started)
         } catch (e: Exception) {
             AppLog.add("tunnel", "Connect failed: ${e.message}")
@@ -292,6 +329,9 @@ object TunnelController {
         if (!vpnActive && !socksActive) {
             return TunnelActionOutcome(TunnelActionResult.AlreadyOff)
         }
+        // Snapshot usage counters before the engines stop and
+        // their counters vanish; flush is async + persisted.
+        UsageReporter.onDisconnect(appContext)
         return try {
             if (vpnActive) {
                 appContext.startService(

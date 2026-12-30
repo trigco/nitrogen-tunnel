@@ -97,6 +97,8 @@ class GoTunnelEngine : TunnelEngine {
     }
 
     override suspend fun stop() {
+        // Usage snapshot before the Go counters vanish.
+        appContext?.let { UsageReporter.onDisconnect(it) }
         userStopped = true
         try {
             Mobile.stop()

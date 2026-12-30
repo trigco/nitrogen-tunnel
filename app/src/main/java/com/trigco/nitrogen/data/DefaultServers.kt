@@ -111,6 +111,51 @@ fun parseAnnouncementExpiry(raw: String?): Long {
     }
 }
 
+/**
+ * Per-device subscription from the panel payload (v0.8.55):
+ * top-level `subscription` is null for an unassigned device,
+ * `{plan,expiry,bandwidthLimitGB,usedBytes}` for an assigned
+ * one (servers/dnsProfiles already filtered server-side to the
+ * assignment), or `{banned:true,reason,banExpiry}` when banned
+ * (servers/dnsProfiles/credentials empty server-side).
+ * [expiry]/[banExpiry] are ISO date/instant strings, blank =
+ * none. Enforcement is server-side; this drives UX only.
+ */
+data class PanelSubscription(
+    val banned: Boolean = false,
+    val reason: String = "",
+    val banExpiry: String = "",
+    val plan: String = "",
+    val expiry: String = "",
+    val bandwidthLimitGB: Double = 0.0,
+    val usedBytes: Long = 0L,
+) {
+    /** Limit in bytes; 0 = unlimited. Panel GB is GiB (2^30). */
+    val limitBytes: Long
+        get() = if (bandwidthLimitGB > 0) {
+            (bandwidthLimitGB * 1_073_741_824.0).toLong()
+        } else {
+            0L
+        }
+
+    val limitReached: Boolean
+        get() = limitBytes > 0 && usedBytes >= limitBytes
+
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val expiryMs = parseAnnouncementExpiry(expiry)
+        return expiryMs > 0L && nowMs >= expiryMs
+    }
+
+    /** Used fraction of the limit (0..1), null when unlimited. */
+    fun usedFraction(): Float? =
+        if (limitBytes > 0) {
+            (usedBytes.toDouble() / limitBytes)
+                .coerceIn(0.0, 1.0).toFloat()
+        } else {
+            null
+        }
+}
+
 /** Auto pool pick strategy (payload autoPool.strategy). */
 enum class AutoPoolStrategy {
     LOWEST_PING, LOAD_BALANCE, FAILOVER;
@@ -269,6 +314,8 @@ data class DefaultServerList(
     val announcements: List<PanelAnnouncement> = emptyList(),
     val autoPool: AutoPoolConfig = AutoPoolConfig(),
     val dnsProfiles: List<DefaultDnsProfile> = emptyList(),
+    /** Panel subscription for this device; null = unassigned. */
+    val subscription: PanelSubscription? = null,
     /** When this payload was fetched; 0 = unknown-age cache. */
     val fetchedAtMs: Long = 0L,
 ) {
@@ -332,6 +379,18 @@ object DefaultServers {
         )
     }
 
+    /**
+     * Panel request signature: HMAC-SHA256(app key, "hwid.ts")
+     * hex — the same signature ovpn-servers and usage.json
+     * verify server-side.
+     */
+    fun hmacHex(hwid: String, ts: Long): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(key())
+        return mac.doFinal("$hwid.$ts".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
     fun fetch(context: Context): DefaultServerList {
         if (DeviceIntegrity.tampered()) {
             throw IllegalStateException(
@@ -341,10 +400,7 @@ object DefaultServers {
         }
         val hwid = DeviceHwid.current(context)
         val ts = System.currentTimeMillis() / 1000
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(key())
-        val sig = mac.doFinal("$hwid.$ts".toByteArray())
-            .joinToString("") { "%02x".format(it) }
+        val sig = hmacHex(hwid, ts)
         val conn = URL(MANIFEST_URL).openConnection()
             as HttpURLConnection
         conn.connectTimeout = 12_000
@@ -468,6 +524,16 @@ object DefaultServers {
                     .put("healthCheckSeconds",
                         list.autoPool.healthCheckSeconds))
                 .put("dnsProfiles", dnsArr)
+                .put("subscription", list.subscription?.let { sub ->
+                    JSONObject().put("banned", sub.banned)
+                        .put("reason", sub.reason)
+                        .put("banExpiry", sub.banExpiry)
+                        .put("plan", sub.plan)
+                        .put("expiry", sub.expiry)
+                        .put("bandwidthLimitGB",
+                            sub.bandwidthLimitGB)
+                        .put("usedBytes", sub.usedBytes)
+                } ?: JSONObject.NULL)
                 .put("fetchedAtMs", list.fetchedAtMs)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
@@ -537,7 +603,33 @@ object DefaultServers {
             announcements = announcements,
             autoPool = autoPool,
             dnsProfiles = parseDnsProfiles(root),
+            subscription = parseSubscription(root),
             fetchedAtMs = root.optLong("fetchedAtMs", 0L),
+        )
+    }
+
+    /**
+     * Panel `subscription`: absent/null (unassigned device) or
+     * an object. Tolerant of numeric strings; a banned object
+     * may carry only banned/reason/banExpiry.
+     */
+    private fun parseSubscription(
+        root: JSONObject,
+    ): PanelSubscription? {
+        val sub = root.optJSONObject("subscription") ?: return null
+        fun num(key: String): Double =
+            sub.optDouble(key, Double.NaN).takeIf { !it.isNaN() }
+                ?: sub.optString(key).toDoubleOrNull() ?: 0.0
+        return PanelSubscription(
+            banned = sub.optBoolean("banned"),
+            reason = sub.optString("reason"),
+            banExpiry = sub.optString("banExpiry"),
+            plan = sub.optString("plan"),
+            expiry = sub.optString("expiry"),
+            bandwidthLimitGB = num("bandwidthLimitGB")
+                .coerceAtLeast(0.0),
+            usedBytes = num("usedBytes").toLong()
+                .coerceAtLeast(0L),
         )
     }
 

@@ -50,6 +50,21 @@ object Hwid {
 
     fun isValid(raw: String?): Boolean = !normalize(raw).isNullOrEmpty()
 
+    /**
+     * Device code for the admin panel (v0.8.55): lowercase hex
+     * SHA-256 of the compact HWID exactly as sent to the panel
+     * endpoints, matching the worker's `deviceHash`. Shown in
+     * Settings so the owner can paste it into panel → Users.
+     * Blank HWID gives "" (unavailable).
+     */
+    fun deviceCode(hwid: String?): String {
+        val compact = hwid?.trim().orEmpty()
+        if (compact.isEmpty()) return ""
+        return MessageDigest.getInstance("SHA-256")
+            .digest(compact.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
     /** `XXXX-XXXX-...` grouped display form of a compact HWID. */
     fun format(compact: String): String =
         (normalize(compact) ?: compact.uppercase())
