@@ -358,9 +358,9 @@ object ThemePrefs {
         val prefs = context.getSharedPreferences(
             PREFS, Context.MODE_PRIVATE,
         )
-        return prefs.getBoolean(KEY_DYNAMIC, false) else {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        }
+        // Brand theme default (Md v0.8.50): dynamic color is
+        // opt-in from Settings; missing key means off.
+        return prefs.getBoolean(KEY_DYNAMIC, false)
     }
 
     fun save(context: Context, mode: ThemeMode, dynamicColor: Boolean) {
