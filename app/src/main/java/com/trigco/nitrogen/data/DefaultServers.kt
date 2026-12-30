@@ -216,22 +216,27 @@ object DefaultServers {
         )
     }
 
+    /** Real measured ping: median of 3 TCP connects, stable. */
     fun pingMs(server: DefaultServer): Int {
-        val started = System.nanoTime()
-        return try {
-            Socket().use {
-                it.connect(
-                    InetSocketAddress(
-                        server.host,
-                        if (server.isTcp) server.port else 443,
-                    ),
-                    2_500,
-                )
+        val samples = ArrayList<Int>()
+        repeat(3) {
+            val started = System.nanoTime()
+            try {
+                Socket().use {
+                    it.connect(
+                        InetSocketAddress(
+                            server.host,
+                            if (server.isTcp) server.port else 443,
+                        ),
+                        2_500,
+                    )
+                }
+                samples += ((System.nanoTime() - started) / 1_000_000)
+                    .toInt().coerceAtLeast(1)
+            } catch (_: Exception) {
             }
-            ((System.nanoTime() - started) / 1_000_000)
-                .toInt().coerceAtLeast(1)
-        } catch (_: Exception) {
-            -1
         }
+        if (samples.isEmpty()) return -1
+        return samples.sorted()[samples.size / 2]
     }
 }

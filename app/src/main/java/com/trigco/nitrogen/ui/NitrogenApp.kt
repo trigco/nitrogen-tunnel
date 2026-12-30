@@ -1788,14 +1788,20 @@ fun NitrogenApp(
     if (showServers) {
         DefaultServersScreen(
             onBack = { showServers = false },
-            onConnect = { serverList, server, mode ->
+            onConnect = { serverList, server, options ->
                 disconnectIfConnected()
                 val ok = viewModel.createDefaultServerProfile(
                     name = server.displayName,
                     config = server.config,
-                    mode = mode,
+                    mode = options.mode,
                     username = serverList.username,
                     password = serverList.password,
+                    proxyHost = options.proxyHost,
+                    proxyPort = options.proxyPort,
+                    proxyUsername = options.proxyUsername,
+                    proxyPassword = options.proxyPassword,
+                    payload = options.payload,
+                    sni = options.sni,
                 )
                 if (ok) {
                     showServers = false
@@ -3513,6 +3519,28 @@ private fun HomeScreen(
                                 profile.serverProfileId ==
                                     "default-ovpn",
                             onClick = onOpenServers,
+                            colors = FilterChipDefaults
+                                .filterChipColors(
+                                    containerColor = onHero
+                                        .copy(alpha = 0.16f),
+                                    labelColor = onHero,
+                                    iconColor = onHero,
+                                    selectedContainerColor =
+                                        colors.primary,
+                                    selectedLabelColor =
+                                        colors.onPrimary,
+                                    selectedLeadingIconColor =
+                                        colors.onPrimary,
+                                ),
+                            border = FilterChipDefaults
+                                .filterChipBorder(
+                                    enabled = true,
+                                    selected = profile.serverProfileId == "default-ovpn",
+                                    borderColor = onHero
+                                        .copy(alpha = 0.5f),
+                                    selectedBorderColor =
+                                        colors.primary,
+                                ),
                             label = {
                                 Text(
                                     "Servers",
@@ -3534,6 +3562,28 @@ private fun HomeScreen(
                                 profile.serverProfileId !=
                                     "default-ovpn" && configured,
                             onClick = onOpenProfiles,
+                            colors = FilterChipDefaults
+                                .filterChipColors(
+                                    containerColor = onHero
+                                        .copy(alpha = 0.16f),
+                                    labelColor = onHero,
+                                    iconColor = onHero,
+                                    selectedContainerColor =
+                                        colors.primary,
+                                    selectedLabelColor =
+                                        colors.onPrimary,
+                                    selectedLeadingIconColor =
+                                        colors.onPrimary,
+                                ),
+                            border = FilterChipDefaults
+                                .filterChipBorder(
+                                    enabled = true,
+                                    selected = profile.serverProfileId != "default-ovpn" && configured,
+                                    borderColor = onHero
+                                        .copy(alpha = 0.5f),
+                                    selectedBorderColor =
+                                        colors.primary,
+                                ),
                             label = {
                                 Text(
                                     "My Profiles",
@@ -3560,95 +3610,86 @@ private fun HomeScreen(
                             color = onHero.copy(alpha = 0.85f),
                         )
                     }
-                    if (profiles.size > 1) {
+                    // Selected server/profile card (v0.8.52):
+                    // clean, one row, tap opens picker. No chips.
+                    if (configured) {
                         Spacer(Modifier.height(14.dp))
-                        LazyRow(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = onHero.copy(alpha = 0.14f),
+                            contentColor = onHero,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    if (profile.serverProfileId ==
+                                        "default-ovpn"
+                                    ) {
+                                        onOpenServers()
+                                    } else {
+                                        onOpenProfiles()
+                                    }
+                                },
                         ) {
-                            items(profiles, key = { it.id }) { entry ->
-                                // Hero chips need explicit colors: the
-                                // default unselected label (onSurface)
-                                // vanishes on the rich hero gradient in
-                                // light/dynamic schemes (dark-on-dark).
-                                FilterChip(
-                                    selected = entry.id == activeProfileId,
-                                    onClick = { onSwitchProfile(entry.id) },
-                                    colors = FilterChipDefaults
-                                        .filterChipColors(
-                                            containerColor = onHero
-                                                .copy(alpha = 0.16f),
-                                            labelColor = onHero,
-                                            iconColor = onHero,
-                                            selectedContainerColor =
-                                                colors.primary,
-                                            selectedLabelColor =
-                                                colors.onPrimary,
-                                            selectedLeadingIconColor =
-                                                colors.onPrimary,
-                                        ),
-                                    border = FilterChipDefaults
-                                        .filterChipBorder(
-                                            enabled = true,
-                                            selected =
-                                                entry.id == activeProfileId,
-                                            borderColor = onHero
-                                                .copy(alpha = 0.5f),
-                                            selectedBorderColor =
-                                                colors.primary,
-                                        ),
-                                    label = {
-                                        Text(
-                                            if (entry.isOpenVpn) {
-                                                entry.name + " · OVPN"
-                                            } else {
-                                                entry.name
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            when {
-                                                entry.locked ->
-                                                    NitrogenIcons.Lock
-                                                entry.isOpenVpn ->
-                                                    NitrogenIcons.Globe
-                                                else -> NitrogenIcons.Shield
-                                            },
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = onOpenProfiles,
-                                    colors = FilterChipDefaults
-                                        .filterChipColors(
-                                            containerColor = onHero
-                                                .copy(alpha = 0.16f),
-                                            labelColor = onHero,
-                                            iconColor = onHero,
-                                        ),
-                                    border = FilterChipDefaults
-                                        .filterChipBorder(
-                                            enabled = true,
-                                            selected = false,
-                                            borderColor = onHero
-                                                .copy(alpha = 0.5f),
-                                        ),
-                                    label = { Text("Manage") },
-                                    leadingIcon = {
-                                        Icon(
-                                            NitrogenIcons.Tune,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
+                            Row(
+                                Modifier.padding(
+                                    horizontal = 14.dp,
+                                    vertical = 12.dp,
+                                ),
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                            ) {
+                                if (profile.serverProfileId ==
+                                    "default-ovpn"
+                                ) {
+                                    PremiumFlag(
+                                        country = profile.name
+                                            .substringBefore(" ·"),
+                                        size = 40.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        if (profile.isOpenVpn) {
+                                            NitrogenIcons.Globe
+                                        } else {
+                                            NitrogenIcons.Shield
+                                        },
+                                        contentDescription = null,
+                                        tint = onHero,
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        profile.name,
+                                        style = MaterialTheme
+                                            .typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = onHero,
+                                        maxLines = 1,
+                                        overflow =
+                                            TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (profile.serverProfileId ==
+                                            "default-ovpn"
+                                        ) {
+                                            "Default server · tap to change"
+                                        } else if (profile.isOpenVpn) {
+                                            "My OpenVPN profile · tap to change"
+                                        } else {
+                                            "My DNS profile · tap to change"
+                                        },
+                                        style = MaterialTheme
+                                            .typography.bodySmall,
+                                        color = onHero
+                                            .copy(alpha = 0.8f),
+                                    )
+                                }
+                                Text(
+                                    "›",
+                                    style = MaterialTheme
+                                        .typography.titleLarge,
+                                    color = onHero,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                         }
@@ -7970,9 +8011,17 @@ private fun ProfileLibraryCard(
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<TunnelProfile?>(null) }
 
+    // v0.8.52: default server selection is ephemeral, never
+    // listed as a profile here.
+    val visibleProfiles = profiles.filterNot {
+        it.serverProfileId == "default-ovpn"
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(NitrogenIcons.Shield, "Profiles (${profiles.size})")
-        if (profiles.isEmpty()) {
+        SectionHeader(
+            NitrogenIcons.Shield,
+            "Profiles (${visibleProfiles.size})",
+        )
+        if (visibleProfiles.isEmpty()) {
             SettingsCard {
                 Text(
                     "No profiles yet. Add one to connect — importing " +
@@ -7989,7 +8038,7 @@ private fun ProfileLibraryCard(
                 )
             }
         }
-        profiles.forEach { entry ->
+        visibleProfiles.forEach { entry ->
             val isActive = entry.id == activeProfileId
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {

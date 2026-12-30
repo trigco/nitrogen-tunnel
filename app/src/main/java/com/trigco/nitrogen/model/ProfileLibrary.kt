@@ -42,6 +42,40 @@ data class ProfileLibrary(
         )
     }
 
+    /** v0.8.52: default servers are one ephemeral slot, never a
+     * profile per server. Replace existing slot in place. */
+    fun replaceEphemeral(profile: TunnelProfile): ProfileLibrary {
+        val slot = profiles.firstOrNull {
+            it.serverProfileId == "default-ovpn"
+        }
+        val cleaned = profiles.filterNot {
+            it.serverProfileId == "default-ovpn" && it.id != slot?.id
+        }
+        val entry = profile.copy(
+            id = slot?.id ?: newId(),
+            profileSet = true, profileCustomized = true,
+        )
+        val next = if (slot == null) cleaned + entry else
+            cleaned.map { if (it.id == slot.id) entry else it }
+        return ProfileLibrary(next, entry.id)
+    }
+
+    /** Upgrade cleanup: collapse default-ovpn duplicates to one. */
+    fun cleanedDefaultServers(): ProfileLibrary {
+        val slots = profiles.filter {
+            it.serverProfileId == "default-ovpn"
+        }
+        if (slots.size <= 1) return this
+        val keep = slots.firstOrNull { it.id == activeId } ?: slots.first()
+        val next = profiles.filterNot {
+            it.serverProfileId == "default-ovpn" && it.id != keep.id
+        }
+        return ProfileLibrary(
+            next,
+            if (next.any { it.id == activeId }) activeId else keep.id,
+        )
+    }
+
     fun switchTo(id: String): ProfileLibrary =
         if (profiles.any { it.id == id }) copy(activeId = id) else this
 

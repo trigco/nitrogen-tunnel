@@ -73,7 +73,7 @@ class MainViewModel(
                 null
             }
             if (!editedBeforeLoad) {
-                _library.value = savedLibrary
+                _library.value = savedLibrary.cleanedDefaultServers()
                 if (saved != null) _profile.value = saved
             }
             loaded = true
@@ -553,24 +553,23 @@ class MainViewModel(
         return true
     }
 
-    /** Default server one-tap (v0.8.50): locked, export-blocked. */
+    /** Default server selection (v0.8.52): ONE ephemeral slot,
+     * replaced in place — never a profile per server, hidden
+     * from Settings/My Profiles. Proxy/SNI/payload editable. */
     fun createDefaultServerProfile(
         name: String,
         config: String,
         mode: OvpnMode,
         username: String,
         password: String,
+        proxyHost: String = "",
+        proxyPort: Int = 0,
+        proxyUsername: String = "",
+        proxyPassword: String = "",
+        payload: String = "",
+        sni: String = "",
     ): Boolean {
         if (config.isBlank()) return false
-        val existing = _library.value.profiles.firstOrNull {
-            it.locked && it.isOpenVpn && it.name == name &&
-                it.ovpnMode == mode &&
-                it.serverProfileId == "default-ovpn"
-        }
-        if (existing != null) {
-            switchProfile(existing.id)
-            return true
-        }
         val next = _profile.value.copy(
             id = "", name = name, domain = "", publicKey = "",
             profileSet = true, profileCustomized = true,
@@ -579,18 +578,16 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.OPENVPN,
             ovpnConfig = config, ovpnMode = mode,
-            ovpnProxyHost = "", ovpnProxyPort = 0,
-            ovpnProxyUsername = "", ovpnProxyPassword = "",
-            ovpnPayload = "", ovpnSni = "",
+            ovpnProxyHost = proxyHost.trim(),
+            ovpnProxyPort = proxyPort.coerceIn(0, 65535),
+            ovpnProxyUsername = proxyUsername,
+            ovpnProxyPassword = proxyPassword,
+            ovpnPayload = payload, ovpnSni = sni.trim(),
             ovpnUsername = username, ovpnPassword = password,
             ovpnDnsOverride = "", ovpnMtu = 0,
         )
         if (!next.hasUsableCredentials) return false
-        if (_library.value.profiles.isEmpty()) {
-            applyLibrary(ProfileLibrary.fromSingle(next))
-        } else {
-            applyLibrary(_library.value.add(next))
-        }
+        applyLibrary(_library.value.replaceEphemeral(next))
         return true
     }
 

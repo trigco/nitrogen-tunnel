@@ -35,11 +35,11 @@ private val FLAG_SPECS: Map<String, FlagSpec> = mapOf(
         "Bahamas" to FlagSpec("H", listOf("#00A9CE","#FFC72C","#00A9CE")),
         "Bangladesh" to FlagSpec("BD", listOf("#006A4E","#F42A41")),
         "Belgium" to FlagSpec("V", listOf("#000000","#FDDA24","#EF3340")),
-        "Belize" to FlagSpec("H", listOf("#003F87","#FFFFFF","#003F87")),
+        "Belize" to FlagSpec("BZ", listOf("#003F87","#D21034")),
         "Bhutan" to FlagSpec("D", listOf("#FF671F","#FFD520")),
         "Bolivia" to FlagSpec("H", listOf("#D52B1E","#F9E300","#007934")),
         "Bosnia and Herzegovina" to FlagSpec("D", listOf("#002395","#FECB00")),
-        "Brazil" to FlagSpec("D", listOf("#009739","#FEDD00")),
+        "Brazil" to FlagSpec("BR", listOf("#009739","#FEDD00","#012169")),
         "Brunei" to FlagSpec("H", listOf("#F7E017","#FFFFFF","#000000")),
         "Bulgaria" to FlagSpec("H", listOf("#FFFFFF","#00966E","#D62612")),
         "Cambodia" to FlagSpec("H", listOf("#032EA1","#E00025","#032EA1")),
@@ -303,6 +303,34 @@ fun PremiumFlag(
                     size = Size(this.size.width, this.size.minDimension*0.18f))
                 drawRect(Color.Black, size = Size(this.size.width*0.30f, this.size.height))
                 drawCircle(Color(0xFFF7B500), this.size.minDimension*0.12f, Offset(this.size.width*0.15f, center.y))
+            }
+            "BR" -> {
+                drawRect(colors[0])
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(center.x, this@Canvas.size.height * 0.08f)
+                    lineTo(this@Canvas.size.width * 0.94f, center.y)
+                    lineTo(center.x, this@Canvas.size.height * 0.92f)
+                    lineTo(this@Canvas.size.width * 0.06f, center.y)
+                    close()
+                }
+                drawPath(path, colors[1])
+                drawCircle(colors[2], this.size.minDimension * 0.20f, center)
+                drawRect(Color.White, topLeft = Offset(center.x - this.size.minDimension*0.20f, center.y - this.size.minDimension*0.035f),
+                    size = Size(this.size.minDimension*0.40f, this.size.minDimension*0.07f))
+                listOf(-0.10f to 0.10f, 0.02f to 0.13f, 0.11f to 0.08f)
+                    .forEach { (x,y) -> drawCircle(Color.White, this.size.minDimension*0.028f,
+                        Offset(center.x + this.size.minDimension*x, center.y + this.size.minDimension*y)) }
+            }
+            "BZ" -> {
+                drawRect(colors[0])
+                drawRect(colors[1], size = Size(this.size.width, this.size.height * 0.16f))
+                drawRect(colors[1], topLeft = Offset(0f, this.size.height * 0.84f),
+                    size = Size(this.size.width, this.size.height * 0.16f))
+                drawCircle(Color.White, this.size.minDimension * 0.27f, center)
+                drawCircle(Color(0xFF007A3D), this.size.minDimension * 0.13f,
+                    Offset(center.x, center.y + this.size.minDimension * 0.05f))
+                drawCircle(Color(0xFFF2A900), this.size.minDimension * 0.07f,
+                    Offset(center.x, center.y - this.size.minDimension * 0.10f))
             }
             else -> colors.forEachIndexed { i, color ->
                 drawRect(
