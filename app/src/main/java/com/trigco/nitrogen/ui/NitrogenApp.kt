@@ -1424,6 +1424,21 @@ fun NitrogenApp(
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
+    // UDP default server failed -> auto-fallback to TCP server
+    // in the same country once (v0.8.52).
+    var fallbackAction by remember {
+        mutableStateOf<(() -> Unit)?>(null)
+    }
+    LaunchedEffect(status.state) {
+        if (status.state == TunnelState.ERROR) {
+            val action = fallbackAction
+            fallbackAction = null
+            action?.invoke()
+        }
+        if (status.state == TunnelState.CONNECTED) {
+            fallbackAction = null
+        }
+    }
 
     // .nit import (v0.8.19): sheet over Home, immediately — skip
     // the launch animation and any open overlay so a cold-start
@@ -1806,6 +1821,34 @@ fun NitrogenApp(
                 if (ok) {
                     showServers = false
                     tab = 0
+                    fallbackAction = if (!server.isTcp &&
+                        options.mode == OvpnMode.DIRECT
+                    ) {
+                        val tcpAlt = serverList.servers
+                            .firstOrNull {
+                                it.country == server.country &&
+                                    it.isTcp
+                            }
+                        if (tcpAlt == null) {
+                            null
+                        } else {
+                            {
+                                val ok2 = viewModel
+                                    .createDefaultServerProfile(
+                                        name = tcpAlt.displayName,
+                                        config = tcpAlt.config,
+                                        mode = options.mode,
+                                        username = serverList.username,
+                                        password = serverList.password,
+                                    )
+                                if (ok2) {
+                                    viewModel.toggleConnection()
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    }
                     viewModel.toggleConnection()
                 }
             },

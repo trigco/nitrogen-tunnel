@@ -27,6 +27,7 @@ object OpenVpnConfig {
         val needsAuthUserPass: Boolean,
         /** Inline username from auth-user-pass block, if any. */
         val inlineUsername: String,
+        val inlinePassword: String = "",
         val hasInlineCa: Boolean,
         val devType: String,
     ) {
@@ -94,6 +95,7 @@ object OpenVpnConfig {
         var proto = ""
         var needsAuth = false
         var inlineUser = ""
+        var inlinePass = ""
         var hasCa = false
         var devType = "tun"
         var inBlock: String? = null
@@ -109,6 +111,8 @@ object OpenVpnConfig {
                     if (inBlock == "auth-user-pass") {
                         needsAuth = true
                         inlineUser = blockLines.firstOrNull()
+                            ?.trim().orEmpty()
+                        inlinePass = blockLines.getOrNull(1)
                             ?.trim().orEmpty()
                     }
                     if (inBlock == "connection") {
@@ -252,6 +256,7 @@ object OpenVpnConfig {
             proto = effectiveProto,
             needsAuthUserPass = needsAuth,
             inlineUsername = inlineUser,
+            inlinePassword = inlinePass,
             hasInlineCa = hasCa,
             devType = devType,
         )
@@ -343,6 +348,11 @@ object OpenVpnConfig {
                     head == "proto" || head == "remote-random" ||
                     head == "remote-random-hostname") -> Unit
                 head == "persist-tun" -> Unit
+                // OpenVPN3 core rejects/ignores these legacy
+                // directives; compress also breaks some servers.
+                head == "compress" || head == "comp-lzo" ||
+                    head == "disable-occ" || head == "fast-io" ||
+                    head == "persist-key" -> Unit
                 relayPort != null && head == "explicit-exit-notify" -> Unit
                 head == "auth-user-pass" -> {
                     sawAuthDirective = true
@@ -365,6 +375,16 @@ object OpenVpnConfig {
                 profile.ovpnPassword.isNotEmpty())
         ) {
             out.appendLine("auth-user-pass")
+        }
+        if (!profile.ovpnConfig.lineSequence().any {
+                it.trim().lowercase().startsWith("data-ciphers")
+            }
+        ) {
+            out.appendLine(
+                "data-ciphers AES-256-GCM:AES-128-GCM:" +
+                    "AES-256-CBC:AES-128-CBC",
+            )
+            out.appendLine("data-ciphers-fallback AES-128-CBC")
         }
         // Android TUN is always tun; keep the core from asking for tap.
         if (!profile.ovpnConfig.lineSequence().any {

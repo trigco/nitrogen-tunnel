@@ -116,8 +116,24 @@ class OpenVpnClient(
             onStatus(
                 TunnelStatus(
                     TunnelState.ERROR,
-                    message = status.message.ifBlank {
-                        "OpenVPN connection failed (${status.status})."
+                    message = when {
+                        status.status.contains(
+                            "AUTH", true,
+                        ) || status.message.contains(
+                            "auth", true,
+                        ) -> "Server rejected the login " +
+                            "(auth failed). Try another city."
+                        status.message.contains(
+                            "timeout", true,
+                        ) || status.status.contains(
+                            "TIMEOUT", true,
+                        ) -> "Server did not reply (timeout). " +
+                            "It may be blocked or down — " +
+                            "try TCP or another city."
+                        status.message.isNotBlank() ->
+                            "OpenVPN: ${status.message}"
+                        else -> "OpenVPN connection failed " +
+                            "(${status.status})."
                     },
                 ),
             )

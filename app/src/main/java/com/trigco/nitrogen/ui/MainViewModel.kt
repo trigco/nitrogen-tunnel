@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.trigco.nitrogen.core.GoTunnelEngine
 import com.trigco.nitrogen.data.ProfileStore
+import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.TunnelEngine
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.ResolverEntry
@@ -570,6 +571,16 @@ class MainViewModel(
         sni: String = "",
     ): Boolean {
         if (config.isBlank()) return false
+        // Inline <auth-user-pass> in the server config wins over
+        // the shared credential (Surfshark servers carry their
+        // own; using the shared one failed auth, v0.8.52).
+        val inline = runCatching {
+            OpenVpnConfig.parse(config, mode)
+        }.getOrNull()
+        val effUser = inline?.inlineUsername
+            ?.takeIf { it.isNotBlank() } ?: username
+        val effPass = inline?.inlinePassword
+            ?.takeIf { it.isNotBlank() } ?: password
         val next = _profile.value.copy(
             id = "", name = name, domain = "", publicKey = "",
             profileSet = true, profileCustomized = true,
@@ -583,7 +594,7 @@ class MainViewModel(
             ovpnProxyUsername = proxyUsername,
             ovpnProxyPassword = proxyPassword,
             ovpnPayload = payload, ovpnSni = sni.trim(),
-            ovpnUsername = username, ovpnPassword = password,
+            ovpnUsername = effUser, ovpnPassword = effPass,
             ovpnDnsOverride = "", ovpnMtu = 0,
         )
         if (!next.hasUsableCredentials) return false
