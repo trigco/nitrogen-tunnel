@@ -132,19 +132,23 @@ android {
     }
     packaging {
         resources {
-            // OpenVPN engine is on-demand (downloaded once, SHA-
-            // verified): its native lib + OpenVPN2 executable assets
-            // must NOT ride in the APK, or it grows ~2.6 MB and the
-            // download design is pointless. Only SWIG Java classes
-            // from the AAR ship.
-            excludes += "lib/*/libovpn3.so"
+            // OpenVPN2 executable assets from the AAR must not ride
+            // in the APK (see jniLibs exclude below).
             excludes += "assets/pie_openvpn*"
+            excludes += "**/pie_openvpn*"
             excludes += "pie_openvpn*"
         }
         jniLibs {
             // Compress native libs inside the APK: much smaller download,
             // extracted at install time.
             useLegacyPackaging = true
+            // OpenVPN engine is on-demand (downloaded once, SHA-
+            // verified): libovpn3.so must NOT ride in the APK, or it
+            // grows ~2.6 MB and the download design is pointless.
+            // Only SWIG Java classes from the AAR ship.
+            // (packaging.resources.excludes does NOT apply to
+            // jniLibs — v0.8.48 first CI APK proved it at 10.09 MB.)
+            excludes += "**/libovpn3.so"
         }
     }
     buildFeatures {

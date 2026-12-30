@@ -54,20 +54,91 @@ async function sync(env) {
 // R2 keys ovpn-engine/<file>. App SHA-256-pins the raw .so, so a
 // wrong/corrupt pack can never load. Missing asset (old release)
 // is not fatal to APK mirroring.
+// Fallback until CI workflow ships engine assets on ci-latest:
+// build packs from the pinned tim06 AAR on Maven Central, verify
+// raw SHA-256 against the same pins the app uses, gzip, store R2.
+const ENGINE_PINS = {
+  "arm64-v8a": "a9e3c9a2cba91e5bf632fabee796558ecd61abc15594cd9e828c60f401d04e33",
+  "armeabi-v7a": "7c0d4d0630a0a0c6e5c0f4e8891c70980c4cf395278d93ba47a8db5bbf44f25e",
+};
+async function syncEngineFromMaven(env, missing) {
+  const res = await fetch(
+    "https://maven-central.storage-download.googleapis.com/maven2/io/github/tim06/openvpn/1.1.3/openvpn-1.1.3.aar",
+    { headers: { "user-agent": "Mozilla/5.0 nitrogen-mirror" } },
+  );
+  if (!res.ok) throw new Error("aar " + res.status);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= 0; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("aar: no eocd");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const entries = {};
+  for (let n = 0; n < count; n++) {
+    const method = dv.getUint16(off + 10, true);
+    const csize = dv.getUint32(off + 20, true);
+    const nlen = dv.getUint16(off + 28, true);
+    const elen = dv.getUint16(off + 30, true);
+    const clen = dv.getUint16(off + 32, true);
+    const lho = dv.getUint32(off + 42, true);
+    const name = new TextDecoder().decode(buf.subarray(off + 46, off + 46 + nlen));
+    entries[name] = { method, csize, lho };
+    off += 46 + nlen + elen + clen;
+  }
+  for (const abi of missing) {
+    const e = entries[`jni/${abi}/libovpn3.so`];
+    if (!e) throw new Error("aar missing " + abi);
+    const nlen = dv.getUint16(e.lho + 26, true);
+    const elen = dv.getUint16(e.lho + 28, true);
+    const start = e.lho + 30 + nlen + elen;
+    const comp = buf.subarray(start, start + e.csize);
+    let raw;
+    if (e.method === 0) {
+      raw = comp;
+    } else {
+      const stream = new Blob([comp]).stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"));
+      raw = new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    if ((await sha256hex(raw)) !== ENGINE_PINS[abi])
+      throw new Error("engine sha mismatch " + abi);
+    const gzStream = new Blob([raw]).stream()
+      .pipeThrough(new CompressionStream("gzip"));
+    const gz = await new Response(gzStream).arrayBuffer();
+    await env.APK.put(`ovpn-engine/libovpn3-${abi}.so.gz`, gz, {
+      httpMetadata: { contentType: "application/gzip" },
+    });
+  }
+}
+
 async function syncEngine(env) {
-  for (const name of ["libovpn3-arm64-v8a.so.gz", "libovpn3-armeabi-v7a.so.gz"]) {
+  const missing = [];
+  for (const abi of ["arm64-v8a", "armeabi-v7a"]) {
+    const name = `libovpn3-${abi}.so.gz`;
     const key = "ovpn-engine/" + name;
     const existing = await env.APK.head(key);
     const res = await fetch(
       "https://github.com/trigco/nitrogen-tunnel/releases/download/ci-latest/" + name,
       { headers: { "user-agent": "nitrogen-mirror" } },
     );
-    if (!res.ok) continue;
+    if (!res.ok) {
+      if (!existing) missing.push(abi);
+      continue;
+    }
     const buf = await res.arrayBuffer();
     if (existing && existing.size === buf.byteLength) continue;
     await env.APK.put(key, buf, {
       httpMetadata: { contentType: "application/gzip" },
     });
+  }
+  if (missing.length) await syncEngineFromMaven(env, missing).catch(() => null);
+  // Clean temp chunks from an earlier manual upload attempt.
+  for (const k of ["ovpn-engine/tmp-arm64-v8a-0.part",
+                   "ovpn-engine/tmp-arm64-v8a-1.part"]) {
+    await env.APK.delete(k).catch(() => null);
   }
 }
 
