@@ -81,6 +81,10 @@ class NitrogenTileService : TileService() {
                     openApp(AppActions.ACTION_ADD_PROFILE)
                 TunnelActionResult.NeedsVpnPermission ->
                     openApp(AppActions.ACTION_CONNECT)
+                TunnelActionResult.NeedsEngineDownload ->
+                    // Engine sheet lives in the app; opening it
+                    // runs connect again into the download sheet.
+                    openApp(AppActions.ACTION_CONNECT)
                 TunnelActionResult.Started,
                 TunnelActionResult.Stopped,
                 TunnelActionResult.AlreadyActive,
@@ -136,6 +140,28 @@ class NitrogenTileService : TileService() {
             !profile.isConfigured && !connected && !connecting ->
                 "Add profile"
             profile.locked -> "Locked profile"
+            profile.isOpenVpn && (connected || connecting) ->
+                "OpenVPN · " + when (profile.ovpnMode) {
+                    com.trigco.nitrogen.model.OvpnMode.DIRECT ->
+                        "Direct"
+                    com.trigco.nitrogen.model.OvpnMode.HTTP_PROXY ->
+                        "HTTP proxy"
+                    com.trigco.nitrogen.model.OvpnMode.SOCKS5 ->
+                        "SOCKS5"
+                    com.trigco.nitrogen.model.OvpnMode.SSL_SNI ->
+                        "SSL/SNI"
+                }
+            profile.isOpenVpn && profile.isConfigured ->
+                "OpenVPN · " + when (profile.ovpnMode) {
+                    com.trigco.nitrogen.model.OvpnMode.DIRECT ->
+                        "Direct"
+                    com.trigco.nitrogen.model.OvpnMode.HTTP_PROXY ->
+                        "HTTP proxy"
+                    com.trigco.nitrogen.model.OvpnMode.SOCKS5 ->
+                        "SOCKS5"
+                    com.trigco.nitrogen.model.OvpnMode.SSL_SNI ->
+                        "SSL/SNI"
+                }
             connected -> buildString {
                 append(profile.mode.name)
                 status.activeRecordType?.let { append(" · ").append(it) }

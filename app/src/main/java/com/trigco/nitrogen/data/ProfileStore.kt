@@ -14,6 +14,8 @@ import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.Resolvers
 import com.trigco.nitrogen.model.ProfileLibrary
 import com.trigco.nitrogen.model.ProfileMigration
+import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
@@ -66,6 +68,7 @@ class ProfileStore(context: Context) {
         // Legacy single keys stay mirrored for the active profile.
         val libraryJson = stringPreferencesKey("profiles_json")
         val activeProfileId = stringPreferencesKey("active_profile_id")
+        val ovpnJson = stringPreferencesKey("ovpn_json")
     }
 
     /** Returns the saved profile, or null when nothing was saved yet. */
@@ -107,7 +110,16 @@ class ProfileStore(context: Context) {
             boundHwid = prefs[Keys.boundHwid] ?: "",
             profileSet = prefs[Keys.profileSet] ?: false,
             profileCustomized = prefs[Keys.profileCustomized] ?: false,
-        ))
+        ))?.let { base ->
+            // Legacy mirror carries the full profile JSON (OVPN fields
+            // included); prefer it when present.
+            val raw = prefs[Keys.ovpnJson]
+            if (raw.isNullOrBlank()) base else try {
+                decodeProfile(JSONObject(raw))
+            } catch (_: Exception) {
+                base
+            }
+        }
     }
 
     suspend fun save(profile: TunnelProfile) {
@@ -144,6 +156,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.boundHwid] = profile.boundHwid
             prefs[Keys.profileSet] = profile.profileSet
             prefs[Keys.profileCustomized] = profile.profileCustomized
+            prefs[Keys.ovpnJson] = encodeProfile(profile).toString()
         }
     }
 
@@ -201,7 +214,26 @@ class ProfileStore(context: Context) {
             boundHwid = prefs[Keys.boundHwid] ?: "",
             profileSet = prefs[Keys.profileSet] ?: false,
             profileCustomized = prefs[Keys.profileCustomized] ?: false,
-        ))
+        ))?.let { base ->
+            // Legacy mirror carries the full profile JSON (OVPN fields
+            // included); prefer it when present.
+            val raw = prefs[Keys.ovpnJson]
+            if (raw.isNullOrBlank()) base else try {
+                decodeProfile(JSONObject(raw))
+            } catch (_: Exception) {
+                base
+            }
+        }
+    }
+
+    /** Full-profile JSON (secrets encrypted) for service handoff. */
+    fun encodeProfileJson(profile: TunnelProfile): String =
+        encodeProfile(profile).toString()
+
+    fun decodeProfileJson(json: String): TunnelProfile? = try {
+        decodeProfile(JSONObject(json))
+    } catch (_: Exception) {
+        null
     }
 
     private fun encodeLibrary(library: ProfileLibrary): String {
@@ -236,6 +268,19 @@ class ProfileStore(context: Context) {
             .put("expiresAt", profile.expiresAtEpochMs)
             .put("serverProfileId", profile.serverProfileId)
             .put("boundHwid", profile.boundHwid)
+            .put("profileType", profile.profileType.name)
+            .put("ovpnConfig", CredentialCipher.encrypt(profile.ovpnConfig))
+            .put("ovpnMode", profile.ovpnMode.name)
+            .put("ovpnProxyHost", profile.ovpnProxyHost)
+            .put("ovpnProxyPort", profile.ovpnProxyPort)
+            .put("ovpnProxyUsername", profile.ovpnProxyUsername)
+            .put("ovpnProxyPassword", CredentialCipher.encrypt(profile.ovpnProxyPassword))
+            .put("ovpnPayload", CredentialCipher.encrypt(profile.ovpnPayload))
+            .put("ovpnSni", profile.ovpnSni)
+            .put("ovpnUsername", profile.ovpnUsername)
+            .put("ovpnPassword", CredentialCipher.encrypt(profile.ovpnPassword))
+            .put("ovpnDnsOverride", profile.ovpnDnsOverride)
+            .put("ovpnMtu", profile.ovpnMtu)
 
     private fun decodeLibrary(json: String, activeId: String): ProfileLibrary? =
         try {
@@ -287,6 +332,23 @@ class ProfileStore(context: Context) {
             expiresAtEpochMs = obj.optLong("expiresAt", 0L),
             serverProfileId = obj.optString("serverProfileId"),
             boundHwid = obj.optString("boundHwid"),
+            profileType = enumOrDefault(
+                obj.optString("profileType"), ProfileType.DNS,
+            ),
+            ovpnConfig = CredentialCipher.decrypt(obj.optString("ovpnConfig")),
+            ovpnMode = enumOrDefault(
+                obj.optString("ovpnMode"), OvpnMode.DIRECT,
+            ),
+            ovpnProxyHost = obj.optString("ovpnProxyHost"),
+            ovpnProxyPort = obj.optInt("ovpnProxyPort", 0),
+            ovpnProxyUsername = obj.optString("ovpnProxyUsername"),
+            ovpnProxyPassword = CredentialCipher.decrypt(obj.optString("ovpnProxyPassword")),
+            ovpnPayload = CredentialCipher.decrypt(obj.optString("ovpnPayload")),
+            ovpnSni = obj.optString("ovpnSni"),
+            ovpnUsername = obj.optString("ovpnUsername"),
+            ovpnPassword = CredentialCipher.decrypt(obj.optString("ovpnPassword")),
+            ovpnDnsOverride = obj.optString("ovpnDnsOverride"),
+            ovpnMtu = obj.optInt("ovpnMtu", 0),
         )
     }
 

@@ -1,0 +1,87 @@
+package com.trigco.nitrogen.data
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * At-rest encryption for OpenVPN secrets in ProfileStore (v0.8.48):
+ * the raw .ovpn config (it can contain a private key), payload and
+ * passwords are AES-256-GCM encrypted with an Android Keystore key
+ * that never leaves the device and is not backed up. Legacy plain
+ * values pass through on read and are encrypted on next save.
+ */
+object CredentialCipher {
+    private const val PREFIX = "enc:v1:"
+    private const val ALIAS = "nitrogen_profile_secrets"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+    fun encrypt(value: String): String {
+        if (value.isEmpty() || value.startsWith(PREFIX)) return value
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val body = cipher.iv + cipher.doFinal(
+                value.toByteArray(Charsets.UTF_8),
+            )
+            PREFIX + Base64.encodeToString(body, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            // Keystore unavailable (rare OEM bug): keep the profile
+            // usable rather than losing it; value stays app-private.
+            value
+        }
+    }
+
+    fun decrypt(value: String): String {
+        if (!value.startsWith(PREFIX)) return value
+        return try {
+            val body = Base64.decode(
+                value.removePrefix(PREFIX), Base64.NO_WRAP,
+            )
+            if (body.size <= 12) return ""
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                key(),
+                GCMParameterSpec(128, body.copyOfRange(0, 12)),
+            )
+            cipher.doFinal(body.copyOfRange(12, body.size))
+                .toString(Charsets.UTF_8)
+        } catch (_: Exception) {
+            // Key invalidated (lock-screen reset / restore on a new
+            // device): the secret is gone, the profile shell remains
+            // so the user can re-enter credentials.
+            ""
+        }
+    }
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply {
+            load(null)
+        }
+        (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)
+            ?.secretKey?.let { return it }
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore",
+        )
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or
+                    KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(
+                    KeyProperties.ENCRYPTION_PADDING_NONE,
+                )
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+}

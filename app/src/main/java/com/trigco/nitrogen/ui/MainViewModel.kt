@@ -10,6 +10,8 @@ import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.Transport
+import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.ProfileLibrary
 import com.trigco.nitrogen.model.TunnelProfile
@@ -422,6 +424,19 @@ class MainViewModel(
                 ?: base.recordTypes,
             // Engine is chosen in the wizard, never silently
             // inherited from the previous profile.
+            profileType = ProfileType.DNS,
+            ovpnConfig = "",
+            ovpnMode = OvpnMode.DIRECT,
+            ovpnProxyHost = "",
+            ovpnProxyPort = 0,
+            ovpnProxyUsername = "",
+            ovpnProxyPassword = "",
+            ovpnPayload = "",
+            ovpnSni = "",
+            ovpnUsername = "",
+            ovpnPassword = "",
+            ovpnDnsOverride = "",
+            ovpnMtu = 0,
             smartTransport = smartTransport,
             quicTransport = quicTransport,
             smartRecord = RecordTypes.normalizeSmartRecord(smartRecord),
@@ -430,6 +445,109 @@ class MainViewModel(
             applyLibrary(ProfileLibrary.fromSingle(next))
         } else {
             // Manual add never replaces an existing profile.
+            applyLibrary(_library.value.add(next))
+        }
+        return true
+    }
+
+    // ---- OpenVPN fields (v0.8.48) -------------------------------------
+    // Same locked guard as every mutator: locked OVPN profiles are
+    // frozen; connecting does not go through update().
+
+    fun setOvpnMode(mode: OvpnMode) = update { it.copy(ovpnMode = mode) }
+
+    fun setOvpnProxyHost(host: String) =
+        update { it.copy(ovpnProxyHost = host.trim()) }
+
+    fun setOvpnProxyPort(port: Int) =
+        update { it.copy(ovpnProxyPort = port.coerceIn(0, 65535)) }
+
+    fun setOvpnProxyUsername(user: String) =
+        update { it.copy(ovpnProxyUsername = user) }
+
+    fun setOvpnProxyPassword(pass: String) =
+        update { it.copy(ovpnProxyPassword = pass) }
+
+    fun setOvpnPayload(payload: String) =
+        update { it.copy(ovpnPayload = payload) }
+
+    fun setOvpnSni(sni: String) = update { it.copy(ovpnSni = sni.trim()) }
+
+    fun setOvpnUsername(user: String) =
+        update { it.copy(ovpnUsername = user) }
+
+    fun setOvpnPassword(pass: String) =
+        update { it.copy(ovpnPassword = pass) }
+
+    fun setOvpnDnsOverride(dns: String) =
+        update { it.copy(ovpnDnsOverride = dns.trim()) }
+
+    fun setOvpnMtu(mtu: Int) = update {
+        it.copy(ovpnMtu = if (mtu == 0 || mtu in 576..1500) mtu else 0)
+    }
+
+    fun setOvpnConfig(config: String) = update {
+        val next = it.copy(
+            ovpnConfig = config,
+            profileCustomized = true,
+        )
+        next.copy(profileSet = next.hasUsableCredentials)
+    }
+
+    /**
+     * Unified Add/Import OpenVPN path: adds a new OpenVPN profile
+     * (never replaces silently), DNS fields reset so no stale
+     * domain/key rides along. Caller validated the config already.
+     */
+    fun createOpenVpnProfile(
+        name: String,
+        config: String,
+        mode: OvpnMode,
+        proxyHost: String,
+        proxyPort: Int,
+        proxyUsername: String,
+        proxyPassword: String,
+        payload: String,
+        sni: String,
+        username: String,
+        password: String,
+        dnsOverride: String,
+        mtu: Int,
+    ): Boolean {
+        if (config.isBlank()) return false
+        val base = _profile.value
+        val next = base.copy(
+            id = "",
+            name = name.trim().ifEmpty { "OpenVPN profile" },
+            domain = "",
+            publicKey = "",
+            profileSet = true,
+            profileCustomized = true,
+            locked = false,
+            serverProfileId = "",
+            note = "",
+            expiresAtEpochMs = 0,
+            boundHwid = "",
+            smartTransport = false,
+            quicTransport = false,
+            profileType = ProfileType.OPENVPN,
+            ovpnConfig = config,
+            ovpnMode = mode,
+            ovpnProxyHost = proxyHost.trim(),
+            ovpnProxyPort = proxyPort.coerceIn(0, 65535),
+            ovpnProxyUsername = proxyUsername,
+            ovpnProxyPassword = proxyPassword,
+            ovpnPayload = payload,
+            ovpnSni = sni.trim(),
+            ovpnUsername = username,
+            ovpnPassword = password,
+            ovpnDnsOverride = dnsOverride.trim(),
+            ovpnMtu = if (mtu == 0 || mtu in 576..1500) mtu else 0,
+        )
+        if (!next.hasUsableCredentials) return false
+        if (_library.value.profiles.isEmpty()) {
+            applyLibrary(ProfileLibrary.fromSingle(next))
+        } else {
             applyLibrary(_library.value.add(next))
         }
         return true

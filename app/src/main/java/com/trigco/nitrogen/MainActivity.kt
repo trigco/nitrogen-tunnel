@@ -25,6 +25,7 @@ import com.trigco.nitrogen.ui.PendingNitImport
 import com.trigco.nitrogen.ui.NoteWebViewPool
 import android.net.Uri
 import android.os.Build
+import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.ui.theme.NitrogenTheme
 import com.trigco.nitrogen.ui.theme.ThemeMode
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity() {
                 // before declaring it invalid (v0.8.20).
                 var attempt = 0
                 while ((bytes == null || bytes.isEmpty() ||
-                        !ProfileNit.isNitBytes(bytes)) && attempt < 3
+                        !isImportable(bytes)) && attempt < 3
                 ) {
                     Thread.sleep(400)
                     val again = readCapped(uri)
@@ -115,12 +116,13 @@ class MainActivity : ComponentActivity() {
                     bytes.size > ProfileNit.MAX_FILE_BYTES ->
                         PendingNitImport.postError(
                             name,
-                            "That file is too large to be a .nit profile.",
+                            "That file is too large to be a .nit " +
+                                "or .ovpn profile.",
                         )
-                    !ProfileNit.isNitBytes(bytes) ->
+                    !isImportable(bytes) ->
                         PendingNitImport.postError(
                             name,
-                            "That file is not a Nitrogen .nit profile.",
+                            "That file is not a .nit or .ovpn profile.",
                         )
                     else -> PendingNitImport.post(bytes, name)
                 }
@@ -131,6 +133,13 @@ class MainActivity : ComponentActivity() {
             }
         }.start()
     }
+
+    /** .nit magic, or text that parses as an OpenVPN config. */
+    private fun isImportable(bytes: ByteArray): Boolean =
+        ProfileNit.isNitBytes(bytes) ||
+            OpenVpnConfig.looksLikeOvpn(
+                bytes.toString(Charsets.UTF_8),
+            )
 
     private fun displayName(uri: Uri): String? = try {
         when (uri.scheme) {

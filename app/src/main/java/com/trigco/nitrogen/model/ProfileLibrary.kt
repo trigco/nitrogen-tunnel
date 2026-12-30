@@ -88,6 +88,7 @@ data class ProfileLibrary(
     private fun nameFor(profile: TunnelProfile, suggested: String?): TunnelProfile {
         val fromFile = suggested?.trim()
             ?.removeSuffix(".nit")?.removeSuffix(".NIT")
+            ?.removeSuffix(".ovpn")?.removeSuffix(".OVPN")
             ?.replace('_', ' ')?.trim()
             ?.takeIf { it.isNotBlank() && !it.all { c -> c.isDigit() || c == '-' } }
         val base = when {

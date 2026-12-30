@@ -211,6 +211,7 @@ import com.trigco.nitrogen.core.AppLog
 import com.trigco.nitrogen.core.AppShortcuts
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.core.TunnelActionResult
+import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.TunnelController
 import com.trigco.nitrogen.core.EngineDiagnostics
 import com.trigco.nitrogen.core.SessionDiag
@@ -228,6 +229,8 @@ import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.DnsRecordType
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.Transport
+import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.model.isValidPublicKey
@@ -1221,7 +1224,13 @@ fun NitrogenApp(
     val vpnStatus by NitrogenVpnService.status.collectAsState()
     // Status shown is exactly what the Go core reported — the UI never
     // invents a "connected" state of its own.
-    val status = if (profile.mode == TunnelMode.VPN) vpnStatus else socksStatus
+    // OpenVPN always runs in the VPN service, whatever the DNS
+    // mode toggle says.
+    val status = if (profile.isOpenVpn || profile.mode == TunnelMode.VPN) {
+        vpnStatus
+    } else {
+        socksStatus
+    }
     val context = LocalContext.current
 
     // Update pill: check once on launch (silently). Previously there
@@ -1338,6 +1347,8 @@ fun NitrogenApp(
      * surfaces the system consent dialog; guard failures toast the
      * controller's message (the same texts the UI always showed).
      */
+    var showEngineSheet by remember { mutableStateOf(false) }
+
     fun connectViaController(onNeedsVpnPermission: () -> Unit) {
         appScope.launch {
             val outcome = TunnelController.connect(
@@ -1348,6 +1359,8 @@ fun NitrogenApp(
             when (outcome.result) {
                 TunnelActionResult.NeedsVpnPermission ->
                     onNeedsVpnPermission()
+                TunnelActionResult.NeedsEngineDownload ->
+                    showEngineSheet = true
                 TunnelActionResult.Started,
                 TunnelActionResult.AlreadyActive -> Unit
                 else -> if (outcome.message.isNotBlank()) {
@@ -1464,6 +1477,8 @@ fun NitrogenApp(
         profile.isConfigured,
         profile.locked,
         profile.mode,
+        profile.profileType,
+        profile.ovpnMode,
         profile.recordTypes,
         profile.resolver,
         vpnStatus.state,
@@ -1624,7 +1639,16 @@ fun NitrogenApp(
                     },
                     onOpenProfiles = { tab = 3 },
                 )
-                1 -> RecordsScreen(
+                1 -> if (profile.isOpenVpn) {
+                    EmptyState(
+                        icon = NitrogenIcons.Shield,
+                        title = "OpenVPN profile",
+                        body = "Record types belong to DNS tunnel " +
+                            "profiles. This profile connects with " +
+                            "your .ovpn config — mode, proxy and " +
+                            "payload live in Settings.",
+                    )
+                } else RecordsScreen(
                     locked = profile.locked,
                     selected = profile.recordTypes,
                     favorites = profile.favoriteRecordTypes,
@@ -1640,7 +1664,16 @@ fun NitrogenApp(
                     onSetQuicTransport = viewModel::setQuicTransport,
                     onSetSmartRecord = viewModel::setSmartRecord,
                 )
-                2 -> ResolversScreen(
+                2 -> if (profile.isOpenVpn) {
+                    EmptyState(
+                        icon = NitrogenIcons.Globe,
+                        title = "OpenVPN profile",
+                        body = "Resolvers belong to DNS tunnel " +
+                            "profiles. OpenVPN DNS comes from your " +
+                            "config/server (no carrier leak), with " +
+                            "an optional override in Settings.",
+                    )
+                } else ResolversScreen(
                     profile = profile,
                     viewModel = viewModel,
                     snackbarHostState = snackbarHostState,
@@ -1737,6 +1770,15 @@ fun NitrogenApp(
             },
         )
     }
+    if (showEngineSheet) {
+        EngineDownloadSheet(
+            onDismiss = { showEngineSheet = false },
+            onReady = {
+                showEngineSheet = false
+                toggleConnection()
+            },
+        )
+    }
     BackHandler(enabled = showHotspot) { showHotspot = false }
     AnimatedVisibility(
         visible = showHotspot,
@@ -1746,7 +1788,17 @@ fun NitrogenApp(
         exit = fadeOut(effectsSpring()) +
             slideOutVertically(expressiveSpring()) { it / 10 },
     ) {
-        HotspotShareScreen(
+        if (profile.isOpenVpn) {
+            // Hotspot sharing rides the DNS engine's local SOCKS;
+            // claiming it for OpenVPN would be a dead share.
+            EmptyState(
+                icon = NitrogenIcons.Router,
+                title = "Hotspot sharing is DNS-only",
+                body = "Sharing routes through the DNS tunnel " +
+                    "engine. Switch to a DNS profile to share; " +
+                    "OpenVPN profiles connect this device only.",
+            )
+        } else HotspotShareScreen(
             tunnelState = status.state,
             onConnectTunnel = ::toggleConnection,
             onClose = { showHotspot = false },
@@ -2532,6 +2584,7 @@ private sealed interface ImportPhase {
         val profile: TunnelProfile?,
     ) : ImportPhase
     data class Password(val meta: ProfileNit.Meta) : ImportPhase
+    data class Ovpn(val configText: String) : ImportPhase
     data class Busy(val message: String) : ImportPhase
     data object Success : ImportPhase
     data class Failed(
@@ -2610,6 +2663,8 @@ private fun ImportProfileSheet(
     }
     var password by remember(event.id) { mutableStateOf("") }
     var passwordError by remember(event.id) { mutableStateOf<String?>(null) }
+    // OpenVPN file preview form (mode/proxy/payload/SNI/creds).
+    var ovpnForm by remember(event.id) { mutableStateOf<OvpnForm?>(null) }
 
     fun fail(e: Exception) {
         phase = when (e) {
@@ -2640,8 +2695,34 @@ private fun ImportProfileSheet(
         val bytes = event.bytes
         if (bytes == null) {
             phase = ImportPhase.Failed(
-                event.error ?: "That file is not a Nitrogen .nit profile.",
+                event.error ?: "That file is not a .nit or .ovpn profile.",
             )
+            return@LaunchedEffect
+        }
+        // Unified import: .ovpn text auto-detects into the same
+        // sheet with OpenVPN preselected (v0.8.48).
+        if (!ProfileNit.isNitBytes(bytes)) {
+            val text = bytes.toString(Charsets.UTF_8)
+            if (OpenVpnConfig.looksLikeOvpn(text)) {
+                val inlineUser = try {
+                    OpenVpnConfig.parse(text).inlineUsername
+                } catch (_: Exception) {
+                    ""
+                }
+                ovpnForm = OvpnForm(
+                    name = event.fileName
+                        ?.removeSuffix(".ovpn")
+                        ?.removeSuffix(".OVPN")
+                        ?: "OpenVPN profile",
+                    config = text,
+                    username = inlineUser,
+                )
+                phase = ImportPhase.Ovpn(text)
+            } else {
+                phase = ImportPhase.Failed(
+                    "That file is not a .nit or .ovpn profile.",
+                )
+            }
             return@LaunchedEffect
         }
         try {
@@ -2674,6 +2755,13 @@ private fun ImportProfileSheet(
         scope.launch {
             try {
                 when {
+                    current is ImportPhase.Ovpn -> {
+                        val built = ovpnForm?.build("OpenVPN profile")
+                        if (built != null) {
+                            succeed(built)
+                        }
+                        // Invalid: form.error shows in the sheet.
+                    }
                     current is ImportPhase.Preview &&
                         current.profile != null ->
                         succeed(current.profile)
@@ -2820,6 +2908,9 @@ private fun ImportProfileSheet(
                     )
                     Text(
                         when (val p = phase) {
+                            is ImportPhase.Ovpn ->
+                                "OpenVPN config — check mode and " +
+                                    "credentials"
                             is ImportPhase.Preview ->
                                 if (p.profile?.locked == true ||
                                     p.meta.kind != ProfileNit.Kind.PLAIN
@@ -2827,7 +2918,11 @@ private fun ImportProfileSheet(
                                     "Locked profile — settings stay hidden"
                                 } else {
                                     p.profile?.let {
-                                        "${it.name} · ${it.domain}"
+                                        if (it.isOpenVpn) {
+                                            "${it.name} · OpenVPN"
+                                        } else {
+                                            "${it.name} · ${it.domain}"
+                                        }
                                     } ?: "Review and import"
                                 }
                             is ImportPhase.Password ->
@@ -2897,6 +2992,39 @@ private fun ImportProfileSheet(
                                     onChange = { replaceCurrent = it },
                                 )
                             }
+                            is ImportPhase.Ovpn -> {
+                                FlowRow(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                ) {
+                                    MetaChip(
+                                        NitrogenIcons.Shield,
+                                        "OpenVPN",
+                                        index = 0,
+                                    )
+                                    event.fileName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { name ->
+                                            MetaChip(
+                                                NitrogenIcons.Import,
+                                                name,
+                                                index = 1,
+                                            )
+                                        }
+                                }
+                                ovpnForm?.let { form ->
+                                    OvpnFormFields(
+                                        form,
+                                        showConfig = false,
+                                    )
+                                }
+                                ImportModeChoice(
+                                    replaceCurrent = replaceCurrent,
+                                    onChange = { replaceCurrent = it },
+                                )
+                            }
                             is ImportPhase.Password -> {
                                 MetaPills(current.meta)
                                 ProfileNoteView(current.meta.note, maxHeight = 440.dp)
@@ -2948,7 +3076,8 @@ private fun ImportProfileSheet(
                 }
             }
             when (phase) {
-                is ImportPhase.Preview, is ImportPhase.Password -> {
+                is ImportPhase.Preview, is ImportPhase.Password,
+                is ImportPhase.Ovpn -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PillButton(
                             text = "Cancel",
@@ -3116,8 +3245,28 @@ private fun HomeScreen(
     val personality = LocalPresetPersonality.current
     // Tidy per-session rows parsed from the engine status string;
     // the raw string itself now lives only in Logs.
-    val sessions = remember(message, locked) {
-        if (locked) emptyList() else SessionStatus.parse(message)
+    val sessions = remember(message, locked, profile.isOpenVpn) {
+        if (locked || profile.isOpenVpn) {
+            emptyList()
+        } else {
+            SessionStatus.parse(message)
+        }
+    }
+    val ovpnServerLabel = remember(profile) {
+        if (!profile.isOpenVpn || locked) {
+            "Hidden"
+        } else {
+            try {
+                val parsed = OpenVpnConfig.parse(
+                    profile.ovpnConfig, profile.ovpnMode,
+                )
+                parsed.primary?.let {
+                    "${it.host}:${it.port} ${parsed.proto.uppercase()}"
+                } ?: "OpenVPN"
+            } catch (_: Exception) {
+                "Check config"
+            }
+        }
     }
     // Structured per-pipe diagnostics from the engine (preferred
     // over parsing the status string). Polled while active; never
@@ -3130,7 +3279,7 @@ private fun HomeScreen(
     // rows stay unlocked-only.
     var downBps by remember { mutableStateOf<Long?>(null) }
     var upBps by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(state, locked) {
+    LaunchedEffect(state, locked, profile.isOpenVpn) {
         if (state != TunnelState.CONNECTED &&
             state != TunnelState.CONNECTING
         ) {
@@ -3140,8 +3289,42 @@ private fun HomeScreen(
             return@LaunchedEffect
         }
         var prevBytesUp: Long? = null
+        var prevBytesDown: Long? = null
         var prevAtMs = 0L
         while (true) {
+            if (profile.isOpenVpn) {
+                // Live speed from TUN counters; no DNS sessions.
+                diagSessions = emptyList()
+                val totals = NitrogenVpnService.ovpnByteTotals()
+                if (totals == null) {
+                    downBps = null
+                    upBps = null
+                    prevBytesDown = null
+                    prevBytesUp = null
+                } else {
+                    val now = System.currentTimeMillis()
+                    val prevDown = prevBytesDown
+                    val prevUp = prevBytesUp
+                    if (prevDown != null && prevUp != null &&
+                        now > prevAtMs &&
+                        totals.first >= prevDown &&
+                        totals.second >= prevUp
+                    ) {
+                        downBps = (totals.first - prevDown) *
+                            1_000 / (now - prevAtMs)
+                        upBps = (totals.second - prevUp) *
+                            1_000 / (now - prevAtMs)
+                    } else {
+                        downBps = downBps ?: 0L
+                        upBps = upBps ?: 0L
+                    }
+                    prevBytesDown = totals.first
+                    prevBytesUp = totals.second
+                    prevAtMs = now
+                }
+                delay(1_000)
+                continue
+            }
             val sessions = withContext(Dispatchers.IO) {
                 EngineDiagnostics.sessions()
             }
@@ -3328,17 +3511,23 @@ private fun HomeScreen(
                                         ),
                                     label = {
                                         Text(
-                                            entry.name,
+                                            if (entry.isOpenVpn) {
+                                                entry.name + " · OVPN"
+                                            } else {
+                                                entry.name
+                                            },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     },
                                     leadingIcon = {
                                         Icon(
-                                            if (entry.locked) {
-                                                NitrogenIcons.Lock
-                                            } else {
-                                                NitrogenIcons.Shield
+                                            when {
+                                                entry.locked ->
+                                                    NitrogenIcons.Lock
+                                                entry.isOpenVpn ->
+                                                    NitrogenIcons.Globe
+                                                else -> NitrogenIcons.Shield
                                             },
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp),
@@ -3451,8 +3640,8 @@ private fun HomeScreen(
                     Text(
                         when {
                             !configured ->
-                                "Import a .nit profile or enter your own " +
-                                    "domain and key to start tunnelling."
+                                "Add a DNS tunnel profile, or import " +
+                                    "your own OpenVPN .ovpn config."
                             locked && state == TunnelState.CONNECTED ->
                                 if (downBps != null) {
                                     "Locked profile · " +
@@ -3475,7 +3664,11 @@ private fun HomeScreen(
                             state == TunnelState.CONNECTING &&
                                 message.isNotEmpty() -> message
                             state == TunnelState.DISCONNECTED ->
-                                "Tap connect to start the DNS tunnel"
+                                if (profile.isOpenVpn) {
+                                    "Tap connect to start OpenVPN"
+                                } else {
+                                    "Tap connect to start the DNS tunnel"
+                                }
                             else -> ""
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3502,7 +3695,7 @@ private fun HomeScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "Import .nit  ·  Enter manually",
+                            "DNS Tunnel  ·  OpenVPN",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = onHero.copy(alpha = 0.75f),
@@ -3572,25 +3765,36 @@ private fun HomeScreen(
                             )
                         } else {
                             HeroStat(
-                                "Mode",
-                                if (locked) "Hidden" else profile.mode.name,
+                                if (profile.isOpenVpn) "Type" else "Mode",
+                                when {
+                                    locked -> "Hidden"
+                                    profile.isOpenVpn -> "OpenVPN"
+                                    else -> profile.mode.name
+                                },
                                 Modifier.weight(1f),
                                 icon = NitrogenIcons.Shield,
                             )
                             HeroStat(
-                                "Link",
-                                if (locked) {
-                                    "Hidden"
-                                } else {
-                                    profile.transport.name
+                                if (profile.isOpenVpn) "Mode" else "Link",
+                                when {
+                                    locked -> "Hidden"
+                                    profile.isOpenVpn ->
+                                        ovpnModeLabel(profile.ovpnMode)
+                                    else -> profile.transport.name
                                 },
                                 Modifier.weight(1f),
                                 icon = NitrogenIcons.Swap,
                             )
                             HeroStat(
-                                "Record",
+                                if (profile.isOpenVpn) "MTU" else "Record",
                                 when {
                                     locked -> "Hidden"
+                                    profile.isOpenVpn ->
+                                        if (profile.ovpnMtu > 0) {
+                                            profile.ovpnMtu.toString()
+                                        } else {
+                                            "Auto"
+                                        }
                                     activeType != null ->
                                         activeType.uppercase()
                                     else ->
@@ -3612,10 +3816,11 @@ private fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Globe,
-                        label = "Domain",
+                        label = if (profile.isOpenVpn) "Type" else "Domain",
                         tone = 0,
                         value = when {
                             locked -> "Hidden"
+                            profile.isOpenVpn -> "OpenVPN"
                             profile.domain.isBlank() -> "Not set"
                             else -> profile.domain
                         },
@@ -3623,49 +3828,107 @@ private fun HomeScreen(
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Resolvers,
-                        label = "Resolver(s)",
+                        label = if (profile.isOpenVpn) {
+                            "Mode"
+                        } else {
+                            "Resolver(s)"
+                        },
                         tone = 1,
-                        value = if (locked) "Hidden" else resolverSummary,
+                        value = when {
+                            locked -> "Hidden"
+                            profile.isOpenVpn ->
+                                ovpnModeLabel(profile.ovpnMode)
+                            else -> resolverSummary
+                        },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked) null else onOpenResolvers,
+                        onClick = if (locked || profile.isOpenVpn) {
+                            null
+                        } else {
+                            onOpenResolvers
+                        },
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Swap,
-                        label = "Transport",
+                        label = if (profile.isOpenVpn) {
+                            "Server"
+                        } else {
+                            "Transport"
+                        },
                         tone = 2,
-                        value = if (locked) "Hidden" else profile.transport.name,
+                        value = when {
+                            locked -> "Hidden"
+                            profile.isOpenVpn -> ovpnServerLabel
+                            else -> profile.transport.name
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Shield,
-                        label = "Mode" + if (locked) "" else " (tap)",
+                        label = if (profile.isOpenVpn) {
+                            "DNS"
+                        } else {
+                            "Mode" + if (locked) "" else " (tap)"
+                        },
                         tone = 0,
-                        value = if (locked) "Hidden" else profile.mode.name,
+                        value = when {
+                            locked -> "Hidden"
+                            profile.isOpenVpn ->
+                                profile.ovpnDnsOverride
+                                    .ifBlank { "Server DNS" }
+                            else -> profile.mode.name
+                        },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked) null else onToggleMode,
+                        onClick = if (locked || profile.isOpenVpn) {
+                            null
+                        } else {
+                            onToggleMode
+                        },
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
                         icon = NitrogenIcons.Router,
-                        label = "SOCKS endpoint",
+                        label = if (profile.isOpenVpn) {
+                            "MTU"
+                        } else {
+                            "SOCKS endpoint"
+                        },
                         tone = 1,
-                        value = "127.0.0.1:1080",
+                        value = if (profile.isOpenVpn) {
+                            if (locked) {
+                                "Hidden"
+                            } else if (profile.ovpnMtu > 0) {
+                                profile.ovpnMtu.toString()
+                            } else {
+                                "Auto"
+                            }
+                        } else {
+                            "127.0.0.1:1080"
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Records,
-                        label = "Record types",
-                        tone = 2,
-                        value = if (locked) {
-                            "Hidden"
+                        label = if (profile.isOpenVpn) {
+                            "Profile"
                         } else {
-                            "${profile.recordTypes.size} selected"
+                            "Record types"
+                        },
+                        tone = 2,
+                        value = when {
+                            profile.isOpenVpn -> profile.kindLabel
+                            locked -> "Hidden"
+                            else ->
+                                "${profile.recordTypes.size} selected"
                         },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked) null else onOpenRecords,
+                        onClick = if (locked || profile.isOpenVpn) {
+                            null
+                        } else {
+                            onOpenRecords
+                        },
                     )
                 }
             }
@@ -3703,8 +3966,13 @@ private fun HomeScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "Share the tunnel with hotspot clients " +
-                                "via proxy (or root NAT).",
+                            if (profile.isOpenVpn) {
+                                "DNS profiles only — OpenVPN " +
+                                    "connects this device."
+                            } else {
+                                "Share the tunnel with hotspot " +
+                                    "clients via proxy (or root NAT)."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -3720,15 +3988,23 @@ private fun HomeScreen(
         item {
             if (locked) {
                 LockedNotice(
-                    "This is a locked profile. Domain, resolvers, record " +
-                        "types and every other setting are hidden and " +
-                        "cannot be changed. You can still connect. " +
-                        "Manage it in Settings.",
+                    if (profile.isOpenVpn) {
+                        "This is a locked OpenVPN profile. Config, " +
+                            "server and credentials are hidden and " +
+                            "cannot be changed. You can still " +
+                            "connect. Manage it in Settings."
+                    } else {
+                        "This is a locked profile. Domain, " +
+                            "resolvers, record types and every " +
+                            "other setting are hidden and cannot " +
+                            "be changed. You can still connect. " +
+                            "Manage it in Settings."
+                    },
                 )
             }
         }
 
-        if (!locked) item {
+        if (!locked && !profile.isOpenVpn) item {
             Column(Modifier.fillMaxWidth()) {
                 SectionTitle("Selected record types") {
                     PillButton(text = "Edit", icon = NitrogenIcons.Records, kind = PillKind.Tonal, height = 40.dp, onClick = onOpenRecords)
@@ -6422,9 +6698,15 @@ private fun SettingsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "Android hotspot clients bypass the VPN. " +
-                                "Share the tunnel via a local proxy, " +
-                                "or root NAT if available.",
+                            if (profile.isOpenVpn) {
+                                "DNS profiles only — OpenVPN " +
+                                    "connects this device."
+                            } else {
+                                "Android hotspot clients bypass " +
+                                    "the VPN. Share the tunnel via " +
+                                    "a local proxy, or root NAT " +
+                                    "if available."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -6442,11 +6724,20 @@ private fun SettingsScreen(
         if (profile.locked) {
             item {
                 LockedNotice(
-                    "Locked profile: domain, key, resolvers, record " +
-                        "types, transport, mode and MTU are hidden and " +
-                        "cannot be edited. You can connect, export it " +
-                        "locked again, import another profile, or remove " +
-                        "it below.",
+                    if (profile.isOpenVpn) {
+                        "Locked OpenVPN profile: config, server, " +
+                            "mode and credentials are hidden and " +
+                            "cannot be edited. You can connect, " +
+                            "export it locked again, import " +
+                            "another profile, or remove it below."
+                    } else {
+                        "Locked profile: domain, key, resolvers, " +
+                            "record types, transport, mode and " +
+                            "MTU are hidden and cannot be " +
+                            "edited. You can connect, export it " +
+                            "locked again, import another " +
+                            "profile, or remove it below."
+                    },
                 )
             }
             item {
@@ -6493,9 +6784,9 @@ private fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "Add your own profile to connect — " +
-                                        "import a .nit file or enter " +
-                                        "your domain and key.",
+                                    "Add your own profile to " +
+                                        "connect — DNS tunnel, or " +
+                                        "your OpenVPN .ovpn config.",
                                     style = MaterialTheme.typography
                                         .bodySmall,
                                     color = heroForeground()
@@ -6514,6 +6805,14 @@ private fun SettingsScreen(
                 }
             }
         }
+        if (profile.isOpenVpn) {
+            item {
+                OpenVpnSettingsSection(
+                    profile = profile,
+                    viewModel = viewModel,
+                )
+            }
+        } else {
         item { SectionHeader(NitrogenIcons.Globe, "Profile") }
         item {
             SettingsCard {
@@ -6824,6 +7123,7 @@ private fun SettingsScreen(
             }
         }
 
+        }
         item {
             ProfileFileCard(
                 activeProfile = profile,
@@ -7471,6 +7771,10 @@ private fun SettingsScreen(
                 )
                 HorizontalDivider(color = colors.outlineVariant)
                 CacheRow()
+                HorizontalDivider(color = colors.outlineVariant)
+                EngineSettingsRow(
+                    tunnelActive = TunnelController.isAnyActive(),
+                )
             }
         }
     }
@@ -7602,7 +7906,11 @@ private fun ProfileLibraryCard(
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconBadge(
-                        if (entry.locked) NitrogenIcons.Lock else NitrogenIcons.Shield,
+                        when {
+                            entry.locked -> NitrogenIcons.Lock
+                            entry.isOpenVpn -> NitrogenIcons.Globe
+                            else -> NitrogenIcons.Shield
+                        },
                         shapeKey = entry.id,
                     )
                     Spacer(Modifier.width(12.dp))
@@ -7616,7 +7924,9 @@ private fun ProfileLibraryCard(
                         )
                         Text(
                             when {
-                                entry.locked -> "Details hidden · connect-only"
+                                entry.locked ->
+                                    "Details hidden · connect-only"
+                                entry.isOpenVpn -> ovpnSummary(entry)
                                 entry.domain.isNotBlank() -> entry.domain
                                 else -> "Not configured"
                             },
@@ -8050,7 +8360,7 @@ private fun ProfileFileCard(
                         val data = input.readBytes()
                         if (data.size > ProfileNit.MAX_FILE_BYTES) {
                             throw ProfileNit.NitException(
-                                "File is too large to be a .nit profile.",
+                                "File is too large to be a .nit or .ovpn profile.",
                             )
                         }
                         data
@@ -8077,10 +8387,19 @@ handleImportBytes(bytes)
                         "(never unlocked), or replaced by importing " +
                         "another .nit file."
                 } else {
-                    "Export this profile to a .nit file, or import one. " +
-                        "Locked export hides every setting after import: " +
-                        "the receiver can connect but cannot see or edit " +
-                        "the domain, resolvers or record types."
+                    if (profile.isOpenVpn) {
+                        "Export this OpenVPN profile to a .nit " +
+                            "file, or import a .nit / .ovpn file. " +
+                            "Locked export hides the config, " +
+                            "server and credentials after import."
+                    } else {
+                        "Export this profile to a .nit file, or " +
+                            "import one. Locked export hides " +
+                            "every setting after import: the " +
+                            "receiver can connect but cannot see " +
+                            "or edit the domain, resolvers or " +
+                            "record types."
+                    }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -8163,7 +8482,7 @@ handleImportBytes(bytes)
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Import .nit") },
+                                text = { Text("Import .nit / .ovpn") },
                                 leadingIcon = {
                                     Icon(
                                         NitrogenIcons.Import,
@@ -8179,7 +8498,7 @@ handleImportBytes(bytes)
                     }
                 }
                 PillButton(
-                    text = "Import .nit",
+                    text = "Import",
                     icon = NitrogenIcons.Import,
                     kind = PillKind.Tonal,
                     height = 54.dp,
@@ -8285,8 +8604,17 @@ handleImportBytes(bytes)
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    "Readable file. Anyone can see the " +
-                                        "domain, resolvers and settings.",
+                                    if (profile.isOpenVpn) {
+                                        "Readable file. Anyone can " +
+                                            "see the full .ovpn " +
+                                            "config, private key " +
+                                            "and saved password. " +
+                                            "Use Locked to hide them."
+                                    } else {
+                                        "Readable file. Anyone can " +
+                                            "see the domain, " +
+                                            "resolvers and settings."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
                                 )
@@ -9205,7 +9533,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 // spring step transitions, shape-morph progress, success animation.
 // ---------------------------------------------------------------------------
 
-private enum class WizardStep { Welcome, Manual, QuickPick, Summary, Success }
+private enum class WizardStep { Welcome, Manual, QuickPick, Summary, Success, OpenVpn }
 
 @Composable
 private fun AddProfileWizard(
@@ -9228,6 +9556,10 @@ private fun AddProfileWizard(
     var smartRecordPick by remember { mutableStateOf("TXT") }
     var error by remember { mutableStateOf<String?>(null) }
     var importedName by remember { mutableStateOf<String?>(null) }
+    // Unified Add/Import (v0.8.48): one entry, type selector,
+    // form swaps by type.
+    var profileType by remember { mutableStateOf(ProfileType.DNS) }
+    val ovpnForm = remember { OvpnForm() }
 
     fun succeed(name: String?) {
         importedName = name
@@ -9253,7 +9585,7 @@ private fun AddProfileWizard(
                         val data = it.readBytes()
                         if (data.size > ProfileNit.MAX_FILE_BYTES) {
                             throw ProfileNit.NitException(
-                                "File is too large to be a .nit profile.",
+                                "File is too large to be a .nit or .ovpn profile.",
                             )
                         }
                         data
@@ -9269,7 +9601,8 @@ private fun AddProfileWizard(
     BackHandler {
         when (step) {
             WizardStep.Welcome, WizardStep.Success -> onClose()
-            WizardStep.Manual -> step = WizardStep.Welcome
+            WizardStep.Manual, WizardStep.OpenVpn ->
+                step = WizardStep.Welcome
             WizardStep.QuickPick -> step = WizardStep.Manual
             WizardStep.Summary -> step = WizardStep.QuickPick
         }
@@ -9281,6 +9614,7 @@ private fun AddProfileWizard(
         WizardStep.QuickPick -> 2
         WizardStep.Summary -> 3
         WizardStep.Success -> 4
+        WizardStep.OpenVpn -> 1
     }
 
     Surface(
@@ -9339,6 +9673,8 @@ private fun AddProfileWizard(
                                 WizardStep.QuickPick -> "Resolver and records"
                                 WizardStep.Summary -> "Check and create"
                                 WizardStep.Success -> "All set"
+                                WizardStep.OpenVpn ->
+                                    "Your .ovpn config"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -9414,6 +9750,8 @@ private fun AddProfileWizard(
                         when (current) {
                             WizardStep.Welcome -> WizardWelcome(
                                 error = error,
+                                profileType = profileType,
+                                onProfileType = { profileType = it },
                                 onImport = {
                                     error = null
                                     importLauncher.launch(arrayOf("*/*"))
@@ -9422,7 +9760,61 @@ private fun AddProfileWizard(
                                     error = null
                                     step = WizardStep.Manual
                                 },
+                                onOpenVpnPaste = {
+                                    error = null
+                                    step = WizardStep.OpenVpn
+                                },
                             )
+                            WizardStep.OpenVpn -> Column(
+                                verticalArrangement =
+                                    Arrangement.spacedBy(14.dp),
+                            ) {
+                                OvpnFormFields(ovpnForm)
+                                PillButton(
+                                    text = "Import .ovpn file instead",
+                                    icon = NitrogenIcons.Import,
+                                    kind = PillKind.Tonal,
+                                    height = 52.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        importLauncher.launch(
+                                            arrayOf("*/*"),
+                                        )
+                                    },
+                                )
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                ) {
+                                    PillButton(
+                                        text = "Back",
+                                        kind = PillKind.Outlined,
+                                        height = 54.dp,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            step = WizardStep.Welcome
+                                        },
+                                    )
+                                    PillButton(
+                                        text = "Create profile",
+                                        icon = NitrogenIcons.Check,
+                                        height = 54.dp,
+                                        modifier = Modifier.weight(1.4f),
+                                        onClick = {
+                                            val built = ovpnForm.build(
+                                                "OpenVPN profile",
+                                            )
+                                            if (built != null) {
+                                                onDisconnect()
+                                                viewModel.importProfile(
+                                                    built,
+                                                )
+                                                succeed(built.name)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                             WizardStep.Manual -> WizardManual(
                                 domain = domain,
                                 onDomain = { domain = it },
@@ -9492,8 +9884,11 @@ private fun AddProfileWizard(
 @Composable
 private fun WizardWelcome(
     error: String?,
+    profileType: ProfileType,
+    onProfileType: (ProfileType) -> Unit,
     onImport: () -> Unit,
     onManual: () -> Unit,
+    onOpenVpnPaste: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -9545,8 +9940,8 @@ private fun WizardWelcome(
             )
             Text(
                 "Nitrogen ships with no default profile. Add your " +
-                    "own — import a .nit file someone gave you, or " +
-                    "enter your server domain and key.",
+                    "own — a DNS tunnel profile, or your own " +
+                    "OpenVPN .ovpn config.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = heroForeground().copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
@@ -9568,22 +9963,75 @@ private fun WizardWelcome(
             )
         }
     }
-    WizardChoiceCard(
-        icon = NitrogenIcons.Import,
-        title = "Import .nit profile",
-        body = "Pick a profile file. Locked profiles stay hidden " +
-            "and connect-only, exactly as exported.",
-        index = 0,
-        onClick = onImport,
-    )
-    WizardChoiceCard(
-        icon = NitrogenIcons.Globe,
-        title = "Enter manually",
-        body = "Type your tunnel domain and server public key, " +
-            "then quick-pick resolver and record types.",
-        index = 1,
-        onClick = onManual,
-    )
+    // One Add/Import system: pick the profile type, the form
+    // below swaps to match.
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        FilterChip(
+            selected = profileType == ProfileType.DNS,
+            onClick = { onProfileType(ProfileType.DNS) },
+            label = { Text("DNS Tunnel") },
+            leadingIcon = {
+                Icon(
+                    NitrogenIcons.Globe,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            modifier = Modifier.weight(1f),
+        )
+        FilterChip(
+            selected = profileType == ProfileType.OPENVPN,
+            onClick = { onProfileType(ProfileType.OPENVPN) },
+            label = { Text("OpenVPN") },
+            leadingIcon = {
+                Icon(
+                    NitrogenIcons.Shield,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            modifier = Modifier.weight(1f),
+        )
+    }
+    if (profileType == ProfileType.DNS) {
+        WizardChoiceCard(
+            icon = NitrogenIcons.Import,
+            title = "Import .nit profile",
+            body = "Pick a profile file. Locked profiles stay " +
+                "hidden and connect-only, exactly as exported.",
+            index = 0,
+            onClick = onImport,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Globe,
+            title = "Enter manually",
+            body = "Type your tunnel domain and server public " +
+                "key, then quick-pick resolver and record types.",
+            index = 1,
+            onClick = onManual,
+        )
+    } else {
+        WizardChoiceCard(
+            icon = NitrogenIcons.Import,
+            title = "Import .ovpn file",
+            body = "Pick your OpenVPN config. Direct, HTTP " +
+                "proxy + payload, SOCKS5 and SSL/SNI modes " +
+                "are set in the next sheet.",
+            index = 0,
+            onClick = onImport,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Shield,
+            title = "Paste .ovpn config",
+            body = "Paste the config text and set mode, proxy, " +
+                "payload, SNI and credentials here.",
+            index = 1,
+            onClick = onOpenVpnPaste,
+        )
+    }
     Text(
         "Your profile is stored only on this device.",
         style = MaterialTheme.typography.bodySmall,

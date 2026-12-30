@@ -1,5 +1,7 @@
 package com.trigco.nitrogen.data
 
+import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.Transport
@@ -64,6 +66,8 @@ import javax.crypto.spec.SecretKeySpec
 object ProfileNit {
     const val FORMAT = "nitrogen-profile"
     const val FORMAT_VERSION = 4
+    /** v5 = OpenVPN payloads; DNS exports stay v4 for old apps. */
+    const val FORMAT_VERSION_OVPN = 5
     const val MIN_FORMAT_VERSION = 1
     const val MAX_FILE_BYTES = 1024 * 1024
 
@@ -197,7 +201,11 @@ object ProfileNit {
             return NitJson.write(
                 linkedMapOf(
                     "format" to FORMAT,
-                    "formatVersion" to FORMAT_VERSION,
+                    "formatVersion" to if (effective.isOpenVpn) {
+                        FORMAT_VERSION_OVPN
+                    } else {
+                        FORMAT_VERSION
+                    },
                     "kind" to KIND_PLAIN,
                     "note" to note,
                     "expiresAtEpochMs" to expiresAtEpochMs,
@@ -213,12 +221,22 @@ object ProfileNit {
             writeBinary(
                 BIN_KIND_APPKEY, appKey(salt, PBKDF2_ITERATIONS), salt,
                 note, expiresAtEpochMs, bound, "", plainBytes,
+                version = if (effective.isOpenVpn) {
+                    FORMAT_VERSION_OVPN
+                } else {
+                    BINARY_VERSION
+                },
             )
         } else {
             writeBinary(
                 BIN_KIND_PASSWORD,
                 passwordKey(password, salt, PBKDF2_ITERATIONS), salt,
                 note, expiresAtEpochMs, bound, "", plainBytes,
+                version = if (effective.isOpenVpn) {
+                    FORMAT_VERSION_OVPN
+                } else {
+                    BINARY_VERSION
+                },
             )
         }
     }
@@ -346,6 +364,11 @@ object ProfileNit {
         return writeBinary(
             BIN_KIND_SERVER, SecretKeySpec(key, "AES"), salt,
             note, expiresAtEpochMs, bound, profileId, plainBytes,
+            version = if (effective.isOpenVpn) {
+                FORMAT_VERSION_OVPN
+            } else {
+                BINARY_VERSION
+            },
         )
     }
 
@@ -479,6 +502,7 @@ object ProfileNit {
         kindByte: Int, key: SecretKeySpec, salt: ByteArray,
         note: String, expiresAtEpochMs: Long, boundHwid: String,
         profileId: String, plainBytes: ByteArray,
+        version: Int = BINARY_VERSION,
     ): ByteArray {
         val random = SecureRandom()
         val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
@@ -503,7 +527,7 @@ object ProfileNit {
         val headerObf = xorKeystream(headerPlain, salt)
         val prefix = java.io.ByteArrayOutputStream().apply {
             write(BINARY_MAGIC)
-            write(BINARY_VERSION)
+            write(version)
             write(kindByte)
             write(padding.size)
             write(padding)
@@ -526,7 +550,7 @@ object ProfileNit {
             throw NitException("File is too large to be a .nit profile.")
         }
         if (!isBinary(bytes) || bytes.size < 7) damaged()
-        if ((bytes[4].toInt() and 0xFF) != BINARY_VERSION) {
+        if ((bytes[4].toInt() and 0xFF) !in BINARY_VERSION..FORMAT_VERSION_OVPN) {
             throw NitException(
                 "Unsupported .nit format version. " +
                     "Update Nitrogen Tunnel and try again.",
@@ -650,7 +674,7 @@ object ProfileNit {
             throw NitException("Not a Nitrogen profile (.nit) file.")
         }
         val version = (header["formatVersion"] as? Number)?.toInt()
-        if (version == null || version !in MIN_FORMAT_VERSION..FORMAT_VERSION) {
+        if (version == null || version !in MIN_FORMAT_VERSION..FORMAT_VERSION_OVPN) {
             throw NitException(
                 "Unsupported .nit format version: ${version ?: "?"}. " +
                     "Update Nitrogen Tunnel and try again.",
@@ -778,6 +802,19 @@ object ProfileNit {
             "note" to profile.note,
             "expiresAtEpochMs" to profile.expiresAtEpochMs,
             "boundHwid" to profile.boundHwid,
+            "profileType" to profile.profileType.name,
+            "ovpnConfig" to profile.ovpnConfig,
+            "ovpnMode" to profile.ovpnMode.name,
+            "ovpnProxyHost" to profile.ovpnProxyHost,
+            "ovpnProxyPort" to profile.ovpnProxyPort,
+            "ovpnProxyUsername" to profile.ovpnProxyUsername,
+            "ovpnProxyPassword" to profile.ovpnProxyPassword,
+            "ovpnPayload" to profile.ovpnPayload,
+            "ovpnSni" to profile.ovpnSni,
+            "ovpnUsername" to profile.ovpnUsername,
+            "ovpnPassword" to profile.ovpnPassword,
+            "ovpnDnsOverride" to profile.ovpnDnsOverride,
+            "ovpnMtu" to profile.ovpnMtu,
         )
 
     private fun profileFromJson(obj: Map<*, *>): TunnelProfile {
@@ -787,6 +824,41 @@ object ProfileNit {
                 (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() }
             } ?: emptyList()
 
+        // OpenVPN payload (v5): raw strings, never trimmed — the
+        // config/payload/password bytes are significant.
+        fun raw(key: String): String = obj[key] as? String ?: ""
+        if (str("profileType").equals("OPENVPN", ignoreCase = true)) {
+            val config = raw("ovpnConfig")
+            if (config.isBlank()) {
+                throw NitException("OpenVPN profile has no config.")
+            }
+            return TunnelProfile(
+                name = str("name").ifEmpty { "OpenVPN profile" },
+                profileType = ProfileType.OPENVPN,
+                ovpnConfig = config,
+                ovpnMode = OvpnMode.entries.firstOrNull {
+                    it.name.equals(str("ovpnMode"), ignoreCase = true)
+                } ?: OvpnMode.DIRECT,
+                ovpnProxyHost = str("ovpnProxyHost"),
+                ovpnProxyPort = ((obj["ovpnProxyPort"] as? Number)
+                    ?.toInt() ?: 0).coerceIn(0, 65535),
+                ovpnProxyUsername = raw("ovpnProxyUsername"),
+                ovpnProxyPassword = raw("ovpnProxyPassword"),
+                ovpnPayload = raw("ovpnPayload"),
+                ovpnSni = str("ovpnSni"),
+                ovpnUsername = raw("ovpnUsername"),
+                ovpnPassword = raw("ovpnPassword"),
+                ovpnDnsOverride = str("ovpnDnsOverride"),
+                ovpnMtu = ((obj["ovpnMtu"] as? Number)?.toInt() ?: 0)
+                    .takeIf { it == 0 || it in 576..1500 } ?: 0,
+                note = str("note"),
+                expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)
+                    ?.toLong() ?: 0L,
+                boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+                profileSet = true,
+                profileCustomized = true,
+            )
+        }
         val domain = str("domain")
         if (domain.isEmpty() || domain.any { it.isWhitespace() }) {
             throw NitException("Profile has no valid tunnel domain.")

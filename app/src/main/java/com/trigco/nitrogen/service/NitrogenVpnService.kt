@@ -27,13 +27,21 @@ import com.trigco.nitrogen.R
 import com.trigco.nitrogen.core.AppActions
 import com.trigco.nitrogen.core.AppShortcuts
 import com.trigco.nitrogen.core.EngineDiagnostics
+import com.trigco.nitrogen.core.OpenVpnClient
+import com.trigco.nitrogen.core.OpenVpnConfig
+import com.trigco.nitrogen.core.OpenVpnEngineManager
+import com.trigco.nitrogen.core.OpenVpnRelay
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.TunnelStatus
+import com.trigco.nitrogen.data.ProfileStore
+import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.ThemeMode
 import com.trigco.nitrogen.ui.theme.ThemePrefs
 import com.trigco.nitrogen.ui.theme.presetScheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.StateFlow
 import mobile.Callback
 import mobile.Mobile
@@ -85,6 +93,24 @@ class NitrogenVpnService : VpnService() {
 
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private var pendingRestart: Runnable? = null
+
+    // OpenVPN session (v0.8.48): exactly one engine runs at a time
+    // inside this single VpnService; generation guards callbacks
+    // from a previous session after a clean switch/stop.
+    @Volatile
+    private var ovpnProfile: TunnelProfile? = null
+
+    @Volatile
+    private var ovpnClient: OpenVpnClient? = null
+
+    @Volatile
+    private var ovpnRelay: OpenVpnRelay? = null
+
+    @Volatile
+    private var ovpnGeneration = 0
+
+    @Volatile
+    private var ovpnDetailsLabel: String = "OpenVPN"
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -174,6 +200,9 @@ class NitrogenVpnService : VpnService() {
     private var lastBytesUp: Long = -1L
 
     @Volatile
+    private var lastBytesDown: Long = -1L
+
+    @Volatile
     private var lastSpeedPollMs: Long = 0L
 
     private val speedPoller = object : Runnable {
@@ -181,6 +210,11 @@ class NitrogenVpnService : VpnService() {
             if (_status.value.state != TunnelState.CONNECTED) return
             // Fetch off the main thread; refresh notification after.
             Thread {
+                if (ovpnProfile != null) {
+                    pollOvpnSpeed()
+                    watchdogHandler.post { updateNotification() }
+                    return@Thread
+                }
                 val totals = EngineDiagnostics.totals()
                 if (totals == null) {
                     downSpeedLabel = ""
@@ -213,6 +247,36 @@ class NitrogenVpnService : VpnService() {
             // Throttled: one notification refresh per 5 s at most.
             watchdogHandler.postDelayed(this, 5_000)
         }
+    }
+
+    /** Live OpenVPN down/up rates from TUN (or relay) counters. */
+    private fun pollOvpnSpeed() {
+        val totals = ovpnByteTotals()
+        if (totals == null) {
+            downSpeedLabel = ""
+            upSpeedLabel = ""
+            lastBytesDown = -1L
+            lastBytesUp = -1L
+            return
+        }
+        val (down, up) = totals
+        val nowMs = System.currentTimeMillis()
+        val prevDown = lastBytesDown
+        val prevUp = lastBytesUp
+        val prevMs = lastSpeedPollMs
+        if (prevDown >= 0 && prevUp >= 0 && nowMs > prevMs &&
+            down >= prevDown && up >= prevUp
+        ) {
+            downSpeedLabel = "↓ " + EngineDiagnostics.formatRate(
+                (down - prevDown) * 1000 / (nowMs - prevMs),
+            )
+            upSpeedLabel = "↑ " + EngineDiagnostics.formatRate(
+                (up - prevUp) * 1000 / (nowMs - prevMs),
+            )
+        }
+        lastBytesDown = down
+        lastBytesUp = up
+        lastSpeedPollMs = nowMs
     }
 
     /** Last state the tile/shortcuts were refreshed for. */
@@ -422,11 +486,62 @@ class NitrogenVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        if (intent?.getStringExtra(EXTRA_PROFILE_TYPE) == "openvpn") {
+            val json = intent.getStringExtra(EXTRA_OVPN_PROFILE)
+            val profile = json?.let {
+                ProfileStore(applicationContext).decodeProfileJson(it)
+            }
+            if (profile == null || !profile.isOpenVpn) {
+                _status.value = TunnelStatus(
+                    TunnelState.ERROR,
+                    message = "OpenVPN profile could not be read.",
+                )
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            startOpenVpn(profile)
+            return START_STICKY
+        }
+        if (intent == null && lastSavedType() == "openvpn") {
+            // System recreated the service: reload the active
+            // profile from the store (credentials never sit in
+            // service prefs) and reconnect if it is still OpenVPN.
+            startForegroundWithNotification()
+            acquireLocks()
+            _status.value = TunnelStatus(
+                TunnelState.CONNECTING,
+                message = "Reconnecting OpenVPN…",
+            )
+            Thread {
+                val profile = try {
+                    runBlocking {
+                        ProfileStore(applicationContext).loadLibrary()
+                            .active
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                watchdogHandler.post {
+                    if (profile != null && profile.isOpenVpn &&
+                        profile.isConfigured
+                    ) {
+                        startOpenVpn(profile)
+                    } else {
+                        stopTunnel()
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }.start()
+            return START_STICKY
+        }
+
         val cfg = configFromIntent(intent) ?: lastSavedConfig()
         if (cfg == null) {
             stopSelf()
             return START_NOT_STICKY
         }
+        stopOpenVpnSession()
         config = cfg
         saveConfig(cfg.toSavedJson())
         userStopped = false
@@ -501,6 +616,193 @@ class NitrogenVpnService : VpnService() {
         return START_STICKY
     }
 
+    private fun stopOpenVpnSession() {
+        ovpnGeneration += 1
+        try { ovpnClient?.stopClient() } catch (_: Exception) {}
+        try { ovpnRelay?.stop() } catch (_: Exception) {}
+        ovpnClient = null
+        ovpnRelay = null
+        ovpnProfile = null
+        activeOvpnClient = null
+        activeOvpnRelay = null
+    }
+
+    private fun startOpenVpn(profile: TunnelProfile) {
+        // Clean switch: proven DNS core stops, watchdog cancelled.
+        cancelWatchdog()
+        try { Mobile.stopTun() } catch (_: Exception) {}
+        try { Mobile.stop() } catch (_: Exception) {}
+        tun?.close()
+        tun = null
+        stopOpenVpnSession()
+        config = null
+        ovpnProfile = profile
+        userStopped = false
+        sessionEstablished = false
+        restartAttempts = 0
+        connectedSinceMs = 0L
+        downSpeedLabel = ""
+        upSpeedLabel = ""
+        lastBytesDown = -1L
+        lastBytesUp = -1L
+        lastSpeedPollMs = 0L
+        ovpnDetailsLabel = if (profile.locked) {
+            "Locked profile · details hidden"
+        } else {
+            val mode = when (profile.ovpnMode) {
+                OvpnMode.DIRECT -> "Direct"
+                OvpnMode.HTTP_PROXY -> "HTTP proxy"
+                OvpnMode.SOCKS5 -> "SOCKS5"
+                OvpnMode.SSL_SNI -> "SSL/SNI"
+            }
+            try {
+                val parsed = OpenVpnConfig.parse(
+                    profile.ovpnConfig, profile.ovpnMode,
+                )
+                val primary = parsed.primary
+                if (primary == null) {
+                    "OpenVPN · $mode"
+                } else {
+                    "OpenVPN · $mode · ${primary.host}:" +
+                        "${primary.port} " +
+                        parsed.proto.uppercase()
+                }
+            } catch (_: Exception) {
+                "OpenVPN · $mode"
+            }
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(KEY_LAST_TYPE, "openvpn")
+            .apply()
+        startForegroundWithNotification()
+        acquireLocks()
+        running = true
+        _status.value = TunnelStatus(
+            TunnelState.CONNECTING,
+            message = if (profile.locked) {
+                "Connecting locked profile…"
+            } else {
+                "Connecting OpenVPN…"
+            },
+        )
+        updateNotification()
+        refreshSurfaces()
+        val generation = ovpnGeneration
+        Thread({
+            try {
+                // Engine must be present + SHA-verified + loaded
+                // before the SWIG client class is touched.
+                runBlocking {
+                    OpenVpnEngineManager.ensureLoaded(
+                        applicationContext,
+                    ) { fraction ->
+                        if (generation == ovpnGeneration) {
+                            _status.value = TunnelStatus(
+                                TunnelState.CONNECTING,
+                                message = "Downloading OpenVPN " +
+                                    "engine… " +
+                                    "${(fraction * 100).toInt()}%",
+                            )
+                            watchdogHandler.post {
+                                updateNotification()
+                            }
+                        }
+                    }
+                }
+                if (generation != ovpnGeneration || userStopped) {
+                    return@Thread
+                }
+                val parsed = OpenVpnConfig.parse(
+                    profile.ovpnConfig, profile.ovpnMode,
+                )
+                val relay = if (profile.ovpnMode == OvpnMode.DIRECT) {
+                    null
+                } else {
+                    OpenVpnRelay(this, profile, parsed.primary!!)
+                }
+                ovpnRelay = relay
+                activeOvpnRelay = relay
+                val relayPort = relay?.start()
+                val client = OpenVpnClient(this, profile) { status ->
+                    handleOvpnStatus(generation, status)
+                }
+                ovpnClient = client
+                activeOvpnClient = client
+                client.run(relayPort)
+            } catch (e: Exception) {
+                if (generation == ovpnGeneration && !userStopped) {
+                    Log.e(TAG, "OpenVPN start failed", e)
+                    _status.value = TunnelStatus(
+                        TunnelState.ERROR,
+                        message = e.message
+                            ?: "OpenVPN failed to start.",
+                    )
+                }
+            } finally {
+                try { ovpnRelay?.stop() } catch (_: Exception) {}
+                if (generation == ovpnGeneration) {
+                    watchdogHandler.post {
+                        if (generation == ovpnGeneration &&
+                            _status.value.state != TunnelState.CONNECTED
+                        ) {
+                            val wasError =
+                                _status.value.state == TunnelState.ERROR
+                            stopTunnel()
+                            if (wasError) {
+                                _status.value = TunnelStatus(
+                                    TunnelState.ERROR,
+                                    message = _status.value.message,
+                                )
+                            }
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf()
+                        }
+                    }
+                }
+            }
+        }, "ovpn-core").apply { isDaemon = true }.start()
+    }
+
+    private fun handleOvpnStatus(
+        generation: Int,
+        status: TunnelStatus,
+    ) {
+        if (generation != ovpnGeneration) return
+        when (status.state) {
+            TunnelState.CONNECTED -> {
+                if (connectedSinceMs == 0L) {
+                    connectedSinceMs =
+                        ovpnClient?.connectedSinceMs
+                            ?.takeIf { it > 0 }
+                            ?: System.currentTimeMillis()
+                    lastBytesDown = -1L
+                    lastBytesUp = -1L
+                    lastSpeedPollMs = 0L
+                    watchdogHandler.removeCallbacks(speedPoller)
+                    watchdogHandler.post(speedPoller)
+                }
+                sessionEstablished = true
+                restartAttempts = 0
+            }
+            TunnelState.ERROR, TunnelState.DISCONNECTED -> {
+                sessionEstablished = false
+                if (status.state == TunnelState.DISCONNECTED) {
+                    connectedSinceMs = 0L
+                }
+            }
+            TunnelState.CONNECTING -> Unit
+        }
+        _status.value = status
+        watchdogHandler.post {
+            updateNotification()
+            refreshSurfaces()
+        }
+    }
+
+    private fun lastSavedType(): String? =
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getString(KEY_LAST_TYPE, null)
+
     /** Swiping the app from Recents must not kill the VPN. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
@@ -519,9 +821,11 @@ class NitrogenVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        val wasOpenVpn = ovpnProfile != null
         connectedSinceMs = 0L
         downSpeedLabel = ""
         upSpeedLabel = ""
+        lastBytesDown = -1L
         lastBytesUp = -1L
         lastSpeedPollMs = 0L
         watchdogHandler.removeCallbacks(speedPoller)
@@ -531,8 +835,12 @@ class NitrogenVpnService : VpnService() {
         sessionEstablished = false
         cancelWatchdog()
         releaseLocks()
-        try { Mobile.stopTun() } catch (_: Exception) {}
-        try { Mobile.stop() } catch (_: Exception) {}
+        if (wasOpenVpn) {
+            stopOpenVpnSession()
+        } else {
+            try { Mobile.stopTun() } catch (_: Exception) {}
+            try { Mobile.stop() } catch (_: Exception) {}
+        }
         tun?.close()
         tun = null
         if (_status.value.state != TunnelState.ERROR) {
@@ -571,6 +879,7 @@ class NitrogenVpnService : VpnService() {
         getSharedPreferences(PREFS, MODE_PRIVATE)
             .edit()
             .putString(KEY_LAST_CONFIG, configJson)
+            .putString(KEY_LAST_TYPE, "dns")
             .apply()
     }
 
@@ -664,7 +973,7 @@ class NitrogenVpnService : VpnService() {
                         NotificationManager.IMPORTANCE_DEFAULT,
                     ).apply {
                         description =
-                            "Shows while the DNS tunnel VPN is active"
+                            "Shows while the Nitrogen tunnel VPN is active"
                         // Silent: importance is for status-bar/shade
                         // visibility, never for alerting.
                         setSound(null, null)
@@ -695,12 +1004,15 @@ class NitrogenVpnService : VpnService() {
             TunnelState.ERROR -> "Connection error"
             TunnelState.DISCONNECTED -> "VPN"
         }
-        val locked = config?.locked == true
+        val locked = config?.locked == true ||
+            ovpnProfile?.locked == true
         val resolverCount = config?.resolvers?.size ?: 1
         // Record/resolver/transport summary; locked profiles redact
         // every profile detail (speeds below are generic counters).
         val details = if (locked) {
             "Locked profile · details hidden"
+        } else if (ovpnProfile != null) {
+            ovpnDetailsLabel
         } else {
             buildString {
                 activeRecordType?.let { append("$it · ") }
@@ -926,9 +1238,23 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_QUIC = "quicTransport"
         const val EXTRA_SMART_RECORD = "smartRecord"
         const val EXTRA_LOCKED = "locked"
+        const val EXTRA_PROFILE_TYPE = "profileType"
+        const val EXTRA_OVPN_PROFILE = "ovpnProfile"
         private const val NOTIFICATION_ID = 1
         private const val PREFS = "nitrogen_vpn_service"
         private const val KEY_LAST_CONFIG = "last_config"
+        private const val KEY_LAST_TYPE = "last_type"
+
+        @Volatile
+        private var activeOvpnClient: OpenVpnClient? = null
+
+        @Volatile
+        private var activeOvpnRelay: OpenVpnRelay? = null
+
+        /** (bytesDown, bytesUp) for live OpenVPN speed, or null. */
+        fun ovpnByteTotals(): Pair<Long, Long>? =
+            activeOvpnClient?.byteTotals()
+                ?: activeOvpnRelay?.let { it.bytesDown to it.bytesUp }
 
         // Companion-object state: survives UI/activity recreation.
         private val _status = MutableStateFlow(TunnelStatus())

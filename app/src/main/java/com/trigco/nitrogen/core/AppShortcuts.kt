@@ -50,7 +50,9 @@ object AppShortcuts {
             append(profile.isConfigured).append('|').append(profile.locked)
             append('|').append(profile.name).append('|')
             append(profile.mode).append('|')
-            if (!profile.locked) {
+            append(profile.profileType).append('|')
+            append(profile.ovpnMode).append('|')
+            if (!profile.locked && !profile.isOpenVpn) {
                 append(status.activeRecordType).append('|')
                 append(profile.activeResolvers().firstOrNull()?.address)
                 append('|').append(profile.recordTypes.size)
@@ -93,7 +95,7 @@ object AppShortcuts {
             longLabel = if (profile.isConfigured) {
                 "Add or replace profile"
             } else {
-                "Add Profile — import .nit or enter domain/key"
+                "Add Profile — DNS tunnel or OpenVPN"
             },
             iconRes = R.drawable.ic_shortcut_add_profile,
             action = AppActions.ACTION_ADD_PROFILE,
@@ -132,6 +134,13 @@ object AppShortcuts {
     ): String = when {
         !profile.isConfigured -> "no profile yet"
         profile.locked -> "Locked profile"
+        profile.isOpenVpn -> "OpenVPN · " + when (profile.ovpnMode) {
+            com.trigco.nitrogen.model.OvpnMode.DIRECT -> "Direct"
+            com.trigco.nitrogen.model.OvpnMode.HTTP_PROXY ->
+                "HTTP proxy"
+            com.trigco.nitrogen.model.OvpnMode.SOCKS5 -> "SOCKS5"
+            com.trigco.nitrogen.model.OvpnMode.SSL_SNI -> "SSL/SNI"
+        }
         else -> buildString {
             append(profile.mode.name)
             val record = status.activeRecordType

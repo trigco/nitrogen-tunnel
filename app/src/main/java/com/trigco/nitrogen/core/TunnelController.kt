@@ -8,6 +8,7 @@ import com.trigco.nitrogen.data.DeviceHwid
 import com.trigco.nitrogen.data.Hwid
 import com.trigco.nitrogen.data.ProfileStore
 import com.trigco.nitrogen.data.ServerKeyClient
+import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.model.RecordTypes
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.TunnelProfile
@@ -53,6 +54,13 @@ enum class TunnelActionResult {
 
     /** Server-locked profile failed key-service revalidation. */
     ServerValidationFailed,
+
+    /**
+     * OpenVPN profile but the on-demand engine is not downloaded
+     * yet. Tile/shortcut callers open the app; the UI shows the
+     * one-time download sheet (size + progress), then reconnects.
+     */
+    NeedsEngineDownload,
 
     /** Start/stop threw; see [TunnelActionOutcome.message]. */
     Failed,
@@ -103,9 +111,9 @@ object TunnelController {
         isActive(NitrogenVpnService.status.value) ||
             isActive(GoTunnelEngine.sharedStatus.value)
 
-    /** Status the UI shows for [profile]'s mode. */
+    /** Status the UI shows for [profile]'s mode. OpenVPN is always VPN. */
     fun statusFor(profile: TunnelProfile): TunnelStatus =
-        if (profile.mode == TunnelMode.VPN) {
+        if (profile.isOpenVpn || profile.mode == TunnelMode.VPN) {
             NitrogenVpnService.status.value
         } else {
             GoTunnelEngine.sharedStatus.value
@@ -145,8 +153,12 @@ object TunnelController {
             AppLog.add("profile", "Connect refused: no profile set up")
             return TunnelActionOutcome(
                 TunnelActionResult.NoProfile,
-                "Add a profile first — import a .nit file or enter " +
-                    "your domain and key.",
+                if (profile.isOpenVpn) {
+                    "Add a profile first — import your .ovpn file."
+                } else {
+                    "Add a profile first — import a .nit file or " +
+                        "enter your domain and key."
+                },
             )
         }
         if (!Hwid.matches(profile.boundHwid, DeviceHwid.current(appContext))) {
@@ -168,7 +180,35 @@ object TunnelController {
             )
         }
 
-        if (profile.mode == TunnelMode.VPN) {
+        if (profile.isOpenVpn) {
+            // Validate before any permission prompt: config errors
+            // (script/plugin, external cert files, TAP) and the
+            // TCP requirement for proxy/payload/SNI modes must be
+            // named plainly, not discovered after consent.
+            try {
+                OpenVpnConfig.parse(profile.ovpnConfig, profile.ovpnMode)
+            } catch (e: OpenVpnConfig.ConfigException) {
+                AppLog.add("profile", "OpenVPN config refused")
+                return TunnelActionOutcome(
+                    TunnelActionResult.Failed, e.message ?: "Invalid .ovpn config.",
+                )
+            }
+            val proxyError = openVpnProxyError(profile)
+            if (proxyError != null) {
+                return TunnelActionOutcome(
+                    TunnelActionResult.Failed, proxyError,
+                )
+            }
+            if (!OpenVpnEngineManager.isInstalled(appContext)) {
+                return TunnelActionOutcome(
+                    TunnelActionResult.NeedsEngineDownload,
+                    "OpenVPN engine download needed (one time, " +
+                        OpenVpnEngineManager.downloadSizeMb() + ").",
+                )
+            }
+        }
+
+        if (profile.isOpenVpn || profile.mode == TunnelMode.VPN) {
             // UI hook: one-time battery-optimization prompt, shown
             // after the guards pass and before the consent dialog —
             // exactly where the old UI showed it. Tile/shortcut
@@ -209,7 +249,7 @@ object TunnelController {
         }
 
         return try {
-            if (profile.mode == TunnelMode.VPN) {
+            if (profile.isOpenVpn || profile.mode == TunnelMode.VPN) {
                 ContextCompat.startForegroundService(
                     appContext, vpnStartIntent(appContext, profile),
                 )
@@ -259,6 +299,19 @@ object TunnelController {
     /** VPN service start intent with the exact extras it has always taken. */
     fun vpnStartIntent(context: Context, profile: TunnelProfile): Intent =
         Intent(context, NitrogenVpnService::class.java).apply {
+            if (profile.isOpenVpn) {
+                // Whole profile as encrypted-at-rest JSON (same
+                // encoding ProfileStore persists); the service
+                // decodes it and never saves credentials to prefs.
+                putExtra(NitrogenVpnService.EXTRA_PROFILE_TYPE, "openvpn")
+                putExtra(
+                    NitrogenVpnService.EXTRA_OVPN_PROFILE,
+                    ProfileStore(context.applicationContext)
+                        .encodeProfileJson(profile),
+                )
+                putExtra(NitrogenVpnService.EXTRA_LOCKED, profile.locked)
+                return@apply
+            }
             putExtra(NitrogenVpnService.EXTRA_DOMAIN, profile.domain)
             putExtra(NitrogenVpnService.EXTRA_PUBLIC_KEY, profile.publicKey)
             putExtra(NitrogenVpnService.EXTRA_RESOLVER, profile.resolver)
@@ -286,6 +339,30 @@ object TunnelController {
                 ).joinToString(","),
             )
         }
+
+    /** Proxy field validation shared by UI connect + tile. */
+    fun openVpnProxyError(profile: TunnelProfile): String? {
+        val host = profile.ovpnProxyHost.trim()
+        val port = profile.ovpnProxyPort
+        return when (profile.ovpnMode) {
+            OvpnMode.DIRECT -> null
+            OvpnMode.HTTP_PROXY, OvpnMode.SOCKS5 ->
+                if (host.isEmpty() || port !in 1..65535) {
+                    "Enter the proxy host and port for this mode."
+                } else {
+                    null
+                }
+            OvpnMode.SSL_SNI ->
+                if (profile.ovpnSni.trim().isEmpty()) {
+                    "Enter the SNI hostname for SSL/TLS mode."
+                } else if (host.isNotEmpty() && port !in 1..65535) {
+                    "Enter the SSL proxy port (or clear the host " +
+                        "to wrap straight to the OpenVPN server)."
+                } else {
+                    null
+                }
+        }
+    }
 
     /**
      * Nudge the tile + dynamic shortcuts after a state change. The

@@ -3,6 +3,16 @@ package com.trigco.nitrogen.model
 enum class Transport { UDP, TCP, DOH, DOT }
 enum class TunnelMode { SOCKS, VPN }
 
+/** Profile kind: proven DNS tunnel, or user-config OpenVPN (v0.8.48). */
+enum class ProfileType { DNS, OPENVPN }
+
+/**
+ * How an OpenVPN profile reaches its server. Everything except
+ * [DIRECT] rides a local TCP relay, so those modes need an OpenVPN
+ * TCP config (the UI and validator say so plainly).
+ */
+enum class OvpnMode { DIRECT, HTTP_PROXY, SOCKS5, SSL_SNI }
+
 /** One DNS resolver the user can pick for tunnel traffic. */
 data class ResolverEntry(
     val name: String,
@@ -102,19 +112,54 @@ data class TunnelProfile(
      * re-exported after one.
      */
     val boundHwid: String = "",
+    // ---- OpenVPN (v0.8.48) -------------------------------------------
+    // Flat-with-defaults like every other field: old saved profiles
+    // and old .nit payloads decode as DNS with empty OVPN fields.
+    val profileType: ProfileType = ProfileType.DNS,
+    /** Raw user .ovpn config text (inline certs/keys included). */
+    val ovpnConfig: String = "",
+    val ovpnMode: OvpnMode = OvpnMode.DIRECT,
+    /** Proxy host for HTTP_PROXY / SOCKS5 / SSL_SNI modes. */
+    val ovpnProxyHost: String = "",
+    val ovpnProxyPort: Int = 0,
+    val ovpnProxyUsername: String = "",
+    val ovpnProxyPassword: String = "",
+    /** Custom payload template ([host]/[port]/[crlf] placeholders). */
+    val ovpnPayload: String = "",
+    /** TLS SNI hostname for SSL_SNI mode. */
+    val ovpnSni: String = "",
+    /** auth-user-pass credentials; saved only if the user keeps them. */
+    val ovpnUsername: String = "",
+    val ovpnPassword: String = "",
+    /** DNS server override; "" = config/server-pushed DNS. */
+    val ovpnDnsOverride: String = "",
+    /** TUN MTU override; 0 = config/server value. */
+    val ovpnMtu: Int = 0,
 ) {
+    val isOpenVpn: Boolean get() = profileType == ProfileType.OPENVPN
+
     /** Library kind pill label; locked details stay hidden. */
     val kindLabel: String
         get() = when {
-            serverProfileId.isNotEmpty() -> "Locked · server"
-            locked -> "Locked"
+            serverProfileId.isNotEmpty() ->
+                if (isOpenVpn) "Locked · OpenVPN" else "Locked · server"
+            locked -> if (isOpenVpn) "Locked · OpenVPN" else "Locked"
+            isOpenVpn -> "OpenVPN"
             else -> "Plain"
         }
 
-    /** Domain + key look usable (server-locked key lives server-side). */
+    /** Credentials look usable for this profile type. */
     val hasUsableCredentials: Boolean
-        get() = domain.isNotBlank() && domain.none { it.isWhitespace() } &&
-            (serverProfileId.isNotEmpty() || isValidPublicKey(publicKey))
+        get() = if (isOpenVpn) {
+            ovpnConfig.isNotBlank() &&
+                ovpnConfig.lineSequence().any {
+                    it.trimStart().startsWith("remote ") ||
+                        it.trimStart().startsWith("remote\t")
+                }
+        } else {
+            domain.isNotBlank() && domain.none { it.isWhitespace() } &&
+                (serverProfileId.isNotEmpty() || isValidPublicKey(publicKey))
+        }
 
     /** A real, connectable profile exists (not the empty state). */
     val isConfigured: Boolean get() = profileSet && hasUsableCredentials
@@ -263,7 +308,8 @@ object ProfileMigration {
         "66202ea88608386a234708d20d3d265ac54598b4e1131d87131028036b54fe39"
 
     fun isUntouchedFactory(profile: TunnelProfile): Boolean =
-        !profile.locked &&
+        !profile.isOpenVpn &&
+            !profile.locked &&
             profile.serverProfileId.isEmpty() &&
             !profile.profileCustomized &&
             profile.domain.trim().equals(FACTORY_DOMAIN, ignoreCase = true) &&

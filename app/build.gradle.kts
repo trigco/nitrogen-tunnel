@@ -35,7 +35,7 @@ android {
         // (arm32=411, arm64=412 for v0.8.30). Next release: bump base
         // by 1 and versionName.
         // CI passes -Pabi=...; default is arm64-v8a.
-        val baseVersionCode = 58
+        val baseVersionCode = 59
         val abi = project.findProperty("abi") as String? ?: "arm64-v8a"
         val abiDigit = when (abi) {
             "armeabi-v7a" -> 1
@@ -45,7 +45,7 @@ android {
             )
         }
         versionCode = baseVersionCode * 10 + abiDigit
-        versionName = "0.8.47"
+        versionName = "0.8.48"
         buildConfigField("String", "ABI", "\"$abi\"")
         ndk {
             abiFilters += abi
@@ -131,6 +131,16 @@ android {
         jvmTarget = "17"
     }
     packaging {
+        resources {
+            // OpenVPN engine is on-demand (downloaded once, SHA-
+            // verified): its native lib + OpenVPN2 executable assets
+            // must NOT ride in the APK, or it grows ~2.6 MB and the
+            // download design is pointless. Only SWIG Java classes
+            // from the AAR ship.
+            excludes += "lib/*/libovpn3.so"
+            excludes += "assets/pie_openvpn*"
+            excludes += "pie_openvpn*"
+        }
         jniLibs {
             // Compress native libs inside the APK: much smaller download,
             // extracted at install time.
@@ -145,6 +155,15 @@ android {
 
 dependencies {
     implementation(files("libs/vaydns.aar"))
+    // OpenVPN3 SWIG ClientAPI classes only (v0.8.48). Native lib is
+    // excluded above and downloaded on demand; tim06's own
+    // OpenVPNService is removed in the manifest — Nitrogen hosts
+    // the core inside its single VpnService.
+    implementation("io.github.tim06:openvpn:1.1.3") {
+        exclude(group = "com.android.support")
+        exclude(group = "androidx.appcompat")
+        exclude(group = "com.google.android.material")
+    }
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
