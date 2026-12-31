@@ -306,13 +306,13 @@ private fun DeviceMessageSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    msg.title,
+                    banglaAnnotated(msg.title),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 if (msg.body.isNotBlank()) {
                     Text(
-                        msg.body,
+                        banglaAnnotated(msg.body),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.onSurfaceVariant,
                     )
@@ -342,7 +342,9 @@ private fun DeviceMessageSheet(
                         shape = RoundedCornerShape(16.dp),
                     ) {
                         Text(
-                            msg.actionLabel.ifBlank { "Open" },
+                            banglaAnnotated(
+                                msg.actionLabel.ifBlank { "Open" },
+                            ),
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -503,13 +505,13 @@ private fun AnnouncementSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    ann.title,
+                    banglaAnnotated(ann.title),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 if (ann.body.isNotBlank()) {
                     Text(
-                        ann.body,
+                        banglaAnnotated(ann.body),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.onSurfaceVariant,
                     )
