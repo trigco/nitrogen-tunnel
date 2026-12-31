@@ -10,12 +10,12 @@ const BASE = "https://apk.nitrogen.bond/";
 // them. The mirror now stamps the current notes on sync AND
 // on serve, so the in-app What's New can never regress.
 const WHATS_NEW = [
-  { icon: "globe", title: "OpenVPN servers built in",
-    body: "170 default servers in 103 countries — pick a country or city and connect, with live ping on every server." },
-  { icon: "shield", title: "Manual OpenVPN import",
-    body: "Import your own .ovpn with Direct, HTTP proxy + payload, SOCKS5 and SSL/SNI modes. Engine is built in, no download." },
-  { icon: "speed", title: "Smoother server list",
-    body: "Grouped country list with real flags, alias search, stable ping and the brand theme by default." },
+  { icon: "sparkles", title: "Settings that jump",
+    body: "Device, Appearance and Tools chips now scroll straight to their section and open it, with premium icons and a smooth spring nav indicator." },
+  { icon: "palette", title: "Palette fixed",
+    body: "Color preset cards no longer clip — the selected card and its check badge sit fully inside the row." },
+  { icon: "shield", title: "Access enforcement",
+    body: "If your provider bans or disables this device, the tunnel disconnects, Access blocked shows, and default servers cannot connect." },
 ];
 
 async function sha256hex(buf) {

@@ -135,6 +135,10 @@ fun parseAnnouncementExpiry(raw: String?): Long {
  */
 data class PanelSubscription(
     val banned: Boolean = false,
+    /** Panel disabled this device (separate from a timed ban):
+     *  same enforcement — disconnect + Access blocked, and no
+     *  default-server connect. */
+    val disabled: Boolean = false,
     val reason: String = "",
     val banExpiry: String = "",
     val plan: String = "",
@@ -142,6 +146,11 @@ data class PanelSubscription(
     val bandwidthLimitGB: Double = 0.0,
     val usedBytes: Long = 0L,
 ) {
+    /** Banned OR disabled: the one enforcement predicate every
+     *  connect guard and the Access blocked sheet key off. */
+    val accessBlocked: Boolean
+        get() = banned || disabled
+
     /** Limit in bytes; 0 = unlimited. Panel GB is GiB (2^30). */
     val limitBytes: Long
         get() = if (bandwidthLimitGB > 0) {
@@ -154,7 +163,7 @@ data class PanelSubscription(
      *  Free auto-assignment (rides every announcement payload)
      *  must not surface as a "Free · 2 KB used" card. */
     val isMeaningful: Boolean
-        get() = banned || limitBytes > 0 || expiry.isNotBlank() ||
+        get() = accessBlocked || limitBytes > 0 || expiry.isNotBlank() ||
             (plan.isNotBlank() && !plan.equals("Free", ignoreCase = true))
 
     val limitReached: Boolean
@@ -557,6 +566,7 @@ object DefaultServers {
                 .put("dnsProfiles", dnsArr)
                 .put("subscription", list.subscription?.let { sub ->
                     JSONObject().put("banned", sub.banned)
+                        .put("disabled", sub.disabled)
                         .put("reason", sub.reason)
                         .put("banExpiry", sub.banExpiry)
                         .put("plan", sub.plan)
@@ -658,14 +668,47 @@ object DefaultServers {
     private fun parseSubscription(
         root: JSONObject,
     ): PanelSubscription? {
-        val sub = root.optJSONObject("subscription") ?: return null
+        // Top-level blocked/disabled/banned flags (panel may put
+        // enforcement outside `subscription`) merge in below.
+        fun flag(obj: JSONObject?, key: String): Boolean {
+            if (obj == null) return false
+            if (obj.optBoolean(key)) return true
+            return obj.optString(key).trim().lowercase() in
+                setOf("true", "1", "yes")
+        }
+        val rootBlocked = flag(root, "banned") ||
+            flag(root, "blocked") || flag(root, "disabled")
+        val sub = root.optJSONObject("subscription")
+        if (sub == null) {
+            return if (rootBlocked) {
+                PanelSubscription(
+                    banned = true,
+                    reason = root.optString("reason")
+                        .ifBlank { root.optString("blockedReason") },
+                    banExpiry = root.optString("banExpiry"),
+                )
+            } else {
+                null
+            }
+        }
         fun num(key: String): Double =
             sub.optDouble(key, Double.NaN).takeIf { !it.isNaN() }
                 ?: sub.optString(key).toDoubleOrNull() ?: 0.0
+        val status = listOf("status", "state")
+            .firstNotNullOfOrNull {
+                sub.optString(it).trim().lowercase()
+                    .takeIf(String::isNotBlank)
+            }.orEmpty()
         return PanelSubscription(
-            banned = sub.optBoolean("banned"),
-            reason = sub.optString("reason"),
-            banExpiry = sub.optString("banExpiry"),
+            banned = flag(sub, "banned") || flag(sub, "blocked") ||
+                status in setOf("banned", "blocked", "suspended") ||
+                rootBlocked,
+            disabled = flag(sub, "disabled") ||
+                status in setOf("disabled", "inactive"),
+            reason = sub.optString("reason")
+                .ifBlank { root.optString("reason") },
+            banExpiry = sub.optString("banExpiry")
+                .ifBlank { root.optString("banExpiry") },
             plan = sub.optString("plan"),
             expiry = sub.optString("expiry"),
             bandwidthLimitGB = num("bandwidthLimitGB")

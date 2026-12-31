@@ -96,7 +96,7 @@ fun SubscriptionCard(
     onOpenBlocked: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
-    val banned = subscription.banned
+    val banned = subscription.accessBlocked
     val expired = !banned && subscription.isExpired()
     val limitReached = !banned && subscription.limitReached
     val container = when {
@@ -198,10 +198,10 @@ fun SubscriptionCard(
                     )
                 }
                 if (banned) {
-                    Text(
-                        "›",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+                    Icon(
+                        NitrogenIcons.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp),
                     )
                 }
             }

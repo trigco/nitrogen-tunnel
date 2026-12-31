@@ -183,7 +183,7 @@ object TunnelController {
         } catch (_: Exception) {
             null
         }
-        if (subscription?.banned == true) {
+        if (subscription?.accessBlocked == true) {
             AppLog.add("profile", "Connect refused: access blocked")
             return TunnelActionOutcome(
                 TunnelActionResult.AccessBlocked,

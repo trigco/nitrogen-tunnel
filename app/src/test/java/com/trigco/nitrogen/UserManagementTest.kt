@@ -83,7 +83,16 @@ class UserManagementTest {
             banExpiry = "2027-02-01",
         )
         assertTrue(banned.banned)
+        assertTrue(banned.accessBlocked)
         assertEquals("Abuse", banned.reason)
         assertEquals("2027-02-01", banned.banExpiry)
+    }
+
+    @Test
+    fun disabledIsAccessBlocked() {
+        val disabled = PanelSubscription(disabled = true)
+        assertTrue(disabled.accessBlocked)
+        assertTrue(disabled.isMeaningful)
+        assertFalse(PanelSubscription(plan = "Free").accessBlocked)
     }
 }

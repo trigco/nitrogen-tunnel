@@ -38,7 +38,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1392,7 +1395,7 @@ fun NitrogenApp(
         )
     }
     val subscription = announcementFeed?.subscription
-    val bannedSubscription = subscription?.takeIf { it.banned }
+    val bannedSubscription = subscription?.takeIf { it.accessBlocked }
     var showBlockedSheet by remember { mutableStateOf(false) }
     var blockedDismissedKey by remember { mutableStateOf("") }
 
@@ -1474,6 +1477,22 @@ fun NitrogenApp(
             status.state == TunnelState.CONNECTING
         ) {
             toggleConnection()
+        }
+    }
+
+    // Payload poll while the app is open: a ban/disable issued
+    // mid-session must land without reopening the app or the
+    // Servers tab. Fresh feed -> effect below disconnects any
+    // live tunnel and shows Access blocked. Failures keep the
+    // last known feed (offline never unblocks or blocks).
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000)
+            val fresh = withContext(Dispatchers.IO) {
+                runCatching { DefaultServers.fetch(context) }
+                    .getOrNull()
+            }
+            if (fresh != null) announcementFeed = fresh
         }
     }
 
@@ -1896,6 +1915,7 @@ fun NitrogenApp(
                 updateAvailable = availableUpdate != null,
                 isOpenVpn = profile.isOpenVpn,
                 onOpenServers = { showServers = true },
+                serversOpen = showServers,
             )
         },
     ) { padding ->
@@ -2164,7 +2184,7 @@ fun NitrogenApp(
                 announcementFeed = serverList
                 showServers = false
                 tab = 0
-                if (serverList.subscription?.banned == true) {
+                if (serverList.subscription?.accessBlocked == true) {
                     showBlockedSheet = true
                 } else {
                     startAuto(serverList, options, knownPings)
@@ -2172,7 +2192,7 @@ fun NitrogenApp(
             },
             onConnect = { serverList, server, options ->
                 announcementFeed = serverList
-                if (serverList.subscription?.banned == true) {
+                if (serverList.subscription?.accessBlocked == true) {
                     showServers = false
                     tab = 0
                     showBlockedSheet = true
@@ -2343,6 +2363,7 @@ private fun SheetNavBar(
     updateAvailable: Boolean = false,
     isOpenVpn: Boolean = false,
     onOpenServers: () -> Unit = {},
+    serversOpen: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -2368,11 +2389,13 @@ private fun SheetNavBar(
             Triple(NavTab.LOGS.index, NitrogenIcons.Logs, "Logs"),
         )
     }
-    // Sheet bar with a personality-shaped indicator (v0.8.15): the
-    // stock NavigationBarItem indicator is always a pill, so the
-    // bar is hand-built — same 80dp M3 height/insets, indicator
-    // shape (pill/arch/leaf/cookie/sharp) follows the preset and
-    // springs in on selection.
+    // One shared indicator that springs between destinations
+    // (M3 Expressive spatial spring), Servers included — it is
+    // a real destination, so it owns the indicator while open
+    // instead of the pill vanishing/jumping per item.
+    val selectedPosition = items.indexOfFirst { (index, _, _) ->
+        if (index < 0) serversOpen else !serversOpen && tab == index
+    }.coerceAtLeast(0)
     Surface(
         shape = RoundedCornerShape(
             topStart = personality.cardRadius(32.dp),
@@ -2382,112 +2405,125 @@ private fun SheetNavBar(
         shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .height(80.dp)
                 .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            items.forEach { (index, icon, label) ->
-                val selected = index >= 0 && tab == index
-                val indicatorScale by animateFloatAsState(
-                    targetValue = if (selected) 1f else 0.6f,
-                    animationSpec = expressiveSpring(),
-                    label = "navIndicatorScale",
-                )
-                val indicatorAlpha by animateFloatAsState(
-                    targetValue = if (selected) 1f else 0f,
-                    animationSpec = effectsSpring(),
-                    label = "navIndicatorAlpha",
-                )
-                val iconScale by animateFloatAsState(
-                    targetValue = if (selected) 1.08f else 1f,
-                    animationSpec = expressiveSpring(),
-                    label = "navIconScale",
-                )
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable(role = Role.Tab) {
-                            if (index < 0) onOpenServers() else onSelect(index)
-                        }
-                        .padding(vertical = 6.dp)
-                        .semantics {
-                            contentDescription = label
-                            this.selected = selected
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        Modifier.size(width = if (items.size > 5) 46.dp else 58.dp, height = 34.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .graphicsLayer {
-                                    scaleX = indicatorScale
-                                    scaleY = indicatorScale
-                                    alpha = indicatorAlpha
-                                }
-                                .background(
-                                    colors.primaryContainer,
-                                    personality.nav(),
-                                )
-                                .border(
-                                    1.dp,
-                                    colors.primary.copy(alpha = 0.35f),
-                                    personality.nav(),
-                                ),
-                        )
-                        BadgedBox(
-                            badge = {
-                                if (label == "Settings" && updateAvailable) {
-                                    Badge(containerColor = colors.error)
-                                }
-                            },
-                        ) {
-                            Icon(
-                                icon,
-                                contentDescription = label,
-                                tint = if (selected) {
-                                    colors.onPrimaryContainer
-                                } else {
-                                    // Crisp unselected (v0.8.25):
-                                    // onSurfaceVariant washed the
-                                    // duotone glyphs out.
-                                    colors.onSurface.copy(alpha = 0.78f)
-                                },
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
-                                    },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (selected) {
-                            FontWeight.Bold
-                        } else {
-                            FontWeight.Medium
-                        },
-                        color = if (selected) {
-                            colors.onSurface
+            val itemWidth = maxWidth / items.size
+            val indicatorWidth = if (items.size > 5) 46.dp else 58.dp
+            val indicatorX by animateDpAsState(
+                targetValue = itemWidth * selectedPosition +
+                    (itemWidth - indicatorWidth) / 2,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "navIndicatorSlide",
+            )
+            Box(
+                Modifier
+                    .offset(x = indicatorX, y = 10.dp)
+                    .size(width = indicatorWidth, height = 34.dp)
+                    .background(
+                        colors.primaryContainer,
+                        personality.nav(),
+                    )
+                    .border(
+                        1.dp,
+                        colors.primary.copy(alpha = 0.35f),
+                        personality.nav(),
+                    ),
+            )
+            Row(Modifier.fillMaxSize()) {
+                items.forEachIndexed { position, (index, icon, label) ->
+                    val selected = position == selectedPosition
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.08f else 1f,
+                        animationSpec = expressiveSpring(),
+                        label = "navIconScale",
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (selected) {
+                            colors.onPrimaryContainer
                         } else {
                             colors.onSurface.copy(alpha = 0.78f)
                         },
+                        animationSpec = effectsSpring(),
+                        label = "navIconTint",
                     )
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable(role = Role.Tab) {
+                                if (index < 0) {
+                                    onOpenServers()
+                                } else {
+                                    onSelect(index)
+                                }
+                            }
+                            .padding(top = 10.dp, bottom = 8.dp)
+                            .semantics {
+                                contentDescription = label
+                                this.selected = selected
+                            },
+                        horizontalAlignment =
+                            Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            Modifier.size(
+                                width = indicatorWidth,
+                                height = 34.dp,
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (label == "Settings" &&
+                                        updateAvailable
+                                    ) {
+                                        Badge(
+                                            containerColor = colors.error,
+                                        )
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    icon,
+                                    contentDescription = label,
+                                    tint = iconTint,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (selected) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Medium
+                            },
+                            color = if (selected) {
+                                colors.onSurface
+                            } else {
+                                colors.onSurface.copy(alpha = 0.78f)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -4189,12 +4225,11 @@ private fun HomeScreen(
                                             .copy(alpha = 0.8f),
                                     )
                                 }
-                                Text(
-                                    "›",
-                                    style = MaterialTheme
-                                        .typography.titleLarge,
-                                    color = onHero,
-                                    fontWeight = FontWeight.Bold,
+                                Icon(
+                                    NitrogenIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = onHero,
+                                    modifier = Modifier.size(26.dp),
                                 )
                             }
                         }
@@ -7000,7 +7035,7 @@ private fun PresetPreviewCard(
         label = "presetCardMorph",
     )
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1.045f else 1f,
+        targetValue = if (selected) 1.02f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
         label = "presetCardScale",
     )
@@ -7154,13 +7189,18 @@ private fun PresetPreviewCard(
                 exit = scaleOut(effectsSpring()) + fadeOut(effectsSpring()),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp),
+                    .padding(8.dp),
             ) {
                 Box(
                     Modifier
                         .size(24.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(MaterialTheme.colorScheme.primary)
+                        .border(
+                            2.dp,
+                            MaterialTheme.colorScheme.surfaceContainer,
+                            CircleShape,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -7348,7 +7388,10 @@ private fun HwidCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(
+    ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class,
+    ExperimentalFoundationApi::class,
+)
 @Composable
 private fun SettingsScreen(
     profile: TunnelProfile,
@@ -7379,6 +7422,25 @@ private fun SettingsScreen(
     var appearanceOpen by remember { mutableStateOf(false) }
     var toolsOpen by remember { mutableStateOf(false) }
     var deviceOpen by remember { mutableStateOf(false) }
+    // Jump chips scroll to AND expand their section (v0.8.59):
+    // expanding alone looked like a dead tap when the section
+    // sat below the fold.
+    val settingsScope = rememberCoroutineScope()
+    val deviceRequester = remember { BringIntoViewRequester() }
+    val appearanceRequester = remember { BringIntoViewRequester() }
+    val toolsRequester = remember { BringIntoViewRequester() }
+    fun jumpTo(
+        requester: BringIntoViewRequester,
+        expand: () -> Unit,
+    ) {
+        expand()
+        settingsScope.launch {
+            // Let the expanded section lay out, then spring the
+            // header to the top of the viewport.
+            delay(60)
+            runCatching { requester.bringIntoView() }
+        }
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -7419,23 +7481,31 @@ private fun SettingsScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillButton(
+                SettingsJumpChip(
                     text = "Device", icon = NitrogenIcons.Shield,
-                    kind = PillKind.Tonal, compact = true, height = 44.dp,
+                    selected = deviceOpen,
                     modifier = Modifier.weight(1f),
-                    onClick = { deviceOpen = true },
+                    onClick = {
+                        jumpTo(deviceRequester) { deviceOpen = true }
+                    },
                 )
-                PillButton(
+                SettingsJumpChip(
                     text = "Appearance", icon = NitrogenIcons.Palette,
-                    kind = PillKind.Tonal, compact = true, height = 44.dp,
-                    modifier = Modifier.weight(1.3f),
-                    onClick = { appearanceOpen = true },
+                    selected = appearanceOpen,
+                    modifier = Modifier.weight(1.35f),
+                    onClick = {
+                        jumpTo(appearanceRequester) {
+                            appearanceOpen = true
+                        }
+                    },
                 )
-                PillButton(
+                SettingsJumpChip(
                     text = "Tools", icon = NitrogenIcons.Speed,
-                    kind = PillKind.Tonal, compact = true, height = 44.dp,
+                    selected = toolsOpen,
                     modifier = Modifier.weight(1f),
-                    onClick = { toolsOpen = true },
+                    onClick = {
+                        jumpTo(toolsRequester) { toolsOpen = true }
+                    },
                 )
             }
         }
@@ -7446,6 +7516,8 @@ private fun SettingsScreen(
                 subtitle = "HWID and device code",
                 expanded = deviceOpen,
                 onToggle = { deviceOpen = !deviceOpen },
+                modifier = Modifier
+                    .bringIntoViewRequester(deviceRequester),
             )
         }
         if (deviceOpen) {
@@ -7458,6 +7530,10 @@ private fun SettingsScreen(
                 viewModel = viewModel,
                 onDisconnect = onDisconnect,
                 onAddProfile = onAddProfile,
+                // Exactly one Add profile CTA in Settings: the
+                // onboarding hero owns it while unconfigured.
+                showAddProfile = profile.locked ||
+                    profile.isConfigured,
                 onExport = { exportTarget = it },
             )
         }
@@ -7922,6 +7998,8 @@ private fun SettingsScreen(
                 subtitle = themeMode.name + " · " + colorPreset.label,
                 expanded = appearanceOpen,
                 onToggle = { appearanceOpen = !appearanceOpen },
+                modifier = Modifier
+                    .bringIntoViewRequester(appearanceRequester),
             )
         }
         if (appearanceOpen) {
@@ -7965,6 +8043,13 @@ private fun SettingsScreen(
                 // (360dp: 280dp content -> two 135dp cards).
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    // Breathing room inside the row: the selected
+                    // card scales up with a shadow and a check
+                    // badge — flush to the LazyRow edge all three
+                    // clipped (card cut, check half-hidden).
+                    contentPadding = PaddingValues(
+                        horizontal = 4.dp, vertical = 8.dp,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     items(ColorPreset.entries.size) { index ->
@@ -8007,6 +8092,8 @@ private fun SettingsScreen(
                 subtitle = "Network band / mode guide",
                 expanded = toolsOpen,
                 onToggle = { toolsOpen = !toolsOpen },
+                modifier = Modifier
+                    .bringIntoViewRequester(toolsRequester),
             )
         }
         if (toolsOpen) {
@@ -8701,6 +8788,7 @@ private fun ProfileLibraryCard(
     viewModel: MainViewModel,
     onDisconnect: () -> Unit,
     onAddProfile: () -> Unit,
+    showAddProfile: Boolean = true,
     onExport: (TunnelProfile) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -8720,18 +8808,16 @@ private fun ProfileLibraryCard(
         )
         if (visibleProfiles.isEmpty()) {
             SettingsCard {
+                // No Add button here: Settings already carries
+                // exactly one Add profile CTA (the onboarding
+                // hero / the library footer below) — two on one
+                // screen read as a duplicate.
                 Text(
                     "No profiles yet. Add one to connect — importing " +
                         "another profile later adds it here instead " +
                         "of replacing this one.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
-                )
-                PillButton(
-                    text = "Add profile",
-                    icon = NitrogenIcons.Add,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onAddProfile,
                 )
             }
         }
@@ -8880,7 +8966,9 @@ private fun ProfileLibraryCard(
                 }
             }
         }
-        if (profiles.isNotEmpty()) {
+        if (showAddProfile &&
+            (profiles.isNotEmpty() || visibleProfiles.isEmpty())
+        ) {
             PillButton(
                 text = "Add profile",
                 icon = NitrogenIcons.Add,
@@ -10328,6 +10416,70 @@ private fun LogEntryRow(entry: LogEntry) {
     }
 }
 
+/**
+ * Compact Settings jump chip (v0.8.59): premium tonal chip with
+ * the section's IconBadge disc; selected (section open) fills
+ * primaryContainer with a primary ring. Tap scrolls to and
+ * expands the section — never a dead-looking expand below fold.
+ */
+@Composable
+private fun SettingsJumpChip(
+    text: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val container by animateColorAsState(
+        targetValue = if (selected) {
+            colors.primaryContainer
+        } else {
+            colors.surfaceContainer
+        },
+        animationSpec = effectsSpring(),
+        label = "jumpChipContainer",
+    )
+    Surface(
+        onClick = onClick,
+        interactionSource = interaction,
+        shape = RoundedCornerShape(50),
+        color = container,
+        contentColor = if (selected) {
+            colors.onPrimaryContainer
+        } else {
+            colors.onSurface
+        },
+        border = BorderStroke(
+            if (selected) 1.5.dp else 1.dp,
+            if (selected) {
+                colors.primary.copy(alpha = 0.55f)
+            } else {
+                colors.outline.copy(alpha = 0.4f)
+            },
+        ),
+        modifier = modifier.height(52.dp).pressScale(interaction),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            IconBadge(icon, size = 30.dp, shapeKey = text)
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ExpandableSectionHeader(
     icon: ImageVector,
@@ -10335,15 +10487,21 @@ private fun ExpandableSectionHeader(
     subtitle: String,
     expanded: Boolean,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = expressiveSpring(),
+        label = "sectionChevron",
+    )
     Surface(
         onClick = onToggle,
         shape = RoundedCornerShape(24.dp),
         color = colors.surfaceContainer,
         contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f)),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -10367,12 +10525,35 @@ private fun ExpandableSectionHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                if (expanded) "⌃" else "⌄",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurfaceVariant,
-            )
+            // Real vector chevron in a tonal disc, spring-rotated
+            // — never a ^/v font glyph.
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (expanded) {
+                            colors.primaryContainer
+                        } else {
+                            colors.surfaceContainerHighest
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    NitrogenIcons.ChevronDown,
+                    contentDescription =
+                        if (expanded) "Collapse" else "Expand",
+                    tint = if (expanded) {
+                        colors.onPrimaryContainer
+                    } else {
+                        colors.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(20.dp).graphicsLayer {
+                        rotationZ = chevronRotation
+                    },
+                )
+            }
         }
     }
 }

@@ -470,6 +470,31 @@ object NitrogenIcons {
         }
     }
 
+    /** Premium chevron: thick rounded stroke + accent dot at the
+     *  vertex. Real vector everywhere — never a ^/v/> text glyph,
+     *  which renders in whatever font the device falls back to. */
+    val ChevronDown: ImageVector by lazy {
+        icon("NitrogenChevronDown") {
+            stroke(width = 3.4f) {
+                moveTo(5.2f, 8.6f)
+                lineTo(12f, 15.4f)
+                lineTo(18.8f, 8.6f)
+            }
+            fill(0.35f) { circ(12f, 18.6f, 1.5f) }
+        }
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        icon("NitrogenChevronRight") {
+            stroke(width = 3.4f) {
+                moveTo(8.6f, 5.2f)
+                lineTo(15.4f, 12f)
+                lineTo(8.6f, 18.8f)
+            }
+            fill(0.35f) { circ(18.6f, 12f, 1.5f) }
+        }
+    }
+
     val Close: ImageVector by lazy {
         icon("NitrogenClose") {
             stroke(width = 3.2f) {

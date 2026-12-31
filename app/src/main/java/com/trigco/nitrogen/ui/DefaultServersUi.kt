@@ -585,6 +585,47 @@ fun DefaultServersScreen(
                         modifier = Modifier.fillMaxWidth().height(68.dp),
                     ) {}
                 }
+                current.subscription?.accessBlocked == true ->
+                    item(key = "blocked") {
+                        // Banned/disabled payload: no server rows,
+                        // no connect path from this screen at all.
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = colors.errorContainer,
+                            contentColor = colors.onErrorContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(18.dp),
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Access blocked",
+                                        style = MaterialTheme
+                                            .typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                    Text(
+                                        current.subscription?.reason
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: "This device is blocked " +
+                                            "by your provider. Default " +
+                                            "servers cannot connect.",
+                                        style = MaterialTheme
+                                            .typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 effectiveTab == 1 -> {
                     // DNS profiles: icon/name/description only —
                     // domain and key stay hidden (locked slot).
@@ -1462,12 +1503,12 @@ private fun CountryHeader(
                     tint = colors.primary,
                 )
             } else {
-                Text(
-                    "›",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.primary,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.rotate(rotation),
+                Icon(
+                    NitrogenIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(24.dp)
+                        .rotate(rotation),
                 )
             }
         }
