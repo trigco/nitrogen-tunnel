@@ -2312,20 +2312,13 @@ fun NitrogenApp(
         exit = fadeOut(effectsSpring()) +
             slideOutVertically(expressiveSpring()) { it / 10 },
     ) {
-        if (profile.isOpenVpn) {
-            // Hotspot sharing rides the DNS engine's local SOCKS;
-            // claiming it for OpenVPN would be a dead share.
-            EmptyState(
-                icon = NitrogenIcons.Router,
-                title = "Hotspot sharing is DNS-only",
-                body = "Sharing routes through the DNS tunnel " +
-                    "engine. Switch to a DNS profile to share; " +
-                    "OpenVPN profiles connect this device only.",
-            )
-        } else HotspotShareScreen(
+        // Every profile type shares: DNS via the engine SOCKS,
+        // OpenVPN via VPN-network-bound proxy sockets (TUN).
+        HotspotShareScreen(
             tunnelState = status.state,
             onConnectTunnel = ::toggleConnection,
             onClose = { showHotspot = false },
+            isOpenVpn = profile.isOpenVpn,
         )
     }
     AnimatedVisibility(
@@ -4650,13 +4643,9 @@ private fun HomeScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            if (profile.isOpenVpn) {
-                                "DNS profiles only — OpenVPN " +
-                                    "connects this device."
-                            } else {
-                                "Share the tunnel with hotspot " +
-                                    "clients via proxy (or root NAT)."
-                            },
+                            "Share the tunnel with hotspot " +
+                                "clients via proxy (or root NAT) " +
+                                "— DNS and OpenVPN profiles.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -7550,15 +7539,11 @@ private fun SettingsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            if (profile.isOpenVpn) {
-                                "DNS profiles only — OpenVPN " +
-                                    "connects this device."
-                            } else {
-                                "Android hotspot clients bypass " +
-                                    "the VPN. Share the tunnel via " +
-                                    "a local proxy, or root NAT " +
-                                    "if available."
-                            },
+                            "Android hotspot clients bypass " +
+                                "the VPN. Share the tunnel via " +
+                                "a local proxy, or root NAT " +
+                                "if available — works with DNS " +
+                                "and OpenVPN profiles.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -8015,6 +8000,72 @@ private fun SettingsScreen(
                     selectedIndex = ThemeMode.entries.indexOf(themeMode),
                     onSelect = { onThemeModeChange(ThemeMode.entries[it]) },
                 )
+                // Dynamic colour is opt-in (off by default, brand
+                // theme wins) — a clear labelled toggle, not only
+                // a palette card to discover.
+                var lastPreset by remember {
+                    mutableStateOf(
+                        if (colorPreset == ColorPreset.Dynamic) {
+                            ColorPreset.NitrogenEmerald
+                        } else {
+                            colorPreset
+                        },
+                    )
+                }
+                LaunchedEffect(colorPreset) {
+                    if (colorPreset != ColorPreset.Dynamic) {
+                        lastPreset = colorPreset
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(
+                            horizontal = 16.dp, vertical = 12.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconBadge(
+                            NitrogenIcons.Palette, size = 38.dp,
+                            shapeKey = "Dynamic colour",
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Dynamic colour",
+                                style = MaterialTheme
+                                    .typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "Material You wallpaper colours " +
+                                    "(Android 12+). Off by " +
+                                    "default — Nitrogen brand " +
+                                    "theme is used instead.",
+                                style = MaterialTheme
+                                    .typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked =
+                                colorPreset == ColorPreset.Dynamic,
+                            onCheckedChange = { on ->
+                                onColorPresetChange(
+                                    if (on) {
+                                        ColorPreset.Dynamic
+                                    } else {
+                                        lastPreset
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         "Color preset",
@@ -8023,8 +8074,8 @@ private fun SettingsScreen(
                     )
                     Text(
                         "Nitrogen Emerald is the brand default. " +
-                            "Dynamic follows your wallpaper " +
-                            "(Android 12+) only if you pick it.",
+                            "Picking a preset turns Dynamic " +
+                            "colour off.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )

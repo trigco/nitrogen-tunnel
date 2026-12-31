@@ -11,6 +11,7 @@ import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -257,7 +258,33 @@ class MainActivity : ComponentActivity() {
                 start()
             }
         }
-        enableEdgeToEdge()
+        // Bar icons follow the SAVED app theme, not the system:
+        // forced Light on a dark-mode phone kept light icons on
+        // the light background (invisible status bar). NitrogenTheme
+        // re-applies this on every runtime theme change.
+        val savedMode = ThemePrefs.loadMode(this)
+        val savedDark = when (savedMode) {
+            ThemeMode.Dark -> true
+            ThemeMode.Light -> false
+            ThemeMode.System ->
+                (resources.configuration.uiMode and
+                    android.content.res.Configuration
+                        .UI_MODE_NIGHT_MASK) ==
+                    android.content.res.Configuration
+                        .UI_MODE_NIGHT_YES
+        }
+        val barStyle = if (savedDark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            )
+        }
+        enableEdgeToEdge(
+            statusBarStyle = barStyle,
+            navigationBarStyle = barStyle,
+        )
         // Warm the note WebView after first frame (v0.8.25): the
         // Chromium init cost is paid idle, so profile notes render
         // instantly instead of showing a slow blank frame.

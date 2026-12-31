@@ -31,10 +31,13 @@ import kotlinx.coroutines.flow.asStateFlow
  * public API to change that. The two workable routes are:
  *
  *  1. Proxy mode (no root): a SOCKS5 + HTTP CONNECT proxy bound to
- *     the hotspot interface address, forwarding every connection
- *     through the tunnel's own SOCKS endpoint (127.0.0.1:1080).
- *     Clients must set the proxy themselves (Wi-Fi manual proxy for
- *     HTTP CONNECT, or a SOCKS5 setting inside apps like Telegram).
+ *     the hotspot interface address. DNS profiles forward through
+ *     the tunnel's own SOCKS endpoint (127.0.0.1:1080); OpenVPN
+ *     profiles bind each proxy socket to the VPN network so it
+ *     routes through the TUN (the app itself is disallowed from
+ *     the VPN, so an unbound socket would bypass it). Clients must
+ *     set the proxy themselves (Wi-Fi manual proxy for HTTP
+ *     CONNECT, or a SOCKS5 setting inside apps like Telegram).
  *     If the tunnel is down the upstream simply refuses — traffic
  *     never falls back to a direct connection.
  *  2. Root mode (optional, explicit tap only): iptables NAT rules
@@ -166,10 +169,11 @@ object HotspotDetector {
                 try {
                     if (!iface.isUp) continue
                     if (!iface.name.lowercase().startsWith("tun")) continue
-                    val hasVpnAddress = iface.interfaceAddresses.any {
-                        it.address.hostAddress == "10.10.10.2"
-                    }
-                    if (hasVpnAddress) return iface.name
+                    // Any profile's TUN: DNS uses 10.10.10.2,
+                    // OpenVPN gets a server-assigned address.
+                    val hasAddress =
+                        iface.interfaceAddresses.isNotEmpty()
+                    if (hasAddress) return iface.name
                 } catch (_: Exception) {
                 }
             }
@@ -189,6 +193,9 @@ data class HotspotProxyState(
     val bytesUp: Long = 0,
     val bytesDown: Long = 0,
     val lastError: String = "",
+    /** True when forwarding via the OpenVPN TUN (VPN-network
+     *  bound sockets) instead of the DNS engine SOCKS. */
+    val viaVpn: Boolean = false,
 ) {
     val endpoint: String get() = "$bindAddress:$port"
 }
@@ -205,6 +212,14 @@ class Socks5ProxyServer(
     private val upstreamPort: Int = 1080,
     private val allowedSubnet: HotspotInterface? = null,
     private val onStateChanged: () -> Unit = {},
+    /**
+     * OpenVPN mode: when non-null, each upstream connection is a
+     * direct socket bound to the current VPN network (routes
+     * through the TUN) instead of the DNS engine's SOCKS. Null
+     * network (tunnel down) fails closed — never direct.
+     */
+    private val vpnNetworkProvider: (() -> android.net.Network?)? =
+        null,
 ) {
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -515,6 +530,9 @@ class Socks5ProxyServer(
     // ---- Upstream (tunnel SOCKS) + relay ---------------------------
 
     private fun connectUpstreamHost(host: String, port: Int): Socket {
+        if (vpnNetworkProvider != null) {
+            return connectViaVpn(host, port)
+        }
         val ip = try {
             InetAddress.getByName(host)
         } catch (_: Exception) {
@@ -533,11 +551,51 @@ class Socks5ProxyServer(
         }
     }
 
+    /** Direct socket bound to the VPN network (OpenVPN TUN). */
+    private fun connectViaVpn(host: String, port: Int): Socket {
+        val network = vpnNetworkProvider?.invoke()
+            ?: throw IOException("VPN tunnel is not up")
+        // Resolve through the VPN network's DNS (no carrier leak);
+        // IP literals pass through unchanged.
+        val address = network.getAllByName(host).firstOrNull()
+            ?: throw IOException("Could not resolve $host")
+        val socket = Socket()
+        clientSockets += socket
+        try {
+            network.bindSocket(socket)
+            socket.connect(
+                InetSocketAddress(address, port),
+                HANDSHAKE_TIMEOUT_MS,
+            )
+            socket.tcpNoDelay = true
+            return socket
+        } catch (e: Exception) {
+            clientSockets -= socket
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
+    }
+
     private fun connectUpstream(
         addressType: Int,
         rawAddress: ByteArray,
         port: Int,
     ): Socket {
+        if (vpnNetworkProvider != null) {
+            val host = when (addressType) {
+                0x01, 0x04 ->
+                    InetAddress.getByAddress(rawAddress).hostAddress
+                0x03 -> String(
+                    rawAddress.copyOfRange(1, rawAddress.size),
+                    Charsets.UTF_8,
+                )
+                else -> throw IOException("Bad address type")
+            }
+            return connectViaVpn(host, port)
+        }
         val upstream = Socket()
         clientSockets += upstream
         try {
@@ -672,11 +730,26 @@ object HotspotProxy {
     @Volatile
     private var boundInterface: HotspotInterface? = null
 
-    fun start(hotspot: HotspotInterface, port: Int = DEFAULT_PORT): Result<Unit> {
-        if (server?.running == true) return Result.success(Unit)
+    @Volatile
+    private var viaVpn: Boolean = false
+
+    fun start(
+        hotspot: HotspotInterface,
+        port: Int = DEFAULT_PORT,
+        vpnNetworkProvider: (() -> android.net.Network?)? = null,
+    ): Result<Unit> {
+        val wantVpn = vpnNetworkProvider != null
+        if (server?.running == true && viaVpn == wantVpn) {
+            return Result.success(Unit)
+        }
+        // Profile type switched while running: restart in the
+        // right upstream mode instead of forwarding nowhere.
+        if (server?.running == true) stop()
+        viaVpn = wantVpn
         val created = Socks5ProxyServer(
             allowedSubnet = hotspot,
             onStateChanged = { publish() },
+            vpnNetworkProvider = vpnNetworkProvider,
         )
         return try {
             created.start(hotspot.address, port)
@@ -724,6 +797,7 @@ object HotspotProxy {
             bytesUp = current?.bytesUp?.get() ?: 0,
             bytesDown = current?.bytesDown?.get() ?: 0,
             lastError = lastError ?: _state.value.lastError,
+            viaVpn = viaVpn && current?.running == true,
         )
     }
 }

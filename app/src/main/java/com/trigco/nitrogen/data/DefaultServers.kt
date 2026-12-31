@@ -645,17 +645,32 @@ object DefaultServers {
         }
         val credArr = root.optJSONArray("credentials")
         val altCred = credArr?.optJSONObject(1)
+        val subscription = parseSubscription(root)
+        // Banned/disabled: purge every usable default config at
+        // parse time, so neither the live list nor the encrypted
+        // cache keeps servers, credentials or DNS profiles a
+        // blocked device could still dial. The subscription
+        // marker itself stays (connect guard + Access blocked
+        // sheet); an unban refetch restores the catalogue.
+        val blocked = subscription?.accessBlocked == true
         return DefaultServerList(
-            version = root.optInt("version", 1), servers = servers,
-            username = root.optString("username"),
-            altUsername = altCred?.optString("username").orEmpty(),
-            altPassword = altCred?.optString("password").orEmpty(),
-            password = root.optString("password"),
+            version = root.optInt("version", 1),
+            servers = if (blocked) emptyList() else servers,
+            username = if (blocked) "" else root.optString("username"),
+            altUsername = if (blocked) "" else
+                altCred?.optString("username").orEmpty(),
+            altPassword = if (blocked) "" else
+                altCred?.optString("password").orEmpty(),
+            password = if (blocked) "" else root.optString("password"),
             configVersion = root.optInt("configVersion", 1),
             announcements = announcements,
             autoPool = autoPool,
-            dnsProfiles = parseDnsProfiles(root),
-            subscription = parseSubscription(root),
+            dnsProfiles = if (blocked) {
+                emptyList()
+            } else {
+                parseDnsProfiles(root)
+            },
+            subscription = subscription,
             fetchedAtMs = root.optLong("fetchedAtMs", 0L),
         )
     }

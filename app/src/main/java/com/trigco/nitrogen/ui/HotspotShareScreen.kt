@@ -71,6 +71,10 @@ fun HotspotShareScreen(
     tunnelState: TunnelState,
     onConnectTunnel: () -> Unit,
     onClose: () -> Unit,
+    /** OpenVPN profile: proxy sockets bind to the VPN network
+     *  (through the TUN) instead of the DNS engine SOCKS.
+     *  Hotspot sharing works for every profile type. */
+    isOpenVpn: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -342,8 +346,10 @@ fun HotspotShareScreen(
                 SectionRow(NitrogenIcons.Share, "2 · Proxy mode (no root)")
                 Text(
                     "SOCKS5 + HTTP CONNECT on one port, forwarded " +
-                        "through the tunnel. Anyone on your hotspot " +
-                        "can use it while it runs — stop it when done.",
+                        "through the " +
+                        (if (isOpenVpn) "OpenVPN" else "DNS") +
+                        " tunnel. Anyone on your hotspot can use " +
+                        "it while it runs — stop it when done.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -475,7 +481,17 @@ fun HotspotShareScreen(
                         enabled = hotspot != null && tunnelActive,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            hotspot?.let { HotspotProxy.start(it) }
+                            hotspot?.let { detected ->
+                                HotspotProxy.start(
+                                    detected,
+                                    vpnNetworkProvider =
+                                        if (isOpenVpn) {
+                                            { vpnNetwork(context) }
+                                        } else {
+                                            null
+                                        },
+                                )
+                            }
                         },
                     )
                 }
@@ -719,4 +735,22 @@ private fun formatBytes(bytes: Long): String = when {
     bytes < 1_000_000 -> "${bytes / 1_000} KB"
     bytes < 1_000_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
     else -> "%.2f GB".format(bytes / 1_000_000_000.0)
+}
+
+
+/** Current VPN network (the TUN), or null when no tunnel is up.
+ *  Hotspot proxy sockets bind to it in OpenVPN mode. */
+private fun vpnNetwork(
+    context: android.content.Context,
+): android.net.Network? = try {
+    val cm = context.getSystemService(
+        android.content.Context.CONNECTIVITY_SERVICE,
+    ) as android.net.ConnectivityManager
+    cm.allNetworks.firstOrNull { network ->
+        cm.getNetworkCapabilities(network)?.hasTransport(
+            android.net.NetworkCapabilities.TRANSPORT_VPN,
+        ) == true
+    }
+} catch (_: Exception) {
+    null
 }

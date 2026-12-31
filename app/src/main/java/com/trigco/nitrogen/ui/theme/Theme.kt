@@ -654,6 +654,13 @@ fun NitrogenTheme(
         val controller = WindowCompat.getInsetsController(window, view)
         controller.isAppearanceLightStatusBars = !darkTheme
         controller.isAppearanceLightNavigationBars = !darkTheme
+        // Transparent bars over the app background in both themes;
+        // icon darkness above is what keeps light theme readable.
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor =
+            android.graphics.Color.TRANSPARENT
     }
     MaterialTheme(
         colorScheme = colorScheme,
