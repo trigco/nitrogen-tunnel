@@ -329,6 +329,26 @@ class ProfileStore(context: Context) {
             .put("sshDnsTransport", profile.sshDnsTransport.name)
             .put("sshUdpgwPort", profile.sshUdpgwPort)
             .put("sshConnections", profile.sshConnections)
+            .put("xrayConfig", CredentialCipher.encrypt(profile.xrayConfig))
+            .put("xrayCombo", profile.xrayCombo)
+            .put("xrayProxyHost", CredentialCipher.encrypt(profile.xrayProxyHost))
+            .put("xrayProxyPort", profile.xrayProxyPort)
+            .put("xrayProxyUsername", profile.xrayProxyUsername)
+            .put("xrayProxyPassword", CredentialCipher.encrypt(profile.xrayProxyPassword))
+            .put("xrayProxyTls", profile.xrayProxyTls)
+            .put("xrayPayload", CredentialCipher.encrypt(profile.xrayPayload))
+            .put("xrayExpectStatus", profile.xrayExpectStatus)
+            .put("xrayOverDns", profile.xrayOverDns)
+            .put("xraySni", profile.xraySni)
+            .put("xrayWsHost", profile.xrayWsHost)
+            .put("xrayWsPath", profile.xrayWsPath)
+            .put("xrayPinnedPeerCertSha256", profile.xrayPinnedPeerCertSha256)
+            .put("xrayVerifyPeerCertByName", profile.xrayVerifyPeerCertByName)
+            .put("xrayDnsOverride", profile.xrayDnsOverride)
+            .put("xrayMtu", profile.xrayMtu)
+            .put("wgConfig", CredentialCipher.encrypt(profile.wgConfig))
+            .put("wgDnsOverride", profile.wgDnsOverride)
+            .put("wgMtu", profile.wgMtu)
 
     private fun decodeLibrary(json: String, activeId: String): ProfileLibrary? =
         try {
@@ -463,6 +483,28 @@ class ProfileStore(context: Context) {
             configError = modeError.ifEmpty {
                 fingerprintError.ifEmpty { storedError }
             },
+            xrayConfig = CredentialCipher.decrypt(obj.optString("xrayConfig")),
+            xrayCombo = obj.optString("xrayCombo", "direct"),
+            xrayProxyHost = CredentialCipher.decrypt(obj.optString("xrayProxyHost")),
+            xrayProxyPort = obj.optInt("xrayProxyPort", 0),
+            xrayProxyUsername = obj.optString("xrayProxyUsername"),
+            xrayProxyPassword = CredentialCipher.decrypt(obj.optString("xrayProxyPassword")),
+            xrayProxyTls = obj.optBoolean("xrayProxyTls", false),
+            xrayPayload = CredentialCipher.decrypt(obj.optString("xrayPayload")),
+            xrayExpectStatus = obj.optInt("xrayExpectStatus", 0),
+            xrayOverDns = obj.optBoolean("xrayOverDns", false),
+            xraySni = obj.optString("xraySni"),
+            xrayWsHost = obj.optString("xrayWsHost"),
+            xrayWsPath = obj.optString("xrayWsPath"),
+            // Legacy xrayAllowInsecure is dropped on purpose:
+            // generated config always verifies certificates.
+            xrayPinnedPeerCertSha256 = obj.optString("xrayPinnedPeerCertSha256"),
+            xrayVerifyPeerCertByName = obj.optString("xrayVerifyPeerCertByName"),
+            xrayDnsOverride = obj.optString("xrayDnsOverride"),
+            xrayMtu = obj.optInt("xrayMtu", 0),
+            wgConfig = CredentialCipher.decrypt(obj.optString("wgConfig")),
+            wgDnsOverride = obj.optString("wgDnsOverride"),
+            wgMtu = obj.optInt("wgMtu", 0),
         )
     }
 

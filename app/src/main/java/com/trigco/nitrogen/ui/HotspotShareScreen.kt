@@ -76,6 +76,11 @@ fun HotspotShareScreen(
      *  Hotspot sharing works for every profile type. */
     isOpenVpn: Boolean = false,
     isSsh: Boolean = false,
+    /** Xray: engine SOCKS at 127.0.0.1:1080, like SSH/DNS. */
+    isXray: Boolean = false,
+    /** WireGuard: no SOCKS inbound; proxy sockets bind to the
+     *  VPN network (through the TUN), like OpenVPN. */
+    isWireGuard: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -351,6 +356,8 @@ fun HotspotShareScreen(
                         (when {
                             isOpenVpn -> "OpenVPN"
                             isSsh -> "SSH"
+                            isXray -> "Xray"
+                            isWireGuard -> "WireGuard"
                             else -> "DNS"
                         }) +
                         " tunnel. Anyone on your hotspot can use " +
@@ -490,7 +497,7 @@ fun HotspotShareScreen(
                                 HotspotProxy.start(
                                     detected,
                                     vpnNetworkProvider =
-                                        if (isOpenVpn) {
+                                        if (isOpenVpn || isWireGuard) {
                                             { vpnNetwork(context) }
                                         } else {
                                             null

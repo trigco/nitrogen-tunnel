@@ -24,11 +24,14 @@ import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.PendingNitImport
+import com.trigco.nitrogen.ui.PendingProfileLink
 import com.trigco.nitrogen.ui.PendingSshLink
 import com.trigco.nitrogen.ui.NoteWebViewPool
 import android.net.Uri
 import android.os.Build
 import com.trigco.nitrogen.core.OpenVpnConfig
+import com.trigco.nitrogen.core.WireGuardConfig
+import com.trigco.nitrogen.core.XrayConfig
 import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.ui.theme.NitrogenTheme
 import com.trigco.nitrogen.ui.theme.ThemeMode
@@ -40,8 +43,46 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleSshLinkIntent(intent)
+        handleProfileLinkIntent(intent)
         handleNitIntent(intent)
         handleAppActionIntent(intent)
+    }
+
+    /**
+     * vless/vmess/trojan/ss/hysteria2/hy2/wireguard/wg deep
+     * link: park it for the Add wizard (prefill only, never
+     * auto-import/connect). Shared text carrying one link is
+     * treated the same.
+     */
+    private fun handleProfileLinkIntent(intent: Intent?) {
+        if (intent == null) return
+        val schemes = setOf(
+            "vless", "vmess", "trojan", "ss",
+            "hysteria2", "hy2", "wireguard", "wg",
+        )
+        val uri = intent.data
+        if (uri != null &&
+            uri.scheme?.lowercase() in schemes
+        ) {
+            intent.data = null
+            PendingProfileLink.post(uri.toString())
+            return
+        }
+        if (intent.action == Intent.ACTION_SEND) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?.trim().orEmpty()
+            val first = text.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { line ->
+                    schemes.any {
+                        line.lowercase().startsWith("$it://")
+                    }
+                }
+            if (first != null) {
+                intent.removeExtra(Intent.EXTRA_TEXT)
+                PendingProfileLink.post(first)
+            }
+        }
     }
 
     /** ssh:// deep link: park it for the Add wizard. */
@@ -129,13 +170,13 @@ class MainActivity : ComponentActivity() {
                     bytes.size > ProfileNit.MAX_FILE_BYTES ->
                         PendingNitImport.postError(
                             name,
-                            "That file is too large to be a .nit " +
-                                "or .ovpn profile.",
+                            "That file is too large to be a profile.",
                         )
                     !isImportable(bytes) ->
                         PendingNitImport.postError(
                             name,
-                            "That file is not a .nit or .ovpn profile.",
+                            "That file is not a .nit, .ovpn, " +
+                                ".conf, link or JSON profile.",
                         )
                     else -> PendingNitImport.post(bytes, name)
                 }
@@ -147,12 +188,19 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    /** .nit magic, or text that parses as an OpenVPN config. */
-    private fun isImportable(bytes: ByteArray): Boolean =
-        ProfileNit.isNitBytes(bytes) ||
-            OpenVpnConfig.looksLikeOvpn(
-                bytes.toString(Charsets.UTF_8),
-            )
+    /**
+     * .nit magic, or text that auto-detects as OpenVPN,
+     * WireGuard .conf/link, or an Xray link/JSON config.
+     */
+    private fun isImportable(bytes: ByteArray): Boolean {
+        if (ProfileNit.isNitBytes(bytes)) return true
+        val text = bytes.toString(Charsets.UTF_8).trim()
+        return OpenVpnConfig.looksLikeOvpn(text) ||
+            WireGuardConfig.looksLikeWg(text) ||
+            WireGuardConfig.looksLikeLink(text) ||
+            XrayConfig.looksLikeLink(text) ||
+            XrayConfig.looksLikeJson(text)
+    }
 
     private fun displayName(uri: Uri): String? = try {
         when (uri.scheme) {
@@ -207,6 +255,7 @@ class MainActivity : ComponentActivity() {
         // Leftover update APKs (~7MB each) must not pile up in cache.
         Thread { Updater.cleanupUpdateCache(applicationContext) }.start()
         handleSshLinkIntent(intent)
+        handleProfileLinkIntent(intent)
         handleNitIntent(intent)
         handleAppActionIntent(intent)
         val splashScreen = installSplashScreen()

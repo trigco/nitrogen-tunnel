@@ -52,9 +52,7 @@ object AppShortcuts {
             append(profile.mode).append('|')
             append(profile.profileType).append('|')
             append(profile.ovpnMode).append('|')
-            if (!profile.locked && !profile.isOpenVpn &&
-                !profile.isSsh
-            ) {
+            if (!profile.locked && !profile.isVpnEngine) {
                 append(status.activeRecordType).append('|')
                 append(profile.activeResolvers().firstOrNull()?.address)
                 append('|').append(profile.recordTypes.size)
@@ -138,6 +136,8 @@ object AppShortcuts {
         profile.locked -> "Locked profile"
         profile.isSsh -> "SSH · " +
             SshConfig.modeLabel(profile.sshMode)
+        profile.isXray -> "Xray · " + profile.xrayCombo
+        profile.isWireGuard -> "WireGuard · UDP"
         profile.isOpenVpn -> "OpenVPN · " + when (profile.ovpnMode) {
             com.trigco.nitrogen.model.OvpnMode.DIRECT -> "Direct"
             com.trigco.nitrogen.model.OvpnMode.HTTP_PROXY ->

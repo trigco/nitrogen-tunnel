@@ -167,6 +167,12 @@ object UsageReporter {
      * diagnostics totals. Null when no counters exist.
      */
     private fun currentCounters(): Triple<String, Long, Long>? {
+        NitrogenVpnService.xrayByteTotals()?.let { (down, up) ->
+            return Triple("xray", up, down)
+        }
+        NitrogenVpnService.wgByteTotals()?.let { (down, up) ->
+            return Triple("wireguard", up, down)
+        }
         NitrogenVpnService.sshByteTotals()?.let { (down, up) ->
             return Triple("ssh", up, down)
         }

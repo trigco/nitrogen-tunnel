@@ -400,6 +400,48 @@ data class DefaultSshProfile(
     val connections: Int = 1,
 )
 
+/** Panel Xray profile (`xrayProfiles[]`): link/JSON + combo fields
+ *  are connect-only secrets; UI shows icon/name/description only. */
+data class DefaultXrayProfile(
+    val id: String,
+    val name: String,
+    val description: String,
+    val icon: String,
+    val config: String,
+    val combo: String = "direct",
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
+    val proxyUsername: String = "",
+    val proxyPassword: String = "",
+    val proxyTls: Boolean = false,
+    val payload: String = "",
+    val expectStatus: Int = 0,
+    val overDns: Boolean = false,
+    val sni: String = "",
+    val wsHost: String = "",
+    val wsPath: String = "",
+    val pinnedPeerCertSha256: String = "",
+    val verifyPeerCertByName: String = "",
+)
+
+/** Panel WireGuard profile (`wireguardProfiles[]`). Either a full
+ *  .conf (per-device provisioned) or server fields for per-device
+ *  keypair provisioning; never a shared private key. */
+data class DefaultWireGuardProfile(
+    val id: String,
+    val name: String,
+    val description: String,
+    val icon: String,
+    val config: String = "",
+    val serverPublicKey: String = "",
+    val endpoint: String = "",
+    val allowedIps: String = "0.0.0.0/0, ::/0",
+    val dns: String = "",
+    val mtu: Int = 0,
+    val keepalive: Int = 0,
+    val provisionUrl: String = "",
+)
+
 data class DefaultServerList(
     val version: Int,
     val servers: List<DefaultServer>,
@@ -417,6 +459,8 @@ data class DefaultServerList(
     val autoPool: AutoPoolConfig = AutoPoolConfig(),
     val dnsProfiles: List<DefaultDnsProfile> = emptyList(),
     val sshProfiles: List<DefaultSshProfile> = emptyList(),
+    val xrayProfiles: List<DefaultXrayProfile> = emptyList(),
+    val wireguardProfiles: List<DefaultWireGuardProfile> = emptyList(),
     /** Panel subscription for this device; null = unassigned. */
     val subscription: PanelSubscription? = null,
     /** When this payload was fetched; 0 = unknown-age cache. */
@@ -682,6 +726,37 @@ object DefaultServers {
                             .put("udpgwPort", sp.udpgwPort)
                             .put("connections", sp.connections)) }
                 })
+                .put("xrayProfiles", JSONArray().also { ja ->
+                    list.xrayProfiles.forEach { xp -> ja.put(
+                        JSONObject().put("id", xp.id).put("name", xp.name)
+                            .put("description", xp.description)
+                            .put("icon", xp.icon).put("config", xp.config)
+                            .put("combo", xp.combo)
+                            .put("proxyHost", xp.proxyHost)
+                            .put("proxyPort", xp.proxyPort)
+                            .put("proxyUsername", xp.proxyUsername)
+                            .put("proxyPassword", xp.proxyPassword)
+                            .put("proxyTls", xp.proxyTls)
+                            .put("payload", xp.payload)
+                            .put("expectStatus", xp.expectStatus)
+                            .put("overDns", xp.overDns)
+                            .put("sni", xp.sni).put("wsHost", xp.wsHost)
+                            .put("wsPath", xp.wsPath)
+                            .put("pinnedPeerCertSha256", xp.pinnedPeerCertSha256)
+                            .put("verifyPeerCertByName", xp.verifyPeerCertByName)) }
+                })
+                .put("wireguardProfiles", JSONArray().also { ja ->
+                    list.wireguardProfiles.forEach { wp -> ja.put(
+                        JSONObject().put("id", wp.id).put("name", wp.name)
+                            .put("description", wp.description)
+                            .put("icon", wp.icon).put("config", wp.config)
+                            .put("serverPublicKey", wp.serverPublicKey)
+                            .put("endpoint", wp.endpoint)
+                            .put("allowedIps", wp.allowedIps)
+                            .put("dns", wp.dns).put("mtu", wp.mtu)
+                            .put("keepalive", wp.keepalive)
+                            .put("provisionUrl", wp.provisionUrl)) }
+                })
                 .put("subscription", list.subscription?.let { sub ->
                     JSONObject().put("banned", sub.banned)
                         .put("disabled", sub.disabled)
@@ -808,6 +883,8 @@ object DefaultServers {
             } else {
                 parseSshProfiles(root)
             },
+            xrayProfiles = if (blocked) emptyList() else parseXrayProfiles(root),
+            wireguardProfiles = if (blocked) emptyList() else parseWireGuardProfiles(root),
             subscription = subscription,
             fetchedAtMs = root.optLong("fetchedAtMs", 0L),
         )
@@ -1274,6 +1351,79 @@ object DefaultServers {
                     .coerceIn(0, 65535),
                 connections = num("connections")
                     .takeIf { it == 2 || it == 4 } ?: 1,
+            )
+        }
+        return out
+    }
+
+    private fun parseXrayProfiles(root: JSONObject): List<DefaultXrayProfile> {
+        val arr = root.optJSONArray("xrayProfiles")
+            ?: root.optJSONArray("xray_profiles") ?: return emptyList()
+        val out = ArrayList<DefaultXrayProfile>(arr.length())
+        for (i in 0 until arr.length()) {
+            val d = arr.optJSONObject(i) ?: continue
+            fun first(vararg keys: String): String =
+                keys.firstNotNullOfOrNull { k -> d.optString(k).takeIf { it.isNotBlank() } }.orEmpty()
+            val config = first("config", "link", "url")
+            if (config.isBlank()) continue
+            val combo = first("combo", "mode").ifEmpty { "direct" }
+            if (combo !in setOf("direct","ws-payload","payload","proxy-connect",
+                    "ws-proxy","proxy-payload","ws-proxy-payload","socks5",
+                    "ws-socks5","socks4")) continue // unknown combo: reject
+            out += DefaultXrayProfile(
+                id = first("id").ifEmpty { "xray-$i" },
+                name = first("name", "title").ifEmpty { "Xray server" },
+                description = first("description", "desc", "subtitle"),
+                icon = first("icon"),
+                config = config,
+                combo = combo,
+                proxyHost = first("proxyHost", "proxy_host").trim(),
+                proxyPort = d.optInt("proxyPort", 0).coerceIn(0, 65535),
+                proxyUsername = first("proxyUsername", "proxy_username"),
+                proxyPassword = first("proxyPassword", "proxy_password"),
+                proxyTls = d.optBoolean("proxyTls", false),
+                payload = first("payload"),
+                expectStatus = d.optInt("expectStatus", 0),
+                overDns = d.optBoolean("overDns", false),
+                sni = first("sni").trim(),
+                wsHost = first("wsHost", "ws_host").trim(),
+                wsPath = first("wsPath", "ws_path").trim(),
+                pinnedPeerCertSha256 = first(
+                    "pinnedPeerCertSha256", "pinSHA256",
+                ).trim(),
+                verifyPeerCertByName = first(
+                    "verifyPeerCertByName",
+                ).trim(),
+            )
+        }
+        return out
+    }
+
+    private fun parseWireGuardProfiles(root: JSONObject): List<DefaultWireGuardProfile> {
+        val arr = root.optJSONArray("wireguardProfiles")
+            ?: root.optJSONArray("wireguard_profiles") ?: return emptyList()
+        val out = ArrayList<DefaultWireGuardProfile>(arr.length())
+        for (i in 0 until arr.length()) {
+            val d = arr.optJSONObject(i) ?: continue
+            fun first(vararg keys: String): String =
+                keys.firstNotNullOfOrNull { k -> d.optString(k).takeIf { it.isNotBlank() } }.orEmpty()
+            val config = first("config", "conf")
+            val serverPublicKey = first("serverPublicKey", "publicKey", "public_key").trim()
+            val endpoint = first("endpoint").trim()
+            if (config.isBlank() && (serverPublicKey.isBlank() || endpoint.isBlank())) continue
+            out += DefaultWireGuardProfile(
+                id = first("id").ifEmpty { "wg-$i" },
+                name = first("name", "title").ifEmpty { "WireGuard server" },
+                description = first("description", "desc", "subtitle"),
+                icon = first("icon"),
+                config = config,
+                serverPublicKey = serverPublicKey,
+                endpoint = endpoint,
+                allowedIps = first("allowedIps", "allowed_ips").ifEmpty { "0.0.0.0/0, ::/0" },
+                dns = first("dns").trim(),
+                mtu = d.optInt("mtu", 0),
+                keepalive = d.optInt("keepalive", 0),
+                provisionUrl = first("provisionUrl", "provision_url").trim(),
             )
         }
         return out

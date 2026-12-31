@@ -140,6 +140,9 @@ class NitrogenTileService : TileService() {
             !profile.isConfigured && !connected && !connecting ->
                 "Add profile"
             profile.locked -> "Locked profile"
+            profile.isXray -> "Xray · " + profile.xrayCombo
+            profile.isWireGuard -> "WireGuard · UDP"
+            profile.isSsh -> "SSH"
             profile.isOpenVpn && (connected || connecting) ->
                 "OpenVPN · " + when (profile.ovpnMode) {
                     com.trigco.nitrogen.model.OvpnMode.DIRECT ->

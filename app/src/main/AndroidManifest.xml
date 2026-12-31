@@ -41,6 +41,27 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ssh" />
             </intent-filter>
+            <!-- Xray / WireGuard deep links: opens the Add
+                 wizard on the matching step, form prefilled.
+                 Never auto-imported or auto-connected. -->
+            <intent-filter android:label="Nitrogen Xray profile">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vless" />
+                <data android:scheme="vmess" />
+                <data android:scheme="trojan" />
+                <data android:scheme="ss" />
+                <data android:scheme="hysteria2" />
+                <data android:scheme="hy2" />
+            </intent-filter>
+            <intent-filter android:label="Nitrogen WireGuard profile">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="wireguard" />
+                <data android:scheme="wg" />
+            </intent-filter>
             <!-- .nit profile open-with (v0.8.19): SEPARATE filters,
                  as broad as safely possible. Senders disagree wildly:
                  Telegram/WhatsApp hand over content:// URIs whose
@@ -152,6 +173,43 @@
                 <data android:pathPattern=".*\\.[Oo][Vv][Pp][Nn]" />
                 <data android:pathPattern=".*\\..*\\.[Oo][Vv][Pp][Nn]" />
             </intent-filter>
+            <!-- .conf WireGuard config open-with: same unified
+                 import sheet, type auto-detected from content.
+                 Generic .conf is broad, so pathPattern pins the
+                 extension exactly like .ovpn above. -->
+            <intent-filter android:label="WireGuard profile" android:priority="1">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/x-wireguard-profile" />
+            </intent-filter>
+            <intent-filter android:label="WireGuard profile">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\.[Cc][Oo][Nn][Ff]" />
+                <data android:pathPattern=".*\..*\.[Cc][Oo][Nn][Ff]" />
+                <data android:pathPattern=".*\.[Cc][Oo][Nn][Ff].*" />
+                <data android:pathPattern=".*%2[Ee][Cc][Oo][Nn][Ff]" />
+            </intent-filter>
+            <intent-filter android:label="WireGuard profile">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\.[Cc][Oo][Nn][Ff]" />
+                <data android:pathPattern=".*\..*\.[Cc][Oo][Nn][Ff]" />
+            </intent-filter>
             <!-- Share-to-Nitrogen from any app. -->
             <intent-filter android:label="Nitrogen profile">
                 <action android:name="android.intent.action.SEND" />
@@ -159,6 +217,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/vnd.nitrogen.profile" />
                 <data android:mimeType="application/x-openvpn-profile" />
+                <data android:mimeType="application/x-wireguard-profile" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="binary/octet-stream" />
                 <data android:mimeType="application/x-binary" />

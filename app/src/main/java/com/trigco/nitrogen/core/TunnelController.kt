@@ -138,7 +138,7 @@ object TunnelController {
 
     /** Status the UI shows for [profile]'s mode. OpenVPN/SSH are always VPN. */
     fun statusFor(profile: TunnelProfile): TunnelStatus =
-        if (profile.isOpenVpn || profile.isSsh ||
+        if (profile.isVpnEngine ||
             profile.mode == TunnelMode.VPN
         ) {
             NitrogenVpnService.status.value
@@ -200,6 +200,11 @@ object TunnelController {
             return TunnelActionOutcome(
                 TunnelActionResult.NoProfile,
                 when {
+                    profile.isXray ->
+                        "Add a profile first — paste a vless:// / " +
+                            "vmess:// / trojan:// / ss:// link."
+                    profile.isWireGuard ->
+                        "Add a profile first — import your .conf file."
                     profile.isSsh ->
                         "Add a profile first — enter your SSH " +
                             "server, or import a .nit file."
@@ -258,6 +263,26 @@ object TunnelController {
             }
         }
 
+        if (profile.isXray) {
+            val xrayError = XrayConfig.validate(profile)
+            if (xrayError != null) {
+                AppLog.add("profile", "Xray config refused")
+                return TunnelActionOutcome(
+                    TunnelActionResult.Failed, xrayError,
+                )
+            }
+        }
+
+        if (profile.isWireGuard) {
+            val wgError = WireGuardConfig.validate(profile)
+            if (wgError != null) {
+                AppLog.add("profile", "WireGuard config refused")
+                return TunnelActionOutcome(
+                    TunnelActionResult.Failed, wgError,
+                )
+            }
+        }
+
         if (profile.isSsh) {
             val sshError = SshConfig.validate(profile)
             if (sshError != null) {
@@ -268,7 +293,7 @@ object TunnelController {
             }
         }
 
-        if (profile.isOpenVpn || profile.isSsh ||
+        if (profile.isVpnEngine ||
             profile.mode == TunnelMode.VPN
         ) {
             // UI hook: one-time battery-optimization prompt, shown
@@ -312,7 +337,7 @@ object TunnelController {
         }
 
         return try {
-            if (profile.isOpenVpn || profile.isSsh ||
+            if (profile.isVpnEngine ||
                 profile.mode == TunnelMode.VPN
             ) {
                 ContextCompat.startForegroundService(
@@ -376,13 +401,18 @@ object TunnelController {
     /** VPN service start intent with the exact extras it has always taken. */
     fun vpnStartIntent(context: Context, profile: TunnelProfile): Intent =
         Intent(context, NitrogenVpnService::class.java).apply {
-            if (profile.isOpenVpn || profile.isSsh) {
+            if (profile.isVpnEngine) {
                 // Whole profile as encrypted-at-rest JSON (same
                 // encoding ProfileStore persists); the service
                 // decodes it and never saves credentials to prefs.
                 putExtra(
                     NitrogenVpnService.EXTRA_PROFILE_TYPE,
-                    if (profile.isSsh) "ssh" else "openvpn",
+                    when {
+                        profile.isSsh -> "ssh"
+                        profile.isXray -> "xray"
+                        profile.isWireGuard -> "wireguard"
+                        else -> "openvpn"
+                    },
                 )
                 putExtra(
                     NitrogenVpnService.EXTRA_OVPN_PROFILE,

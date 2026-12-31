@@ -115,7 +115,19 @@ class SshSecurityConfigTest {
         )
         assertEquals(
             "unknown-profile-type",
-            unknownModeError("WIREGUARD", "", "", "", "", ""),
+            unknownModeError("FUTURETYPE", "", "", "", "", ""),
+        )
+        // Xray/WireGuard are known types now and have no DNS
+        // transport/tunnel mode: stale values must not brick them.
+        assertEquals(
+            "",
+            unknownModeError("XRAY", "", "", "FUTURE", "FUTURE", ""),
+        )
+        assertEquals(
+            "",
+            unknownModeError(
+                "WIREGUARD", "", "", "FUTURE", "FUTURE", "",
+            ),
         )
         // Absent = pre-field defaults, known = fine, stale
         // irrelevant fields do not brick a profile.

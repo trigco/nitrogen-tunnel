@@ -73,6 +73,8 @@ object ProfileNit {
     const val FORMAT_VERSION_OVPN = 5
     /** v6 = SSH payloads; old apps reject with update message. */
     const val FORMAT_VERSION_SSH = 6
+    /** v7 = Xray + WireGuard payloads; old apps reject with update. */
+    const val FORMAT_VERSION_XRAY_WG = 7
     const val MIN_FORMAT_VERSION = 1
     const val MAX_FILE_BYTES = 1024 * 1024
 
@@ -299,7 +301,8 @@ object ProfileNit {
                 linkedMapOf(
                     "format" to FORMAT,
                     "formatVersion" to when {
-                        effective.isSsh -> FORMAT_VERSION_SSH
+                        (effective.isXray || effective.isWireGuard) -> FORMAT_VERSION_XRAY_WG
+                effective.isSsh -> FORMAT_VERSION_SSH
                         effective.isOpenVpn -> FORMAT_VERSION_OVPN
                         else -> FORMAT_VERSION
                     },
@@ -319,7 +322,8 @@ object ProfileNit {
                 BIN_KIND_APPKEY, appKey(salt, PBKDF2_ITERATIONS), salt,
                 note, clampedExpiry, bound, "", plainBytes,
                 version = when {
-                    effective.isSsh -> FORMAT_VERSION_SSH
+                    (effective.isXray || effective.isWireGuard) -> FORMAT_VERSION_XRAY_WG
+                effective.isSsh -> FORMAT_VERSION_SSH
                     effective.isOpenVpn -> FORMAT_VERSION_OVPN
                     else -> BINARY_VERSION
                 },
@@ -330,7 +334,8 @@ object ProfileNit {
                 passwordKey(password, salt, PBKDF2_ITERATIONS), salt,
                 note, clampedExpiry, bound, "", plainBytes,
                 version = when {
-                    effective.isSsh -> FORMAT_VERSION_SSH
+                    (effective.isXray || effective.isWireGuard) -> FORMAT_VERSION_XRAY_WG
+                effective.isSsh -> FORMAT_VERSION_SSH
                     effective.isOpenVpn -> FORMAT_VERSION_OVPN
                     else -> BINARY_VERSION
                 },
@@ -465,6 +470,7 @@ object ProfileNit {
             BIN_KIND_SERVER, SecretKeySpec(key, "AES"), salt,
             note, clampedExpiry, bound, profileId, plainBytes,
             version = when {
+                (effective.isXray || effective.isWireGuard) -> FORMAT_VERSION_XRAY_WG
                 effective.isSsh -> FORMAT_VERSION_SSH
                 effective.isOpenVpn -> FORMAT_VERSION_OVPN
                 else -> BINARY_VERSION
@@ -661,7 +667,7 @@ object ProfileNit {
             throw NitException("File is too large to be a .nit profile.")
         }
         if (!isBinary(bytes) || bytes.size < 7) damaged()
-        if ((bytes[4].toInt() and 0xFF) !in BINARY_VERSION..FORMAT_VERSION_SSH) {
+        if ((bytes[4].toInt() and 0xFF) !in BINARY_VERSION..FORMAT_VERSION_XRAY_WG) {
             throw NitException(
                 "Unsupported .nit format version. " +
                     "Update Nitrogen Tunnel and try again.",
@@ -785,7 +791,7 @@ object ProfileNit {
             throw NitException("Not a Nitrogen profile (.nit) file.")
         }
         val version = (header["formatVersion"] as? Number)?.toInt()
-        if (version == null || version !in MIN_FORMAT_VERSION..FORMAT_VERSION_SSH) {
+        if (version == null || version !in MIN_FORMAT_VERSION..FORMAT_VERSION_XRAY_WG) {
             throw NitException(
                 "Unsupported .nit format version: ${version ?: "?"}. " +
                     "Update Nitrogen Tunnel and try again.",
@@ -953,6 +959,26 @@ object ProfileNit {
             "sshDnsTransport" to profile.sshDnsTransport.name,
             "sshUdpgwPort" to profile.sshUdpgwPort,
             "sshConnections" to profile.sshConnections,
+            "xrayConfig" to profile.xrayConfig,
+            "xrayCombo" to profile.xrayCombo,
+            "xrayProxyHost" to profile.xrayProxyHost,
+            "xrayProxyPort" to profile.xrayProxyPort,
+            "xrayProxyUsername" to profile.xrayProxyUsername,
+            "xrayProxyPassword" to profile.xrayProxyPassword,
+            "xrayProxyTls" to profile.xrayProxyTls,
+            "xrayPayload" to profile.xrayPayload,
+            "xrayExpectStatus" to profile.xrayExpectStatus,
+            "xrayOverDns" to profile.xrayOverDns,
+            "xraySni" to profile.xraySni,
+            "xrayWsHost" to profile.xrayWsHost,
+            "xrayWsPath" to profile.xrayWsPath,
+            "xrayPinnedPeerCertSha256" to profile.xrayPinnedPeerCertSha256,
+            "xrayVerifyPeerCertByName" to profile.xrayVerifyPeerCertByName,
+            "xrayDnsOverride" to profile.xrayDnsOverride,
+            "xrayMtu" to profile.xrayMtu,
+            "wgConfig" to profile.wgConfig,
+            "wgDnsOverride" to profile.wgDnsOverride,
+            "wgMtu" to profile.wgMtu,
         )
     }
 
@@ -979,6 +1005,64 @@ object ProfileNit {
         // OpenVPN payload (v5): raw strings, never trimmed — the
         // config/payload/password bytes are significant.
         fun raw(key: String): String = obj[key] as? String ?: ""
+        if (str("profileType").equals("XRAY", ignoreCase = true)) {
+            val config = raw("xrayConfig")
+            if (config.isBlank()) throw NitException("Xray profile has no config.")
+            val combo = str("xrayCombo").ifEmpty { "direct" }
+            if (combo !in setOf("direct","ws-payload","payload","proxy-connect",
+                    "ws-proxy","proxy-payload","ws-proxy-payload","socks5",
+                    "ws-socks5","socks4")) {
+                throw NitException("Unknown Xray combo mode in profile file.")
+            }
+            return TunnelProfile(
+                name = str("name").ifEmpty { "Xray profile" },
+                profileType = ProfileType.XRAY,
+                xrayConfig = config,
+                xrayCombo = combo,
+                xrayProxyHost = str("xrayProxyHost"),
+                xrayProxyPort = ((obj["xrayProxyPort"] as? Number)?.toInt() ?: 0).coerceIn(0, 65535),
+                xrayProxyUsername = raw("xrayProxyUsername"),
+                xrayProxyPassword = raw("xrayProxyPassword"),
+                xrayProxyTls = obj["xrayProxyTls"] as? Boolean ?: false,
+                xrayPayload = raw("xrayPayload"),
+                xrayExpectStatus = (obj["xrayExpectStatus"] as? Number)?.toInt() ?: 0,
+                xrayOverDns = obj["xrayOverDns"] as? Boolean ?: false,
+                xraySni = str("xraySni"),
+                xrayWsHost = str("xrayWsHost"),
+                xrayWsPath = str("xrayWsPath"),
+                // Legacy xrayAllowInsecure ignored: verify always.
+                xrayPinnedPeerCertSha256 = str("xrayPinnedPeerCertSha256"),
+                xrayVerifyPeerCertByName = str("xrayVerifyPeerCertByName"),
+                xrayDnsOverride = str("xrayDnsOverride"),
+                xrayMtu = (obj["xrayMtu"] as? Number)?.toInt() ?: 0,
+                note = str("note"),
+                expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
+                boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+                icon = ProfileIcons.sanitize(str("icon")),
+                profileSet = true,
+                profileCustomized = true,
+            )
+        }
+        if (str("profileType").equals("WIREGUARD", ignoreCase = true)) {
+            val config = raw("wgConfig")
+            if (!config.contains("[Interface]") || !config.contains("[Peer]")) {
+                throw NitException("WireGuard profile has no valid config.")
+            }
+            return TunnelProfile(
+                name = str("name").ifEmpty { "WireGuard profile" },
+                profileType = ProfileType.WIREGUARD,
+                wgConfig = config,
+                wgDnsOverride = str("wgDnsOverride"),
+                wgMtu = ((obj["wgMtu"] as? Number)?.toInt() ?: 0)
+                    .takeIf { it == 0 || it in 576..1500 } ?: 0,
+                note = str("note"),
+                expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
+                boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+                icon = ProfileIcons.sanitize(str("icon")),
+                profileSet = true,
+                profileCustomized = true,
+            )
+        }
         if (str("profileType").equals("SSH", ignoreCase = true)) {
             val host = str("sshHost")
             if (host.isEmpty() || host.any { it.isWhitespace() }) {

@@ -202,7 +202,7 @@ class MainViewModel(
     }
 
     /**
-     * Edit any library profile in place (DNS / OpenVPN / SSH),
+     * Edit any library profile in place (all profile types),
      * no recreate: same id, same slot, active stays active.
      * Locked profiles keep secrets frozen — only non-secret
      * transport options merge (mode/proxy/payload/SNI/MTU/
@@ -631,6 +631,8 @@ class MainViewModel(
             ovpnPassword = password,
             ovpnDnsOverride = dnsOverride.trim(),
             ovpnMtu = if (mtu == 0 || mtu in 576..1500) mtu else 0,
+            xrayConfig = "", xrayProxyPassword = "",
+            xrayPayload = "", wgConfig = "",
         )
         if (!next.hasUsableCredentials) return false
         if (_library.value.profiles.isEmpty()) {
@@ -687,6 +689,8 @@ class MainViewModel(
             sshDnsTransport = template.sshDnsTransport,
             sshUdpgwPort = template.sshUdpgwPort.coerceIn(0, 65535),
             sshConnections = template.sshConnections,
+            xrayConfig = "", xrayProxyPassword = "",
+            xrayPayload = "", wgConfig = "",
         )
         if (!next.hasUsableCredentials ||
             com.trigco.nitrogen.core.SshConfig
@@ -768,6 +772,269 @@ class MainViewModel(
         _profile.value = checked
         if (loaded) persist(checked) else editedBeforeLoad = true
         return checked.hasUsableCredentials
+    }
+
+    // ---- Xray + WireGuard -------------------------------------------
+    /** Add Xray profile (never replaces); other secrets cleared.
+     *  Caller validated with XrayConfig.validate already. */
+    fun createXrayProfile(template: TunnelProfile): Boolean {
+        val next = _profile.value.copy(
+            id = "",
+            name = template.name.trim().ifEmpty { "Xray profile" },
+            domain = "", publicKey = "",
+            profileSet = true, profileCustomized = true,
+            locked = false, serverProfileId = "",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.XRAY,
+            ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnPayload = "",
+            sshPassword = "", sshPrivateKey = "",
+            sshKeyPassphrase = "", sshProxyPassword = "",
+            sshPayload = "",
+            xrayConfig = template.xrayConfig.trim(),
+            xrayCombo = template.xrayCombo,
+            xrayProxyHost = template.xrayProxyHost.trim(),
+            xrayProxyPort = template.xrayProxyPort.coerceIn(0, 65535),
+            xrayProxyUsername = template.xrayProxyUsername,
+            xrayProxyPassword = template.xrayProxyPassword,
+            xrayProxyTls = template.xrayProxyTls,
+            xrayPayload = template.xrayPayload,
+            xrayExpectStatus = template.xrayExpectStatus,
+            xrayOverDns = template.xrayOverDns,
+            xraySni = template.xraySni.trim(),
+            xrayWsHost = template.xrayWsHost.trim(),
+            xrayWsPath = template.xrayWsPath.trim(),
+            xrayPinnedPeerCertSha256 =
+                template.xrayPinnedPeerCertSha256.trim(),
+            xrayVerifyPeerCertByName =
+                template.xrayVerifyPeerCertByName.trim(),
+            xrayDnsOverride = template.xrayDnsOverride.trim(),
+            xrayMtu = template.xrayMtu,
+            wgConfig = "",
+        )
+        if (!next.hasUsableCredentials) return false
+        if (_library.value.profiles.isEmpty()) {
+            applyLibrary(ProfileLibrary.fromSingle(next))
+        } else {
+            applyLibrary(_library.value.add(next))
+        }
+        return true
+    }
+
+    /** Add WireGuard profile (never replaces). Caller validated
+     *  with WireGuardConfig.validate already. */
+    fun createWireGuardProfile(template: TunnelProfile): Boolean {
+        val next = _profile.value.copy(
+            id = "",
+            name = template.name.trim()
+                .ifEmpty { "WireGuard profile" },
+            domain = "", publicKey = "",
+            profileSet = true, profileCustomized = true,
+            locked = false, serverProfileId = "",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.WIREGUARD,
+            ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnPayload = "",
+            sshPassword = "", sshPrivateKey = "",
+            sshKeyPassphrase = "", sshProxyPassword = "",
+            sshPayload = "",
+            xrayConfig = "", xrayProxyPassword = "",
+            xrayPayload = "",
+            wgConfig = template.wgConfig.trim(),
+            wgDnsOverride = template.wgDnsOverride.trim(),
+            wgMtu = template.wgMtu,
+        )
+        if (!next.hasUsableCredentials) return false
+        if (_library.value.profiles.isEmpty()) {
+            applyLibrary(ProfileLibrary.fromSingle(next))
+        } else {
+            applyLibrary(_library.value.add(next))
+        }
+        return true
+    }
+
+    /** Edit active Xray profile. Locked: link/JSON frozen, only
+     *  the non-secret whitelist (combo/proxy/payload/SNI/WS/
+     *  pin/verify/DNS/MTU) merges — same rule as editProfile. */
+    fun updateXrayProfile(template: TunnelProfile): Boolean {
+        val current = _profile.value
+        if (!current.isXray) return false
+        val next = if (current.locked) {
+            current.copy(
+                xrayCombo = template.xrayCombo,
+                xrayProxyHost = template.xrayProxyHost.trim(),
+                xrayProxyPort =
+                    template.xrayProxyPort.coerceIn(0, 65535),
+                xrayProxyUsername = template.xrayProxyUsername,
+                xrayProxyPassword = template.xrayProxyPassword,
+                xrayProxyTls = template.xrayProxyTls,
+                xrayPayload = template.xrayPayload,
+                xrayExpectStatus = template.xrayExpectStatus,
+                xrayOverDns = template.xrayOverDns,
+                xraySni = template.xraySni.trim(),
+                xrayWsHost = template.xrayWsHost.trim(),
+                xrayWsPath = template.xrayWsPath.trim(),
+                xrayPinnedPeerCertSha256 =
+                    template.xrayPinnedPeerCertSha256.trim(),
+                xrayVerifyPeerCertByName =
+                    template.xrayVerifyPeerCertByName.trim(),
+                xrayDnsOverride = template.xrayDnsOverride.trim(),
+                xrayMtu = template.xrayMtu,
+            )
+        } else {
+            current.copy(
+                name = template.name.trim().ifEmpty { current.name },
+                xrayConfig = template.xrayConfig.trim(),
+                xrayCombo = template.xrayCombo,
+                xrayProxyHost = template.xrayProxyHost.trim(),
+                xrayProxyPort =
+                    template.xrayProxyPort.coerceIn(0, 65535),
+                xrayProxyUsername = template.xrayProxyUsername,
+                xrayProxyPassword = template.xrayProxyPassword,
+                xrayProxyTls = template.xrayProxyTls,
+                xrayPayload = template.xrayPayload,
+                xrayExpectStatus = template.xrayExpectStatus,
+                xrayOverDns = template.xrayOverDns,
+                xraySni = template.xraySni.trim(),
+                xrayWsHost = template.xrayWsHost.trim(),
+                xrayWsPath = template.xrayWsPath.trim(),
+                xrayPinnedPeerCertSha256 =
+                    template.xrayPinnedPeerCertSha256.trim(),
+                xrayVerifyPeerCertByName =
+                    template.xrayVerifyPeerCertByName.trim(),
+                xrayDnsOverride = template.xrayDnsOverride.trim(),
+                xrayMtu = template.xrayMtu,
+                profileCustomized = true,
+            )
+        }
+        val checked = next.copy(
+            profileSet = next.hasUsableCredentials,
+        )
+        _profile.value = checked
+        if (loaded) persist(checked) else editedBeforeLoad = true
+        return checked.hasUsableCredentials
+    }
+
+    /** Edit active WireGuard profile. Locked: .conf/keys frozen,
+     *  only DNS override + MTU merge. */
+    fun updateWireGuardProfile(template: TunnelProfile): Boolean {
+        val current = _profile.value
+        if (!current.isWireGuard) return false
+        val next = if (current.locked) {
+            current.copy(
+                wgDnsOverride = template.wgDnsOverride.trim(),
+                wgMtu = template.wgMtu,
+            )
+        } else {
+            current.copy(
+                name = template.name.trim().ifEmpty { current.name },
+                wgConfig = template.wgConfig.trim(),
+                wgDnsOverride = template.wgDnsOverride.trim(),
+                wgMtu = template.wgMtu,
+                profileCustomized = true,
+            )
+        }
+        val checked = next.copy(
+            profileSet = next.hasUsableCredentials,
+        )
+        _profile.value = checked
+        if (loaded) persist(checked) else editedBeforeLoad = true
+        return checked.hasUsableCredentials
+    }
+
+    /** Panel Xray server: ONE ephemeral locked slot, link/JSON
+     *  and proxy secrets never show or export. */
+    fun createDefaultXrayProfile(
+        xray: com.trigco.nitrogen.data.DefaultXrayProfile,
+    ): Boolean {
+        val next = _profile.value.copy(
+            id = "", name = xray.name,
+            domain = "", publicKey = "",
+            profileSet = true, profileCustomized = true,
+            locked = true, serverProfileId = "default-xray",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.XRAY,
+            ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnPayload = "",
+            sshPassword = "", sshPrivateKey = "",
+            sshKeyPassphrase = "", sshProxyPassword = "",
+            sshPayload = "",
+            xrayConfig = xray.config.trim(),
+            xrayCombo = xray.combo,
+            xrayProxyHost = xray.proxyHost.trim(),
+            xrayProxyPort = xray.proxyPort.coerceIn(0, 65535),
+            xrayProxyUsername = xray.proxyUsername,
+            xrayProxyPassword = xray.proxyPassword,
+            xrayProxyTls = xray.proxyTls,
+            xrayPayload = xray.payload,
+            xrayExpectStatus = xray.expectStatus,
+            xrayOverDns = xray.overDns,
+            xraySni = xray.sni.trim(),
+            xrayWsHost = xray.wsHost.trim(),
+            xrayWsPath = xray.wsPath.trim(),
+            xrayPinnedPeerCertSha256 =
+                xray.pinnedPeerCertSha256.trim(),
+            xrayVerifyPeerCertByName =
+                xray.verifyPeerCertByName.trim(),
+            wgConfig = "",
+            icon = com.trigco.nitrogen.model.ProfileIcons
+                .sanitize(xray.icon),
+        )
+        if (!next.hasUsableCredentials) return false
+        if (com.trigco.nitrogen.core.XrayConfig
+                .validate(next) != null
+        ) {
+            return false
+        }
+        applyLibrary(_library.value.replaceEphemeral(next))
+        return true
+    }
+
+    /** Panel WireGuard server: ONE ephemeral locked slot.
+     *  Connectable only with a per-device provisioned .conf in
+     *  the payload; server-fields-only entries (provisionUrl)
+     *  refuse plainly until provisioning is wired — a shared
+     *  private key is never invented. */
+    fun createDefaultWireGuardProfile(
+        wg: com.trigco.nitrogen.data.DefaultWireGuardProfile,
+    ): Boolean {
+        if (wg.config.isBlank()) return false
+        val next = _profile.value.copy(
+            id = "", name = wg.name,
+            domain = "", publicKey = "",
+            profileSet = true, profileCustomized = true,
+            locked = true, serverProfileId = "default-wireguard",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.WIREGUARD,
+            ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnPayload = "",
+            sshPassword = "", sshPrivateKey = "",
+            sshKeyPassphrase = "", sshProxyPassword = "",
+            sshPayload = "",
+            xrayConfig = "", xrayProxyPassword = "",
+            xrayPayload = "",
+            wgConfig = wg.config.trim(),
+            wgDnsOverride = wg.dns.trim(),
+            wgMtu = wg.mtu,
+            icon = com.trigco.nitrogen.model.ProfileIcons
+                .sanitize(wg.icon),
+        )
+        if (!next.hasUsableCredentials) return false
+        if (com.trigco.nitrogen.core.WireGuardConfig
+                .validate(next) != null
+        ) {
+            return false
+        }
+        applyLibrary(_library.value.replaceEphemeral(next))
+        return true
     }
 
     /**

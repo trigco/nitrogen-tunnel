@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.data.DefaultDnsProfile
 import com.trigco.nitrogen.data.DefaultSshProfile
+import com.trigco.nitrogen.data.DefaultWireGuardProfile
+import com.trigco.nitrogen.data.DefaultXrayProfile
 import com.trigco.nitrogen.data.DefaultServer
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.AutoPoolSelector
@@ -131,6 +133,8 @@ fun DefaultServersScreen(
     ) -> Unit = { _, _, _ -> },
     onConnectDns: (DefaultDnsProfile) -> Unit = {},
     onConnectSsh: (DefaultSshProfile) -> Unit = {},
+    onConnectXray: (DefaultXrayProfile) -> Unit = {},
+    onConnectWireGuard: (DefaultWireGuardProfile) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -396,16 +400,27 @@ fun DefaultServersScreen(
     // on an empty tab with no way back.
     val hasDnsProfiles = list?.dnsProfiles?.isNotEmpty() == true
     val hasSshProfiles = list?.sshProfiles?.isNotEmpty() == true
-    // 0 = OpenVPN, 1 = DNS, 2 = SSH; a section with no panel
-    // profiles hides its tab and falls back to OpenVPN.
+    val hasXrayProfiles = list?.xrayProfiles?.isNotEmpty() == true
+    val hasWgProfiles =
+        list?.wireguardProfiles?.isNotEmpty() == true
+    // 0 = OpenVPN, 1 = DNS, 2 = SSH, 3 = Xray, 4 = WireGuard;
+    // a section with no panel profiles hides its tab and falls
+    // back to OpenVPN.
     val effectiveTab = when {
         tab == 1 && hasDnsProfiles -> 1
         tab == 2 && hasSshProfiles -> 2
+        tab == 3 && hasXrayProfiles -> 3
+        tab == 4 && hasWgProfiles -> 4
         else -> 0
     }
-    LaunchedEffect(hasDnsProfiles, hasSshProfiles) {
+    LaunchedEffect(
+        hasDnsProfiles, hasSshProfiles,
+        hasXrayProfiles, hasWgProfiles,
+    ) {
         if ((tab == 1 && !hasDnsProfiles) ||
-            (tab == 2 && !hasSshProfiles)
+            (tab == 2 && !hasSshProfiles) ||
+            (tab == 3 && !hasXrayProfiles) ||
+            (tab == 4 && !hasWgProfiles)
         ) {
             tab = 0
             query = ""
@@ -418,6 +433,12 @@ fun DefaultServersScreen(
         }
         if (hasSshProfiles) {
             add(Triple(2, "SSH", NitrogenIcons.Lock))
+        }
+        if (hasXrayProfiles) {
+            add(Triple(3, "Xray", NitrogenIcons.Bolt))
+        }
+        if (hasWgProfiles) {
+            add(Triple(4, "WireGuard", NitrogenIcons.Shield))
         }
     }
 
@@ -462,6 +483,11 @@ fun DefaultServersScreen(
                                         "${it.dnsProfiles.size} DNS servers"
                                     } else if (effectiveTab == 2) {
                                         "${it.sshProfiles.size} SSH servers"
+                                    } else if (effectiveTab == 3) {
+                                        "${it.xrayProfiles.size} Xray servers"
+                                    } else if (effectiveTab == 4) {
+                                        "${it.wireguardProfiles.size} " +
+                                            "WireGuard servers"
                                     } else {
                                         "${it.servers.size} servers · " +
                                             "${it.servers.map { s -> s.country }.distinct().size} countries"
@@ -568,6 +594,8 @@ fun DefaultServersScreen(
                                 when (effectiveTab) {
                                     1 -> "Search DNS server"
                                     2 -> "Search SSH server"
+                                    3 -> "Search Xray server"
+                                    4 -> "Search WireGuard server"
                                     else -> "Search country or city"
                                 },
                             )
@@ -649,6 +677,92 @@ fun DefaultServersScreen(
                             }
                         }
                     }
+                effectiveTab == 3 -> {
+                    // Xray profiles: icon/name/description/combo
+                    // only — link/JSON/proxy stay hidden.
+                    val xrayFiltered = current.xrayProfiles.filter {
+                        query.isBlank() ||
+                            query.trim().lowercase() in
+                            (it.name + " " + it.description)
+                                .lowercase()
+                    }
+                    if (xrayFiltered.isEmpty()) {
+                        item(key = "xray-empty") {
+                            LockedServersEmpty(
+                                NitrogenIcons.Bolt,
+                                "No Xray server matches",
+                            )
+                        }
+                    } else {
+                        items(
+                            xrayFiltered,
+                            key = { "xray-" + it.id },
+                        ) { xray ->
+                            LockedProfileRow(
+                                icon = xray.icon,
+                                fallbackIcon = NitrogenIcons.Bolt,
+                                name = xray.name,
+                                subtitle = listOf(
+                                    xray.description,
+                                    "Xray · " +
+                                        xrayComboLabel(xray.combo),
+                                ).filter { it.isNotBlank() }
+                                    .joinToString(" · "),
+                                first = xray == xrayFiltered.first(),
+                                last = xray == xrayFiltered.last(),
+                            ) {
+                                ensureFreshThen { fresh ->
+                                    fresh.xrayProfiles
+                                        .firstOrNull { it.id == xray.id }
+                                        ?.let(onConnectXray)
+                                }
+                            }
+                        }
+                    }
+                }
+                effectiveTab == 4 -> {
+                    // WireGuard profiles: icon/name/description
+                    // only — .conf/keys/endpoint stay hidden.
+                    val wgFiltered =
+                        current.wireguardProfiles.filter {
+                            query.isBlank() ||
+                                query.trim().lowercase() in
+                                (it.name + " " + it.description)
+                                    .lowercase()
+                        }
+                    if (wgFiltered.isEmpty()) {
+                        item(key = "wg-empty") {
+                            LockedServersEmpty(
+                                NitrogenIcons.Shield,
+                                "No WireGuard server matches",
+                            )
+                        }
+                    } else {
+                        items(
+                            wgFiltered,
+                            key = { "wg-" + it.id },
+                        ) { wg ->
+                            LockedProfileRow(
+                                icon = wg.icon,
+                                fallbackIcon = NitrogenIcons.Shield,
+                                name = wg.name,
+                                subtitle = listOf(
+                                    wg.description,
+                                    "WireGuard · UDP",
+                                ).filter { it.isNotBlank() }
+                                    .joinToString(" · "),
+                                first = wg == wgFiltered.first(),
+                                last = wg == wgFiltered.last(),
+                            ) {
+                                ensureFreshThen { fresh ->
+                                    fresh.wireguardProfiles
+                                        .firstOrNull { it.id == wg.id }
+                                        ?.let(onConnectWireGuard)
+                                }
+                            }
+                        }
+                    }
+                }
                 effectiveTab == 2 -> {
                     // SSH profiles: icon/name/description/mode
                     // only — host/user/credential/payload stay
@@ -1760,6 +1874,130 @@ private fun SshRow(
                     listOf(ssh.description, "SSH · $modeLabel")
                         .filter { it.isNotBlank() }
                         .joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                NitrogenIcons.Lock,
+                contentDescription = "Locked",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                NitrogenIcons.Power,
+                contentDescription = "Connect",
+                tint = colors.primary,
+            )
+        }
+    }
+}
+
+/** Empty search state for locked panel sections. */
+@Composable
+private fun LockedServersEmpty(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().padding(top = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(36.dp),
+        )
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.ExtraBold,
+        )
+        Text(
+            "Try a different search.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Locked panel row (Xray / WireGuard): grouped M3 geometry
+ * identical to the DNS/SSH rows — tonal icon disc, name,
+ * description + type label, lock + connect affordance.
+ * Secrets are never rendered.
+ */
+@Composable
+private fun LockedProfileRow(
+    icon: String,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    name: String,
+    subtitle: String,
+    first: Boolean,
+    last: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(
+            topStart = if (first) 20.dp else 6.dp,
+            topEnd = if (first) 20.dp else 6.dp,
+            bottomStart = if (last) 20.dp else 6.dp,
+            bottomEnd = if (last) 20.dp else 6.dp,
+        ),
+        color = colors.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (icon.isNotBlank() && icon.length <= 2 &&
+                        icon.none { it.isLetterOrDigit() }
+                    ) {
+                        Text(icon)
+                    } else if (icon.isNotBlank() &&
+                        dnsIcon(icon) != NitrogenIcons.Shield
+                    ) {
+                        Icon(
+                            dnsIcon(icon),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    } else {
+                        Icon(
+                            fallbackIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                     maxLines = 2,

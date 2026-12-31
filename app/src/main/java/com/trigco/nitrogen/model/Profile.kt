@@ -5,7 +5,7 @@ enum class TunnelMode { SOCKS, VPN }
 
 /** Profile kind: proven DNS tunnel, user-config OpenVPN
  *  (v0.8.48), or SSH (Kotlin/JSch engine). */
-enum class ProfileType { DNS, OPENVPN, SSH }
+enum class ProfileType { DNS, OPENVPN, SSH, XRAY, WIREGUARD }
 
 /**
  * How an SSH profile reaches its server (any host, any port).
@@ -238,16 +238,69 @@ data class TunnelProfile(
      * only by an explicit edit that picks a known mode.
      */
     val configError: String = "",
+    // ---- Xray ---------------------------------------------------------
+    // Flat-with-defaults. xrayConfig is the share link
+    // (vless:// vmess:// trojan:// ss://) or full JSON config;
+    // secret-bearing, encrypted at rest, hidden when locked.
+    val xrayConfig: String = "",
+    /** Combo chain: direct|ws-payload|proxy-connect|proxy-payload|
+     *  socks5|socks4 (see XrayConfig.comboObject / Go combo). */
+    val xrayCombo: String = "direct",
+    val xrayProxyHost: String = "",
+    val xrayProxyPort: Int = 0,
+    val xrayProxyUsername: String = "",
+    val xrayProxyPassword: String = "",
+    /** TLS wrap to the proxy itself (proxy+SNI+WS). */
+    val xrayProxyTls: Boolean = false,
+    /** Payload template for payload combos ([host]/[crlf]/[split]). */
+    val xrayPayload: String = "",
+    /** Expected payload response status; 0 = accept 101 or 200. */
+    val xrayExpectStatus: Int = 0,
+    /** Xray-over-DNS: chain outbound through the DNS tunnel SOCKS. */
+    val xrayOverDns: Boolean = false,
+    /** Non-secret locked overrides (editable when locked). */
+    val xraySni: String = "",
+    val xrayWsHost: String = "",
+    val xrayWsPath: String = "",
+    /** TLS cert pin (SHA-256 hex/base64); "" = system verify.
+     *  There is deliberately NO allowInsecure option: generated
+     *  config always verifies, pin/verify-name only narrow it. */
+    val xrayPinnedPeerCertSha256: String = "",
+    /** Cert name to verify against (verifyPeerCertByName). */
+    val xrayVerifyPeerCertByName: String = "",
+    val xrayDnsOverride: String = "",
+    val xrayMtu: Int = 0,
+    // ---- WireGuard ----------------------------------------------------
+    // Raw .conf text (contains PrivateKey: encrypted at rest,
+    // hidden when locked, scripts rejected by the parser).
+    val wgConfig: String = "",
+    val wgDnsOverride: String = "",
+    /** TUN MTU override; 0 = config value or 1280. */
+    val wgMtu: Int = 0,
 ) {
     val isOpenVpn: Boolean get() = profileType == ProfileType.OPENVPN
     val isSsh: Boolean get() = profileType == ProfileType.SSH
+    val isXray: Boolean get() = profileType == ProfileType.XRAY
+    val isWireGuard: Boolean get() = profileType == ProfileType.WIREGUARD
+    /** Any non-DNS engine (nav/tile/hotspot branch on this, not pairs). */
+    val isVpnEngine: Boolean get() = profileType != ProfileType.DNS
+    val typeLabel: String
+        get() = when (profileType) {
+            ProfileType.DNS -> "DNS"
+            ProfileType.OPENVPN -> "OpenVPN"
+            ProfileType.SSH -> "SSH"
+            ProfileType.XRAY -> "Xray"
+            ProfileType.WIREGUARD -> "WireGuard"
+        }
 
     /** Ephemeral default-server slot (OpenVPN or DNS): locked,
      * hidden from My Profiles, never exportable. */
     val isDefaultEphemeral: Boolean
         get() = serverProfileId == "default-ovpn" ||
             serverProfileId == "default-dns" ||
-            serverProfileId == "default-ssh"
+            serverProfileId == "default-ssh" ||
+            serverProfileId == "default-xray" ||
+            serverProfileId == "default-wireguard"
 
     /** Library kind pill label; locked details stay hidden. */
     val kindLabel: String
@@ -255,15 +308,21 @@ data class TunnelProfile(
             serverProfileId.isNotEmpty() -> when {
                 isOpenVpn -> "Locked · OpenVPN"
                 isSsh -> "Locked · SSH"
+                isXray -> "Locked · Xray"
+                isWireGuard -> "Locked · WireGuard"
                 else -> "Locked · server"
             }
             locked -> when {
                 isOpenVpn -> "Locked · OpenVPN"
                 isSsh -> "Locked · SSH"
+                isXray -> "Locked · Xray"
+                isWireGuard -> "Locked · WireGuard"
                 else -> "Locked"
             }
             isOpenVpn -> "OpenVPN"
             isSsh -> "SSH"
+            isXray -> "Xray"
+            isWireGuard -> "WireGuard"
             else -> "Plain"
         }
 
@@ -271,6 +330,10 @@ data class TunnelProfile(
     val hasUsableCredentials: Boolean
         get() = if (configError.isNotEmpty()) {
             false
+        } else if (isXray) {
+            xrayConfig.isNotBlank()
+        } else if (isWireGuard) {
+            wgConfig.contains("[Interface]") && wgConfig.contains("[Peer]")
         } else if (isSsh) {
             sshHost.isNotBlank() && sshHost.none { it.isWhitespace() } &&
                 sshPort in 1..65535 && sshUsername.isNotBlank() &&
@@ -438,6 +501,8 @@ object ProfileMigration {
     fun isUntouchedFactory(profile: TunnelProfile): Boolean =
         !profile.isOpenVpn &&
             !profile.isSsh &&
+            !profile.isXray &&
+            !profile.isWireGuard &&
             !profile.locked &&
             profile.serverProfileId.isEmpty() &&
             !profile.profileCustomized &&
@@ -506,12 +571,18 @@ fun unknownModeError(
         type.equals("OPENVPN", true) && !known(
             ovpnModeRaw, OvpnMode.entries.map { it.name },
         ) -> "unknown-ovpn-mode"
+        // Xray/WireGuard have no DNS transport/tunnel mode:
+        // stale values from a previous type must not brick them.
         !type.equals("SSH", true) &&
-            !type.equals("OPENVPN", true) && !known(
+            !type.equals("OPENVPN", true) &&
+            !type.equals("XRAY", true) &&
+            !type.equals("WIREGUARD", true) && !known(
             transportRaw, Transport.entries.map { it.name },
         ) -> "unknown-transport"
         !type.equals("SSH", true) &&
-            !type.equals("OPENVPN", true) && !known(
+            !type.equals("OPENVPN", true) &&
+            !type.equals("XRAY", true) &&
+            !type.equals("WIREGUARD", true) && !known(
             tunnelModeRaw, TunnelMode.entries.map { it.name },
         ) -> "unknown-tunnel-mode"
         else -> ""
@@ -590,6 +661,43 @@ fun TunnelProfile.mergeLockedEdit(
         sshDnsTransport = edited.sshDnsTransport,
         sshUdpgwPort = edited.sshUdpgwPort.coerceIn(0, 65535),
         sshConnections = edited.sshConnections,
+        // Xray/WireGuard locked whitelist (ported from the
+        // Xray+WG editProfile copy): combo/proxy/payload/SNI/
+        // WS/pin/verify/DNS/MTU only. Link, JSON, .conf and
+        // keys (xrayConfig/wgConfig) stay frozen + hidden.
+        // Blank form fields keep stored values, as above.
+        xrayCombo = keep(edited.xrayCombo, xrayCombo),
+        xrayProxyHost = keep(edited.xrayProxyHost, xrayProxyHost),
+        xrayProxyPort = keepPort(
+            edited.xrayProxyPort, xrayProxyPort,
+        ),
+        xrayProxyUsername = keepRaw(
+            edited.xrayProxyUsername, xrayProxyUsername,
+        ),
+        xrayProxyPassword = keepRaw(
+            edited.xrayProxyPassword, xrayProxyPassword,
+        ),
+        xrayProxyTls = edited.xrayProxyTls,
+        xrayPayload = keepRaw(edited.xrayPayload, xrayPayload),
+        xrayExpectStatus = edited.xrayExpectStatus,
+        xrayOverDns = edited.xrayOverDns,
+        xraySni = keep(edited.xraySni, xraySni),
+        xrayWsHost = keep(edited.xrayWsHost, xrayWsHost),
+        xrayWsPath = keep(edited.xrayWsPath, xrayWsPath),
+        xrayPinnedPeerCertSha256 = keep(
+            edited.xrayPinnedPeerCertSha256,
+            xrayPinnedPeerCertSha256,
+        ),
+        xrayVerifyPeerCertByName = keep(
+            edited.xrayVerifyPeerCertByName,
+            xrayVerifyPeerCertByName,
+        ),
+        xrayDnsOverride = keep(
+            edited.xrayDnsOverride, xrayDnsOverride,
+        ),
+        xrayMtu = edited.xrayMtu,
+        wgDnsOverride = keep(edited.wgDnsOverride, wgDnsOverride),
+        wgMtu = edited.wgMtu,
         configError = if (repaired) "" else configError,
     )
 }
@@ -601,52 +709,64 @@ fun TunnelProfile.mergeLockedEdit(
  * never ride along into storage or a .nit export. The one
  * rule used by edit paths and ProfileNit export alike.
  */
-fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile =
-    when (profileType) {
-        ProfileType.DNS -> copy(
-            ovpnConfig = "", ovpnMode = OvpnMode.DIRECT,
-            ovpnProxyHost = "", ovpnProxyPort = 0,
-            ovpnProxyUsername = "", ovpnProxyPassword = "",
-            ovpnPayload = "", ovpnSni = "",
-            ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "",
-            ovpnDnsOverride = "", ovpnMtu = 0,
-            sshMode = SshMode.DIRECT, sshHost = "",
-            sshPort = 22, sshUsername = "", sshPassword = "",
-            sshPrivateKey = "", sshKeyPassphrase = "",
-            sshHostKeyFingerprint = "", sshProxyHost = "",
-            sshProxyPort = 0, sshProxyUsername = "",
-            sshProxyPassword = "", sshSocks4UserId = "",
-            sshPayload = "", sshSni = "", sshWsHost = "",
-            sshWsPath = "", sshDnsDomain = "",
-            sshDnsPublicKey = "", sshDnsResolver = "",
-            sshDnsTransport = Transport.UDP,
-            sshUdpgwPort = 0, sshConnections = 1,
-        )
-        ProfileType.OPENVPN -> copy(
-            domain = "", publicKey = "",
-            sshMode = SshMode.DIRECT, sshHost = "",
-            sshPort = 22, sshUsername = "", sshPassword = "",
-            sshPrivateKey = "", sshKeyPassphrase = "",
-            sshHostKeyFingerprint = "", sshProxyHost = "",
-            sshProxyPort = 0, sshProxyUsername = "",
-            sshProxyPassword = "", sshSocks4UserId = "",
-            sshPayload = "", sshSni = "", sshWsHost = "",
-            sshWsPath = "", sshDnsDomain = "",
-            sshDnsPublicKey = "", sshDnsResolver = "",
-            sshDnsTransport = Transport.UDP,
-            sshUdpgwPort = 0, sshConnections = 1,
-            smartTransport = false, quicTransport = false,
-        )
-        ProfileType.SSH -> copy(
-            domain = "", publicKey = "",
-            ovpnConfig = "", ovpnMode = OvpnMode.DIRECT,
-            ovpnProxyHost = "", ovpnProxyPort = 0,
-            ovpnProxyUsername = "", ovpnProxyPassword = "",
-            ovpnPayload = "", ovpnSni = "",
-            ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "",
-            ovpnDnsOverride = "", ovpnMtu = 0,
-            smartTransport = false, quicTransport = false,
-        )
+fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile {
+    // Shared clear-sets, applied per branch below. Xray-over-DNS
+    // is the one exception: its DNS domain/key are the transport
+    // identity, not stale fields, so the XRAY branch keeps them
+    // while xrayOverDns is on.
+    fun TunnelProfile.noOvpn() = copy(
+        ovpnConfig = "", ovpnMode = OvpnMode.DIRECT,
+        ovpnProxyHost = "", ovpnProxyPort = 0,
+        ovpnProxyUsername = "", ovpnProxyPassword = "",
+        ovpnPayload = "", ovpnSni = "",
+        ovpnUsername = "", ovpnPassword = "",
+        ovpnAltUsername = "", ovpnAltPassword = "",
+        ovpnDnsOverride = "", ovpnMtu = 0,
+    )
+    fun TunnelProfile.noSsh() = copy(
+        sshMode = SshMode.DIRECT, sshHost = "",
+        sshPort = 22, sshUsername = "", sshPassword = "",
+        sshPrivateKey = "", sshKeyPassphrase = "",
+        sshHostKeyFingerprint = "", sshProxyHost = "",
+        sshProxyPort = 0, sshProxyUsername = "",
+        sshProxyPassword = "", sshSocks4UserId = "",
+        sshPayload = "", sshSni = "", sshWsHost = "",
+        sshWsPath = "", sshDnsDomain = "",
+        sshDnsPublicKey = "", sshDnsResolver = "",
+        sshDnsTransport = Transport.UDP,
+        sshUdpgwPort = 0, sshConnections = 1,
+    )
+    fun TunnelProfile.noXray() = copy(
+        xrayConfig = "", xrayCombo = "direct",
+        xrayProxyHost = "", xrayProxyPort = 0,
+        xrayProxyUsername = "", xrayProxyPassword = "",
+        xrayProxyTls = false, xrayPayload = "",
+        xrayExpectStatus = 0, xrayOverDns = false,
+        xraySni = "", xrayWsHost = "", xrayWsPath = "",
+        xrayPinnedPeerCertSha256 = "",
+        xrayVerifyPeerCertByName = "",
+        xrayDnsOverride = "", xrayMtu = 0,
+    )
+    fun TunnelProfile.noWireGuard() = copy(
+        wgConfig = "", wgDnsOverride = "", wgMtu = 0,
+    )
+    fun TunnelProfile.noDnsIdentity() = copy(
+        domain = "", publicKey = "",
+        smartTransport = false, quicTransport = false,
+    )
+    return when (profileType) {
+        ProfileType.DNS -> noOvpn().noSsh().noXray().noWireGuard()
+        ProfileType.OPENVPN ->
+            noDnsIdentity().noSsh().noXray().noWireGuard()
+        ProfileType.SSH ->
+            noDnsIdentity().noOvpn().noXray().noWireGuard()
+        ProfileType.XRAY -> noOvpn().noSsh().noWireGuard()
+            .copy(
+                domain = if (xrayOverDns) domain else "",
+                publicKey = if (xrayOverDns) publicKey else "",
+                smartTransport = false, quicTransport = false,
+            )
+        ProfileType.WIREGUARD ->
+            noDnsIdentity().noOvpn().noSsh().noXray()
     }
+}

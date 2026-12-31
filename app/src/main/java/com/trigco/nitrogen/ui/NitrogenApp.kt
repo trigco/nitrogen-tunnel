@@ -1002,6 +1002,10 @@ internal fun ExpressiveSegmented(
     height: androidx.compose.ui.unit.Dp = 52.dp,
 ) {
     val colors = MaterialTheme.colorScheme
+    // 4-5 segments (Servers tabs): icons drop and type steps
+    // down so every label fits whole at 360dp; segments stay
+    // exactly equal width.
+    val compact = options.size >= 4
     val indicatorPos by animateFloatAsState(
         targetValue = selectedIndex.coerceAtLeast(0).toFloat(),
         animationSpec = expressiveSpring(),
@@ -1058,11 +1062,17 @@ internal fun ExpressiveSegmented(
                             .clip(NitrogenPillShape)
 .clickable(role = Role.Tab) { onSelect(index) }
                             .semantics { this.selected = selected }
-                            .padding(horizontal = 6.dp),
+                            .padding(
+                                horizontal = if (compact) 2.dp else 6.dp,
+                            ),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val icon = icons.getOrNull(index)
+                        val icon = if (compact) {
+                            null
+                        } else {
+                            icons.getOrNull(index)
+                        }
                         if (icon != null) {
                             Icon(
                                 icon,
@@ -1071,7 +1081,7 @@ internal fun ExpressiveSegmented(
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(6.dp))
-                        } else {
+                        } else if (!compact) {
                             AnimatedVisibility(
                                 visible = selected,
                                 enter = expandHorizontally(
@@ -1096,7 +1106,11 @@ internal fun ExpressiveSegmented(
                         }
                         Text(
                             label,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = if (compact) {
+                                MaterialTheme.typography.labelMedium
+                            } else {
+                                MaterialTheme.typography.labelLarge
+                            },
                             fontWeight = FontWeight.Bold,
                             color = contentColor,
                             maxLines = 1,
@@ -1262,7 +1276,7 @@ fun NitrogenApp(
     // invents a "connected" state of its own.
     // OpenVPN always runs in the VPN service, whatever the DNS
     // mode toggle says.
-    val status = if (profile.isOpenVpn || profile.isSsh || profile.mode == TunnelMode.VPN) {
+    val status = if (profile.isVpnEngine || profile.mode == TunnelMode.VPN) {
         vpnStatus
     } else {
         socksStatus
@@ -1517,10 +1531,8 @@ fun NitrogenApp(
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
-    LaunchedEffect(profile.isOpenVpn, profile.isSsh) {
-        if ((profile.isOpenVpn || profile.isSsh) &&
-            (tab == 1 || tab == 2)
-        ) {
+    LaunchedEffect(profile.profileType) {
+        if (profile.isVpnEngine && (tab == 1 || tab == 2)) {
             tab = 0
         }
     }
@@ -1810,8 +1822,9 @@ fun NitrogenApp(
     // the launch animation and any open overlay so a cold-start
     // file tap loads smoothly on the first screen.
     val pendingSshLink = PendingSshLink.link
-    LaunchedEffect(pendingSshLink) {
-        if (pendingSshLink != null) {
+    val pendingProfileLink = PendingProfileLink.link
+    LaunchedEffect(pendingSshLink, pendingProfileLink) {
+        if (pendingSshLink != null || pendingProfileLink != null) {
             showLaunch = false
             showAddProfile = true
         }
@@ -1923,7 +1936,7 @@ fun NitrogenApp(
                 tab = tab,
                 onSelect = { tab = it },
                 updateAvailable = availableUpdate != null,
-                isOpenVpn = profile.isOpenVpn || profile.isSsh,
+                isOpenVpn = profile.isVpnEngine,
                 onOpenServers = { showServers = true },
                 serversOpen = showServers,
             )
@@ -2035,14 +2048,10 @@ fun NitrogenApp(
                     subscription = subscription,
                     onOpenBlocked = { showBlockedSheet = true },
                 )
-                1 -> if (profile.isOpenVpn || profile.isSsh) {
+                1 -> if (profile.isVpnEngine) {
                     EmptyState(
                         icon = NitrogenIcons.Shield,
-                        title = if (profile.isSsh) {
-                            "SSH profile"
-                        } else {
-                            "OpenVPN profile"
-                        },
+                        title = "${profile.typeLabel} profile",
                         body = "Record types belong to DNS tunnel " +
                             "profiles. Mode, proxy and payload " +
                             "for this profile live in Settings.",
@@ -2063,14 +2072,10 @@ fun NitrogenApp(
                     onSetQuicTransport = viewModel::setQuicTransport,
                     onSetSmartRecord = viewModel::setSmartRecord,
                 )
-                2 -> if (profile.isOpenVpn || profile.isSsh) {
+                2 -> if (profile.isVpnEngine) {
                     EmptyState(
                         icon = NitrogenIcons.Globe,
-                        title = if (profile.isSsh) {
-                            "SSH profile"
-                        } else {
-                            "OpenVPN profile"
-                        },
+                        title = "${profile.typeLabel} profile",
                         body = "Resolvers belong to DNS tunnel " +
                             "profiles. DNS for this profile " +
                             "rides the tunnel (no carrier leak).",
@@ -2172,6 +2177,7 @@ fun NitrogenApp(
             profile = profile,
             viewModel = viewModel,
             initialSshLink = pendingSshLink,
+            initialProfileLink = pendingProfileLink,
             onDisconnect = ::disconnectIfConnected,
             onClose = { showAddProfile = false },
             onDone = {
@@ -2313,6 +2319,53 @@ fun NitrogenApp(
                     ).show()
                 }
             },
+            onConnectXray = { xray ->
+                if (bannedSubscription != null) {
+                    showServers = false
+                    tab = 0
+                    showBlockedSheet = true
+                    return@DefaultServersScreen
+                }
+                // Locked ephemeral Xray profile; link/JSON and
+                // proxy secrets stay hidden.
+                if (viewModel.createDefaultXrayProfile(xray)) {
+                    autoSession = null
+                    showServers = false
+                    tab = 0
+                    fallbackAction = null
+                    viewModel.connectWhenInactive()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "This Xray server is not available.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            },
+            onConnectWireGuard = { wg ->
+                if (bannedSubscription != null) {
+                    showServers = false
+                    tab = 0
+                    showBlockedSheet = true
+                    return@DefaultServersScreen
+                }
+                // Locked ephemeral WireGuard profile; .conf and
+                // keys stay hidden. Server-fields-only entries
+                // refuse until per-device provisioning is wired.
+                if (viewModel.createDefaultWireGuardProfile(wg)) {
+                    autoSession = null
+                    showServers = false
+                    tab = 0
+                    fallbackAction = null
+                    viewModel.connectWhenInactive()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "This WireGuard server is not available yet.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            },
         )
     }
     AnnouncementHost(
@@ -2361,6 +2414,8 @@ fun NitrogenApp(
             onClose = { showHotspot = false },
             isOpenVpn = profile.isOpenVpn,
             isSsh = profile.isSsh,
+            isXray = profile.isXray,
+            isWireGuard = profile.isWireGuard,
         )
     }
     AnimatedVisibility(
@@ -3184,6 +3239,8 @@ private sealed interface ImportPhase {
     ) : ImportPhase
     data class Password(val meta: ProfileNit.Meta) : ImportPhase
     data class Ovpn(val configText: String) : ImportPhase
+    data class Xray(val configText: String) : ImportPhase
+    data class WireGuard(val configText: String) : ImportPhase
     data class Busy(val message: String) : ImportPhase
     data object Success : ImportPhase
     data class Failed(
@@ -3264,6 +3321,15 @@ private fun ImportProfileSheet(
     var passwordError by remember(event.id) { mutableStateOf<String?>(null) }
     // OpenVPN file preview form (mode/proxy/payload/SNI/creds).
     var ovpnForm by remember(event.id) { mutableStateOf<OvpnForm?>(null) }
+    var xrayForm by remember(event.id) {
+        mutableStateOf<XrayForm?>(null)
+    }
+    var wgForm by remember(event.id) {
+        mutableStateOf<WireGuardForm?>(null)
+    }
+    var textError by remember(event.id) {
+        mutableStateOf<String?>(null)
+    }
 
     fun fail(e: Exception) {
         phase = when (e) {
@@ -3294,7 +3360,7 @@ private fun ImportProfileSheet(
         val bytes = event.bytes
         if (bytes == null) {
             phase = ImportPhase.Failed(
-                event.error ?: "That file is not a .nit or .ovpn profile.",
+                event.error ?: "That file is not a .nit, .ovpn, .conf, link or JSON profile.",
             )
             return@LaunchedEffect
         }
@@ -3317,9 +3383,58 @@ private fun ImportProfileSheet(
                     username = inlineUser,
                 )
                 phase = ImportPhase.Ovpn(text)
+            } else if (com.trigco.nitrogen.core.WireGuardConfig
+                    .looksLikeWg(text) ||
+                com.trigco.nitrogen.core.WireGuardConfig
+                    .looksLikeLink(text)
+            ) {
+                // .conf / wireguard:// auto-detect.
+                val form = WireGuardForm()
+                if (form.applyText(text)) {
+                    if (form.name.isBlank()) {
+                        form.name = event.fileName
+                            ?.removeSuffix(".conf")
+                            ?.removeSuffix(".CONF")
+                            ?.replace('_', ' ')
+                            ?: "WireGuard profile"
+                    }
+                    wgForm = form
+                    phase = ImportPhase.WireGuard(text)
+                } else {
+                    phase = ImportPhase.Failed(
+                        "That WireGuard config could not be " +
+                            "parsed — check PrivateKey, " +
+                            "PublicKey and Endpoint.",
+                    )
+                }
+            } else if (com.trigco.nitrogen.core.XrayConfig
+                    .looksLikeLink(text) ||
+                com.trigco.nitrogen.core.XrayConfig
+                    .looksLikeJson(text)
+            ) {
+                // Share link / JSON auto-detect (generated
+                // config only; see XrayConfig).
+                val form = XrayForm()
+                if (form.applyText(text)) {
+                    if (form.name.isBlank()) {
+                        form.name = event.fileName
+                            ?.removeSuffix(".json")
+                            ?.removeSuffix(".JSON")
+                            ?.removeSuffix(".txt")
+                            ?.replace('_', ' ')
+                            ?: "Xray profile"
+                    }
+                    xrayForm = form
+                    phase = ImportPhase.Xray(text)
+                } else {
+                    phase = ImportPhase.Failed(
+                        "That Xray link or JSON could not " +
+                            "be parsed.",
+                    )
+                }
             } else {
                 phase = ImportPhase.Failed(
-                    "That file is not a .nit or .ovpn profile.",
+                    "That file is not a .nit, .ovpn, .conf, link or JSON profile.",
                 )
             }
             return@LaunchedEffect
@@ -3360,6 +3475,24 @@ private fun ImportProfileSheet(
                             succeed(built)
                         }
                         // Invalid: form.error shows in the sheet.
+                    }
+                    current is ImportPhase.Xray -> {
+                        val form = xrayForm
+                        val validation = form?.validationError()
+                        if (form != null && validation == null) {
+                            succeed(form.build())
+                        } else {
+                            textError = validation
+                        }
+                    }
+                    current is ImportPhase.WireGuard -> {
+                        val form = wgForm
+                        val validation = form?.validationError()
+                        if (form != null && validation == null) {
+                            succeed(form.build())
+                        } else {
+                            textError = validation
+                        }
                     }
                     current is ImportPhase.Preview &&
                         current.profile != null ->
@@ -3510,6 +3643,11 @@ private fun ImportProfileSheet(
                             is ImportPhase.Ovpn ->
                                 "OpenVPN config — check mode and " +
                                     "credentials"
+                            is ImportPhase.Xray ->
+                                "Xray profile — check combination"
+                            is ImportPhase.WireGuard ->
+                                "WireGuard config — check DNS " +
+                                    "and MTU"
                             is ImportPhase.Preview ->
                                 if (p.profile?.locked == true ||
                                     p.meta.kind != ProfileNit.Kind.PLAIN
@@ -3517,8 +3655,9 @@ private fun ImportProfileSheet(
                                     "Locked profile — settings stay hidden"
                                 } else {
                                     p.profile?.let {
-                                        if (it.isOpenVpn) {
-                                            "${it.name} · OpenVPN"
+                                        if (it.isVpnEngine) {
+                                            "${it.name} · " +
+                                                it.typeLabel
                                         } else {
                                             "${it.name} · ${it.domain}"
                                         }
@@ -3624,6 +3763,90 @@ private fun ImportProfileSheet(
                                     onChange = { replaceCurrent = it },
                                 )
                             }
+                            is ImportPhase.Xray -> {
+                                FlowRow(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                ) {
+                                    MetaChip(
+                                        NitrogenIcons.Bolt,
+                                        "Xray",
+                                        index = 0,
+                                    )
+                                    event.fileName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { name ->
+                                            MetaChip(
+                                                NitrogenIcons.Import,
+                                                name,
+                                                index = 1,
+                                            )
+                                        }
+                                }
+                                xrayForm?.let { form ->
+                                    XrayFormFields(
+                                        form,
+                                        showConfig = false,
+                                    )
+                                }
+                                textError?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        color = colors.error,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                ImportModeChoice(
+                                    replaceCurrent = replaceCurrent,
+                                    onChange = { replaceCurrent = it },
+                                )
+                            }
+                            is ImportPhase.WireGuard -> {
+                                FlowRow(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                ) {
+                                    MetaChip(
+                                        NitrogenIcons.Shield,
+                                        "WireGuard",
+                                        index = 0,
+                                    )
+                                    event.fileName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { name ->
+                                            MetaChip(
+                                                NitrogenIcons.Import,
+                                                name,
+                                                index = 1,
+                                            )
+                                        }
+                                }
+                                wgForm?.let { form ->
+                                    WireGuardFormFields(
+                                        form,
+                                        showConfig = false,
+                                    )
+                                }
+                                textError?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        color = colors.error,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                ImportModeChoice(
+                                    replaceCurrent = replaceCurrent,
+                                    onChange = { replaceCurrent = it },
+                                )
+                            }
                             is ImportPhase.Password -> {
                                 MetaPills(current.meta)
                                 ProfileNoteView(current.meta.note, maxHeight = 440.dp)
@@ -3674,7 +3897,8 @@ private fun ImportProfileSheet(
             }
             when (phase) {
                 is ImportPhase.Preview, is ImportPhase.Password,
-                is ImportPhase.Ovpn -> {
+                is ImportPhase.Ovpn, is ImportPhase.Xray,
+                is ImportPhase.WireGuard -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PillButton(
                             text = "Cancel",
@@ -3846,9 +4070,9 @@ private fun HomeScreen(
     // Tidy per-session rows parsed from the engine status string;
     // the raw string itself now lives only in Logs.
     val sessions = remember(
-        message, locked, profile.isOpenVpn, profile.isSsh,
+        message, locked, profile.profileType,
     ) {
-        if (locked || profile.isOpenVpn || profile.isSsh) {
+        if (locked || profile.isVpnEngine) {
             emptyList()
         } else {
             SessionStatus.parse(message)
@@ -3881,7 +4105,7 @@ private fun HomeScreen(
     // rows stay unlocked-only.
     var downBps by remember { mutableStateOf<Long?>(null) }
     var upBps by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(state, locked, profile.isOpenVpn, profile.isSsh) {
+    LaunchedEffect(state, locked, profile.profileType) {
         if (state != TunnelState.CONNECTED &&
             state != TunnelState.CONNECTING
         ) {
@@ -3894,13 +4118,17 @@ private fun HomeScreen(
         var prevBytesDown: Long? = null
         var prevAtMs = 0L
         while (true) {
-            if (profile.isOpenVpn || profile.isSsh) {
+            if (profile.isVpnEngine) {
                 // Live speed from engine counters; no DNS sessions.
                 diagSessions = emptyList()
-                val totals = if (profile.isSsh) {
-                    NitrogenVpnService.sshByteTotals()
-                } else {
-                    NitrogenVpnService.ovpnByteTotals()
+                val totals = when {
+                    profile.isSsh ->
+                        NitrogenVpnService.sshByteTotals()
+                    profile.isXray ->
+                        NitrogenVpnService.xrayByteTotals()
+                    profile.isWireGuard ->
+                        NitrogenVpnService.wgByteTotals()
+                    else -> NitrogenVpnService.ovpnByteTotals()
                 }
                 if (totals == null) {
                     downBps = null
@@ -4215,14 +4443,16 @@ private fun HomeScreen(
                                             .substringBefore(" ·"),
                                         size = 40.dp,
                                     )
-                                } else if (profile.isOpenVpn ||
-                                    profile.isSsh
-                                ) {
+                                } else if (profile.isVpnEngine) {
                                     Icon(
-                                        if (profile.isSsh) {
-                                            NitrogenIcons.Lock
-                                        } else {
-                                            NitrogenIcons.Globe
+                                        when {
+                                            profile.isSsh ->
+                                                NitrogenIcons.Lock
+                                            profile.isXray ->
+                                                NitrogenIcons.Bolt
+                                            profile.isWireGuard ->
+                                                NitrogenIcons.Shield
+                                            else -> NitrogenIcons.Globe
                                         },
                                         contentDescription = null,
                                         tint = onHero,
@@ -4264,10 +4494,20 @@ private fun HomeScreen(
                                             "default-ssh"
                                         ) {
                                             "Default SSH · tap to change"
-                                        } else if (profile.isSsh) {
-                                            "My SSH profile · tap to change"
-                                        } else if (profile.isOpenVpn) {
-                                            "My OpenVPN profile · tap to change"
+                                        } else if (
+                                            profile.serverProfileId ==
+                                            "default-xray"
+                                        ) {
+                                            "Default Xray · tap to change"
+                                        } else if (
+                                            profile.serverProfileId ==
+                                            "default-wireguard"
+                                        ) {
+                                            "Default WireGuard · " +
+                                                "tap to change"
+                                        } else if (profile.isVpnEngine) {
+                                            "My ${profile.typeLabel} " +
+                                                "profile · tap to change"
                                         } else {
                                             "My DNS profile · tap to change"
                                         },
@@ -4361,8 +4601,8 @@ private fun HomeScreen(
                     Text(
                         when {
                             !configured ->
-                                "Add a DNS tunnel profile, or import " +
-                                    "your own OpenVPN .ovpn config."
+                                "Add a profile — DNS, OpenVPN, " +
+                                    "SSH, Xray or WireGuard."
                             locked && state == TunnelState.CONNECTED ->
                                 "Connected with locked profile"
                             locked && state == TunnelState.CONNECTING ->
@@ -4379,8 +4619,9 @@ private fun HomeScreen(
                             state == TunnelState.CONNECTING &&
                                 message.isNotEmpty() -> message
                             state == TunnelState.DISCONNECTED ->
-                                if (profile.isOpenVpn) {
-                                    "Tap connect to start OpenVPN"
+                                if (profile.isVpnEngine) {
+                                    "Tap connect to start " +
+                                        profile.typeLabel
                                 } else {
                                     "Tap connect to start the DNS tunnel"
                                 }
@@ -4410,7 +4651,7 @@ private fun HomeScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "DNS Tunnel  ·  OpenVPN",
+                            "DNS · OpenVPN · SSH · Xray · WireGuard",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = onHero.copy(alpha = 0.75f),
@@ -4480,16 +4721,14 @@ private fun HomeScreen(
                             )
                         } else {
                             HeroStat(
-                                if (profile.isOpenVpn ||
-                                    profile.isSsh
-                                ) {
+                                if (profile.isVpnEngine) {
                                     "Type"
                                 } else {
                                     "Mode"
                                 },
                                 when {
-                                    profile.isSsh -> "SSH"
-                                    profile.isOpenVpn -> "OpenVPN"
+                                    profile.isVpnEngine ->
+                                        profile.typeLabel
                                     locked -> "Hidden"
                                     else -> profile.mode.name
                                 },
@@ -4497,9 +4736,7 @@ private fun HomeScreen(
                                 icon = NitrogenIcons.Shield,
                             )
                             HeroStat(
-                                if (profile.isOpenVpn ||
-                                    profile.isSsh
-                                ) {
+                                if (profile.isVpnEngine) {
                                     "Mode"
                                 } else {
                                     "Link"
@@ -4513,6 +4750,9 @@ private fun HomeScreen(
                                     profile.isOpenVpn ->
                                         ovpnModeLabel(profile.ovpnMode) +
                                             " · " + ovpnProtoLabel(profile)
+                                    profile.isXray ->
+                                        xrayComboLabel(profile.xrayCombo)
+                                    profile.isWireGuard -> "UDP"
                                     locked -> "Hidden"
                                     else -> profile.transport.name
                                 },
@@ -4522,7 +4762,7 @@ private fun HomeScreen(
                             HeroStat(
                                 when {
                                     profile.isSsh -> "Port"
-                                    profile.isOpenVpn -> "MTU"
+                                    profile.isVpnEngine -> "MTU"
                                     else -> "Record"
                                 },
                                 when {
@@ -4535,6 +4775,18 @@ private fun HomeScreen(
                                     profile.isOpenVpn ->
                                         if (profile.ovpnMtu > 0) {
                                             profile.ovpnMtu.toString()
+                                        } else {
+                                            "Auto"
+                                        }
+                                    profile.isXray ->
+                                        if (profile.xrayMtu > 0) {
+                                            profile.xrayMtu.toString()
+                                        } else {
+                                            "Auto"
+                                        }
+                                    profile.isWireGuard ->
+                                        if (profile.wgMtu > 0) {
+                                            profile.wgMtu.toString()
                                         } else {
                                             "Auto"
                                         }
@@ -4577,17 +4829,14 @@ private fun HomeScreen(
                         } else {
                             NitrogenIcons.Globe
                         },
-                        label = if (profile.isOpenVpn ||
-                            profile.isSsh
-                        ) {
+                        label = if (profile.isVpnEngine) {
                             "Type"
                         } else {
                             "Domain"
                         },
                         tone = 0,
                         value = when {
-                            profile.isSsh -> "SSH"
-                            profile.isOpenVpn -> "OpenVPN"
+                            profile.isVpnEngine -> profile.typeLabel
                             locked -> "Hidden"
                             profile.domain.isBlank() -> "Not set"
                             else -> profile.domain
@@ -4596,9 +4845,7 @@ private fun HomeScreen(
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Resolvers,
-                        label = if (profile.isOpenVpn ||
-                            profile.isSsh
-                        ) {
+                        label = if (profile.isVpnEngine) {
                             "Mode"
                         } else {
                             "Resolver(s)"
@@ -4611,11 +4858,14 @@ private fun HomeScreen(
                             profile.isOpenVpn ->
                                 ovpnModeLabel(profile.ovpnMode) +
                                     " · " + ovpnProtoLabel(profile)
+                            profile.isXray ->
+                                xrayComboLabel(profile.xrayCombo)
+                            profile.isWireGuard -> "UDP"
                             locked -> "Hidden"
                             else -> resolverSummary
                         },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked || profile.isOpenVpn || profile.isSsh) {
+                        onClick = if (locked || profile.isVpnEngine) {
                             null
                         } else {
                             onOpenResolvers
@@ -4625,9 +4875,7 @@ private fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Swap,
-                        label = if (profile.isOpenVpn ||
-                            profile.isSsh
-                        ) {
+                        label = if (profile.isVpnEngine) {
                             "Server"
                         } else {
                             "Transport"
@@ -4638,15 +4886,16 @@ private fun HomeScreen(
                             profile.isSsh ->
                                 "${profile.sshHost}:${profile.sshPort}"
                             profile.isOpenVpn -> ovpnServerLabel
+                            profile.isXray -> xraySummary(profile)
+                            profile.isWireGuard ->
+                                wireGuardSummary(profile)
                             else -> profile.transport.name
                         },
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Shield,
-                        label = if (profile.isOpenVpn ||
-                            profile.isSsh
-                        ) {
+                        label = if (profile.isVpnEngine) {
                             "DNS"
                         } else {
                             "Mode" + if (locked) "" else " (tap)"
@@ -4666,11 +4915,17 @@ private fun HomeScreen(
                                     profile.ovpnDnsOverride
                                         .ifBlank { "Server DNS" }
                                 }
+                            profile.isXray ->
+                                profile.xrayDnsOverride
+                                    .ifBlank { "Tunnel DNS" }
+                            profile.isWireGuard ->
+                                profile.wgDnsOverride
+                                    .ifBlank { "Config DNS" }
                             locked -> "Hidden"
                             else -> profile.mode.name
                         },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked || profile.isOpenVpn || profile.isSsh) {
+                        onClick = if (locked || profile.isVpnEngine) {
                             null
                         } else {
                             onToggleMode
@@ -4680,44 +4935,48 @@ private fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
                         icon = NitrogenIcons.Router,
-                        label = if (profile.isOpenVpn) {
+                        label = if (profile.isOpenVpn ||
+                            profile.isWireGuard
+                        ) {
                             "MTU"
                         } else {
                             "SOCKS endpoint"
                         },
                         tone = 1,
-                        value = if (profile.isSsh) {
-                            "127.0.0.1:1080"
-                        } else if (profile.isOpenVpn) {
-                            if (profile.ovpnMtu > 0) {
-                                profile.ovpnMtu.toString()
-                            } else {
-                                "Auto"
-                            }
-                        } else {
-                            "127.0.0.1:1080"
+                        value = when {
+                            profile.isOpenVpn ->
+                                if (profile.ovpnMtu > 0) {
+                                    profile.ovpnMtu.toString()
+                                } else {
+                                    "Auto"
+                                }
+                            profile.isWireGuard ->
+                                if (profile.wgMtu > 0) {
+                                    profile.wgMtu.toString()
+                                } else {
+                                    "Auto"
+                                }
+                            else -> "127.0.0.1:1080"
                         },
                         modifier = Modifier.weight(1f),
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Records,
-                        label = if (profile.isOpenVpn ||
-                            profile.isSsh
-                        ) {
+                        label = if (profile.isVpnEngine) {
                             "Profile"
                         } else {
                             "Record types"
                         },
                         tone = 2,
                         value = when {
-                            profile.isOpenVpn || profile.isSsh ->
+                            profile.isVpnEngine ->
                                 profile.kindLabel
                             locked -> "Hidden"
                             else ->
                                 "${profile.recordTypes.size} selected"
                         },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked || profile.isOpenVpn || profile.isSsh) {
+                        onClick = if (locked || profile.isVpnEngine) {
                             null
                         } else {
                             onOpenRecords
@@ -4761,7 +5020,7 @@ private fun HomeScreen(
                         Text(
                             "Share the tunnel with hotspot " +
                                 "clients via proxy (or root NAT) " +
-                                "— DNS and OpenVPN profiles.",
+                                "— every profile type.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -4784,11 +5043,12 @@ private fun HomeScreen(
                             "payload, SNI, SlowDNS resolver / " +
                             "transport and the other transport " +
                             "options below stay editable."
-                    } else if (profile.isOpenVpn) {
-                        "This is a locked OpenVPN profile. Config, " +
-                            "server and credentials are hidden and " +
-                            "cannot be changed. You can still " +
-                            "connect. Manage it in Settings."
+                    } else if (profile.isVpnEngine) {
+                        "This is a locked ${profile.typeLabel} " +
+                            "profile. Config, server and " +
+                            "credentials are hidden. Non-secret " +
+                            "options stay editable in Settings. " +
+                            "You can still connect."
                     } else {
                         "This is a locked profile. Domain, " +
                             "resolvers, record types and every " +
@@ -4800,7 +5060,7 @@ private fun HomeScreen(
             }
         }
 
-        if (!locked && !profile.isOpenVpn) item {
+        if (!locked && !profile.isVpnEngine) item {
             Column(Modifier.fillMaxWidth()) {
                 SectionTitle("Selected record types") {
                     PillButton(text = "Edit", icon = NitrogenIcons.Records, kind = PillKind.Tonal, height = 40.dp, onClick = onOpenRecords)
@@ -7714,10 +7974,11 @@ private fun SettingsScreen(
         if (profile.locked) {
             item {
                 LockedNotice(
-                    if (profile.isOpenVpn) {
-                        "Locked OpenVPN profile: config, server, " +
-                            "mode and credentials are hidden and " +
-                            "cannot be edited. You can connect, " +
+                    if (profile.isVpnEngine) {
+                        "Locked ${profile.typeLabel} profile: " +
+                            "config, server and credentials are " +
+                            "hidden. Non-secret options below " +
+                            "stay editable. You can connect, " +
                             "export it locked again, import " +
                             "another profile, or remove it below."
                     } else {
@@ -7747,6 +8008,24 @@ private fun SettingsScreen(
                     onDisconnect = onDisconnect,
                     snackbarHostState = snackbarHostState,
                 )
+            }
+            // Locked Xray/WireGuard: non-secret overrides stay
+            // editable here (ViewModel whitelist enforces it).
+            if (profile.isXray) {
+                item {
+                    XraySettingsSection(
+                        profile = profile,
+                        viewModel = viewModel,
+                    )
+                }
+            }
+            if (profile.isWireGuard) {
+                item {
+                    WireGuardSettingsSection(
+                        profile = profile,
+                        viewModel = viewModel,
+                    )
+                }
             }
         } else {
         if (!profile.isConfigured) {
@@ -7783,8 +8062,8 @@ private fun SettingsScreen(
                                 )
                                 Text(
                                     "Add your own profile to " +
-                                        "connect — DNS tunnel, or " +
-                                        "your OpenVPN .ovpn config.",
+                                        "connect — DNS, OpenVPN, " +
+                                        "SSH, Xray or WireGuard.",
                                     style = MaterialTheme.typography
                                         .bodySmall,
                                     color = heroForeground()
@@ -7803,7 +8082,21 @@ private fun SettingsScreen(
                 }
             }
         }
-        if (profile.isSsh) {
+        if (profile.isXray) {
+            item {
+                XraySettingsSection(
+                    profile = profile,
+                    viewModel = viewModel,
+                )
+            }
+        } else if (profile.isWireGuard) {
+            item {
+                WireGuardSettingsSection(
+                    profile = profile,
+                    viewModel = viewModel,
+                )
+            }
+        } else if (profile.isSsh) {
             item {
                 SshSettingsSection(
                     profile = profile,
@@ -9041,12 +9334,14 @@ private fun ProfileLibraryCard(
             val isActive = entry.id == activeProfileId
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (entry.isOpenVpn || entry.isSsh) {
+                    if (entry.isVpnEngine) {
                         IconBadge(
-                            if (entry.locked) {
-                                NitrogenIcons.Lock
-                            } else {
-                                NitrogenIcons.Globe
+                            when {
+                                entry.locked -> NitrogenIcons.Lock
+                                entry.isXray -> NitrogenIcons.Bolt
+                                entry.isWireGuard ->
+                                    NitrogenIcons.Shield
+                                else -> NitrogenIcons.Globe
                             },
                             shapeKey = entry.id,
                         )
@@ -9070,6 +9365,9 @@ private fun ProfileLibraryCard(
                                     "Details hidden · connect-only"
                                 entry.isSsh -> sshSummary(entry)
                                 entry.isOpenVpn -> ovpnSummary(entry)
+                                entry.isXray -> xraySummary(entry)
+                                entry.isWireGuard ->
+                                    wireGuardSummary(entry)
                                 entry.domain.isNotBlank() -> entry.domain
                                 else -> "Not configured"
                             },
@@ -9288,7 +9586,7 @@ private fun ProfileLibraryCard(
 
 
 /**
- * Edit any saved profile in place (DNS / OpenVPN / SSH) —
+ * Edit any saved profile in place (all profile types) —
  * same form as Add, prefilled, saved over the same library
  * entry. Locked profiles show only non-secret transport
  * options; secrets stay frozen and hidden.
@@ -9305,6 +9603,8 @@ private fun EditProfileSheet(
     val colors = MaterialTheme.colorScheme
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
     val sshForm = remember(entry.id) { SshForm(entry) }
+    val xrayForm = remember(entry.id) { XrayForm(entry) }
+    val wgForm = remember(entry.id) { WireGuardForm(entry) }
     val ovpnForm = remember(entry.id) {
         OvpnForm.fromProfile(entry)
     }
@@ -9356,10 +9656,9 @@ private fun EditProfileSheet(
                     entry.locked ->
                         "Locked profile — secrets stay hidden; " +
                             "transport options are editable."
-                    entry.isSsh -> "SSH · changes apply on " +
-                        "next connect."
-                    entry.isOpenVpn -> "OpenVPN · changes " +
-                        "apply on next connect."
+                    entry.isVpnEngine ->
+                        "${entry.typeLabel} · changes apply " +
+                            "on next connect."
                     else -> "DNS tunnel · changes apply on " +
                         "next connect."
                 },
@@ -9373,6 +9672,12 @@ private fun EditProfileSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when {
+                    entry.isXray -> XrayFormFields(
+                        xrayForm, locked = entry.locked,
+                    )
+                    entry.isWireGuard -> WireGuardFormFields(
+                        wgForm, locked = entry.locked,
+                    )
                     entry.isSsh -> SshFormFields(
                         sshForm, locked = entry.locked,
                     )
@@ -9485,6 +9790,34 @@ private fun EditProfileSheet(
                     modifier = Modifier.weight(1.4f),
                     onClick = {
                         val edited: TunnelProfile? = when {
+                            entry.isXray -> {
+                                val built = xrayForm.build(entry)
+                                val validation = if (entry.locked) {
+                                    null
+                                } else {
+                                    xrayForm.validationError()
+                                }
+                                if (validation != null) {
+                                    error = validation
+                                    null
+                                } else {
+                                    built
+                                }
+                            }
+                            entry.isWireGuard -> {
+                                val built = wgForm.build(entry)
+                                val validation = if (entry.locked) {
+                                    null
+                                } else {
+                                    wgForm.validationError()
+                                }
+                                if (validation != null) {
+                                    error = validation
+                                    null
+                                } else {
+                                    built
+                                }
+                            }
                             entry.isSsh -> {
                                 val built = sshForm.build()
                                 val validation = if (entry.locked) {
@@ -9804,7 +10137,7 @@ private fun ProfileFileCard(
                         val data = input.readBytes()
                         if (data.size > ProfileNit.MAX_FILE_BYTES) {
                             throw ProfileNit.NitException(
-                                "File is too large to be a .nit or .ovpn profile.",
+                                "File is too large to be a profile.",
                             )
                         }
                         data
@@ -11123,13 +11456,17 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 // spring step transitions, shape-morph progress, success animation.
 // ---------------------------------------------------------------------------
 
-private enum class WizardStep { Welcome, Manual, QuickPick, Summary, Success, OpenVpn, Ssh }
+private enum class WizardStep {
+    Welcome, Manual, QuickPick, Summary, Success, OpenVpn, Ssh,
+    Xray, WireGuard,
+}
 
 @Composable
 private fun AddProfileWizard(
     profile: TunnelProfile,
     viewModel: MainViewModel,
     initialSshLink: String? = null,
+    initialProfileLink: String? = null,
     onDisconnect: () -> Unit,
     onClose: () -> Unit,
     onDone: () -> Unit,
@@ -11153,6 +11490,8 @@ private fun AddProfileWizard(
     var profileType by remember { mutableStateOf(ProfileType.DNS) }
     val ovpnForm = remember { OvpnForm() }
     val sshForm = remember { SshForm() }
+    val xrayForm = remember { XrayForm() }
+    val wgForm = remember { WireGuardForm() }
     LaunchedEffect(initialSshLink) {
         if (!initialSshLink.isNullOrBlank() &&
             sshForm.applyLink(initialSshLink)
@@ -11160,6 +11499,35 @@ private fun AddProfileWizard(
             profileType = ProfileType.SSH
             step = WizardStep.Ssh
             PendingSshLink.consume()
+        }
+    }
+    // vless/vmess/trojan/ss/hysteria2 -> Xray step;
+    // wireguard/wg -> WireGuard step. Prefill only, never
+    // auto-import or auto-connect.
+    LaunchedEffect(initialProfileLink) {
+        val link = initialProfileLink?.takeIf { it.isNotBlank() }
+            ?: return@LaunchedEffect
+        when {
+            com.trigco.nitrogen.core.WireGuardConfig
+                .looksLikeLink(link) -> {
+                if (wgForm.applyText(link)) {
+                    profileType = ProfileType.WIREGUARD
+                    step = WizardStep.WireGuard
+                } else {
+                    error = "That WireGuard link could not " +
+                        "be parsed."
+                }
+                PendingProfileLink.consume()
+            }
+            xrayForm.applyText(link) -> {
+                profileType = ProfileType.XRAY
+                step = WizardStep.Xray
+                PendingProfileLink.consume()
+            }
+            else -> {
+                error = "That profile link could not be parsed."
+                PendingProfileLink.consume()
+            }
         }
     }
 
@@ -11204,7 +11572,8 @@ private fun AddProfileWizard(
         when (step) {
             WizardStep.Welcome, WizardStep.Success -> onClose()
             WizardStep.Manual, WizardStep.OpenVpn,
-            WizardStep.Ssh,
+            WizardStep.Ssh, WizardStep.Xray,
+            WizardStep.WireGuard,
             -> step = WizardStep.Welcome
             WizardStep.QuickPick -> step = WizardStep.Manual
             WizardStep.Summary -> step = WizardStep.QuickPick
@@ -11219,6 +11588,8 @@ private fun AddProfileWizard(
         WizardStep.Success -> 4
         WizardStep.OpenVpn -> 1
         WizardStep.Ssh -> 1
+        WizardStep.Xray -> 1
+        WizardStep.WireGuard -> 1
     }
 
     Surface(
@@ -11280,6 +11651,9 @@ private fun AddProfileWizard(
                                 WizardStep.OpenVpn ->
                                     "Your .ovpn config"
                                 WizardStep.Ssh -> "Your SSH server"
+                                WizardStep.Xray -> "Your Xray link"
+                                WizardStep.WireGuard ->
+                                    "Your WireGuard config"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -11372,6 +11746,14 @@ private fun AddProfileWizard(
                                 onSsh = {
                                     error = null
                                     step = WizardStep.Ssh
+                                },
+                                onXray = {
+                                    error = null
+                                    step = WizardStep.Xray
+                                },
+                                onWireGuard = {
+                                    error = null
+                                    step = WizardStep.WireGuard
                                 },
                                 onDefaultServers = onDefaultServers,
                             )
@@ -11483,6 +11865,147 @@ private fun AddProfileWizard(
                                     )
                                 }
                             }
+                            WizardStep.Xray -> Column(
+                                verticalArrangement =
+                                    Arrangement.spacedBy(14.dp),
+                            ) {
+                                XrayFormFields(xrayForm)
+                                PillButton(
+                                    text = "Import link / JSON file instead",
+                                    icon = NitrogenIcons.Import,
+                                    kind = PillKind.Tonal,
+                                    height = 52.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        importLauncher.launch(
+                                            arrayOf("*/*"),
+                                        )
+                                    },
+                                )
+                                if (error != null) {
+                                    Text(
+                                        error!!,
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        color = colors.error,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                ) {
+                                    PillButton(
+                                        text = "Back",
+                                        kind = PillKind.Outlined,
+                                        height = 54.dp,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            step = WizardStep.Welcome
+                                        },
+                                    )
+                                    PillButton(
+                                        text = "Create profile",
+                                        icon = NitrogenIcons.Check,
+                                        height = 54.dp,
+                                        modifier =
+                                            Modifier.weight(1.4f),
+                                        onClick = {
+                                            val validation =
+                                                xrayForm
+                                                    .validationError()
+                                            if (validation != null) {
+                                                error = validation
+                                            } else if (
+                                                viewModel
+                                                    .createXrayProfile(
+                                                        xrayForm.build(),
+                                                    )
+                                            ) {
+                                                onDisconnect()
+                                                succeed(
+                                                    xrayForm.build().name,
+                                                )
+                                            } else {
+                                                error =
+                                                    "Could not create " +
+                                                        "the Xray profile."
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            WizardStep.WireGuard -> Column(
+                                verticalArrangement =
+                                    Arrangement.spacedBy(14.dp),
+                            ) {
+                                WireGuardFormFields(wgForm)
+                                PillButton(
+                                    text = "Import .conf file instead",
+                                    icon = NitrogenIcons.Import,
+                                    kind = PillKind.Tonal,
+                                    height = 52.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        importLauncher.launch(
+                                            arrayOf("*/*"),
+                                        )
+                                    },
+                                )
+                                if (error != null) {
+                                    Text(
+                                        error!!,
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        color = colors.error,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                ) {
+                                    PillButton(
+                                        text = "Back",
+                                        kind = PillKind.Outlined,
+                                        height = 54.dp,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            step = WizardStep.Welcome
+                                        },
+                                    )
+                                    PillButton(
+                                        text = "Create profile",
+                                        icon = NitrogenIcons.Check,
+                                        height = 54.dp,
+                                        modifier =
+                                            Modifier.weight(1.4f),
+                                        onClick = {
+                                            val validation =
+                                                wgForm
+                                                    .validationError()
+                                            if (validation != null) {
+                                                error = validation
+                                            } else if (
+                                                viewModel
+                                                    .createWireGuardProfile(
+                                                        wgForm.build(),
+                                                    )
+                                            ) {
+                                                onDisconnect()
+                                                succeed(
+                                                    wgForm.build().name,
+                                                )
+                                            } else {
+                                                error =
+                                                    "Could not create " +
+                                                        "the WireGuard " +
+                                                        "profile."
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                             WizardStep.Manual -> WizardManual(
                                 domain = domain,
                                 onDomain = { domain = it },
@@ -11559,6 +12082,8 @@ private fun WizardWelcome(
     onOpenVpnPaste: () -> Unit,
     onDefaultServers: () -> Unit = {},
     onSsh: () -> Unit = {},
+    onXray: () -> Unit = {},
+    onWireGuard: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -11610,8 +12135,7 @@ private fun WizardWelcome(
             )
             Text(
                 "Nitrogen ships with no default profile. Add your " +
-                    "own — DNS tunnel, OpenVPN, or SSH in any " +
-                    "mode (proxy, payload, SSL, WS, SlowDNS).",
+                    "own — DNS, OpenVPN, SSH, Xray or WireGuard.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = heroForeground().copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
@@ -11634,50 +12158,62 @@ private fun WizardWelcome(
         }
     }
     // One Add/Import system: pick the profile type, the form
-    // below swaps to match.
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth(),
+    // below swaps to match. Equal geometry: three chips per
+    // row, same width/height; the spare slot keeps row 2 chips
+    // the same size as row 1 (never stretched).
+    @Composable
+    fun TypeChip(
+        type: ProfileType,
+        label: String,
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        modifier: Modifier,
     ) {
         FilterChip(
-            selected = profileType == ProfileType.DNS,
-            onClick = { onProfileType(ProfileType.DNS) },
-            label = { Text("DNS", maxLines = 1, softWrap = false) },
+            selected = profileType == type,
+            onClick = { onProfileType(type) },
+            label = { Text(label, maxLines = 1, softWrap = false) },
             leadingIcon = {
                 Icon(
-                    NitrogenIcons.Globe,
+                    icon,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
             },
-            modifier = Modifier.weight(1f),
+            modifier = modifier,
         )
-        FilterChip(
-            selected = profileType == ProfileType.OPENVPN,
-            onClick = { onProfileType(ProfileType.OPENVPN) },
-            label = { Text("OpenVPN", maxLines = 1, softWrap = false) },
-            leadingIcon = {
-                Icon(
-                    NitrogenIcons.Shield,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-            modifier = Modifier.weight(1f),
-        )
-        FilterChip(
-            selected = profileType == ProfileType.SSH,
-            onClick = { onProfileType(ProfileType.SSH) },
-            label = { Text("SSH", maxLines = 1, softWrap = false) },
-            leadingIcon = {
-                Icon(
-                    NitrogenIcons.Lock,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-            modifier = Modifier.weight(1f),
-        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            TypeChip(
+                ProfileType.DNS, "DNS", NitrogenIcons.Globe,
+                Modifier.weight(1f),
+            )
+            TypeChip(
+                ProfileType.OPENVPN, "OpenVPN",
+                NitrogenIcons.Shield, Modifier.weight(1f),
+            )
+            TypeChip(
+                ProfileType.SSH, "SSH", NitrogenIcons.Lock,
+                Modifier.weight(1f),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            TypeChip(
+                ProfileType.XRAY, "Xray", NitrogenIcons.Bolt,
+                Modifier.weight(1f),
+            )
+            TypeChip(
+                ProfileType.WIREGUARD, "WireGuard",
+                NitrogenIcons.Shield, Modifier.weight(1f),
+            )
+            Spacer(Modifier.weight(1f))
+        }
     }
     if (profileType == ProfileType.DNS) {
         WizardChoiceCard(
@@ -11720,6 +12256,60 @@ private fun WizardWelcome(
             title = "Default servers",
             body = "Panel SSH servers, when published, " +
                 "connect in one tap from Servers.",
+            index = 2,
+            onClick = onDefaultServers,
+        )
+    } else if (profileType == ProfileType.XRAY) {
+        WizardChoiceCard(
+            icon = NitrogenIcons.Bolt,
+            title = "Add Xray link",
+            body = "vless, vmess, trojan, Shadowsocks or " +
+                "Hysteria2 link, or a JSON config. Proxy, " +
+                "payload, SNI and WS combinations included.",
+            index = 0,
+            onClick = onXray,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Import,
+            title = "Import link / JSON file",
+            body = "Pick a file — link, JSON or .nit is " +
+                "detected automatically. Locked profiles " +
+                "stay hidden and connect-only.",
+            index = 1,
+            onClick = onImport,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Globe,
+            title = "Default servers",
+            body = "Panel Xray servers, when published, " +
+                "connect in one tap from Servers.",
+            index = 2,
+            onClick = onDefaultServers,
+        )
+    } else if (profileType == ProfileType.WIREGUARD) {
+        WizardChoiceCard(
+            icon = NitrogenIcons.Shield,
+            title = "Add WireGuard config",
+            body = "Paste your .conf — endpoint, AllowedIPs " +
+                "and keys are read from it. Scripts are " +
+                "never run.",
+            index = 0,
+            onClick = onWireGuard,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Import,
+            title = "Import .conf file",
+            body = "Pick a .conf (or .nit) file — the type " +
+                "is detected automatically. Locked " +
+                "profiles stay hidden and connect-only.",
+            index = 1,
+            onClick = onImport,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Globe,
+            title = "Default servers",
+            body = "Panel WireGuard servers, when " +
+                "published, connect in one tap from Servers.",
             index = 2,
             onClick = onDefaultServers,
         )
