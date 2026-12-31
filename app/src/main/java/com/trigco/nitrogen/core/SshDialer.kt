@@ -15,6 +15,8 @@ import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -47,14 +49,20 @@ class SshDialer(
         val stage: String,
     )
 
-    private val resolved = mutableMapOf<String, InetAddress>()
+    private class TlsAttempt(
+        val firstWrite: ByteArray?,
+        val run: (SSLSocket) -> Dialed,
+    )
+
+    private val resolved =
+        java.util.concurrent.ConcurrentHashMap<String, InetAddress>()
 
     /** Resolve mode hostnames pre-TUN (best effort). */
     fun preResolve() {
         for (host in listOf(
             profile.sshHost.trim(), profile.sshProxyHost.trim(),
         )) {
-            if (host.isNotEmpty() && host !in resolved) {
+            if (host.isNotEmpty() && !resolved.containsKey(host)) {
                 try {
                     resolved[host] = InetAddress.getByName(host)
                 } catch (_: Exception) {
@@ -130,10 +138,13 @@ class SshDialer(
                     proxyHost.isNotEmpty() -> 443
                     else -> port
                 }
-                dialTlsSsh("ssl-sni") {
+                dialTlsSsh("ssl-sni") { firstWrite ->
                     val raw = protectedSocket(targetHost, targetPort)
                     try {
-                        wrapTls(raw, targetHost, profile.sshSni.trim())
+                        wrapTls(
+                            raw, targetHost,
+                            profile.sshSni.trim(), firstWrite,
+                        )
                     } catch (e: Exception) {
                         closeQuietly(raw); throw e
                     }
@@ -143,7 +154,7 @@ class SshDialer(
                 // Proxy/payload first, TLS+SNI inside the tunnel
                 // the proxy opened, SSH inside the TLS. Each
                 // fallback attempt re-dials through the proxy.
-                dialTlsSsh("proxy+ssl-sni") {
+                dialTlsSsh("proxy+ssl-sni") { firstWrite ->
                     val socket = proxySocket()
                     try {
                         val pending = httpProxyHandshake(socket)
@@ -152,7 +163,10 @@ class SshDialer(
                         } else {
                             PendingSocket(socket, pending)
                         }
-                        wrapTls(base, host, profile.sshSni.trim())
+                        wrapTls(
+                            base, host, profile.sshSni.trim(),
+                            firstWrite,
+                        )
                     } catch (e: Exception) {
                         closeQuietly(socket); throw e
                     }
@@ -171,13 +185,19 @@ class SshDialer(
                 }
                 val raw = protectedSocket(targetHost, targetPort)
                 try {
-                    val stream: Socket = if (tlsMode) {
-                        wrapTls(raw, targetHost, profile.sshSni.trim()
-                            .ifEmpty { wsHost() })
+                    if (tlsMode) {
+                        val request = wsRequest()
+                        val stream = wrapTls(
+                            raw, targetHost,
+                            profile.sshSni.trim().ifEmpty { wsHost() },
+                            request.toByteArray(
+                                Charsets.ISO_8859_1,
+                            ),
+                        )
+                        wsUpgrade(stream, "ws-tls", alreadySent = true)
                     } else {
-                        raw
+                        wsUpgrade(raw, "ws")
                     }
-                    wsUpgrade(stream, if (tlsMode) "ws-tls" else "ws")
                 } catch (e: Exception) {
                     closeQuietly(raw); throw e
                 }
@@ -230,18 +250,28 @@ class SshDialer(
      */
     private fun dialTlsSsh(
         stage: String,
-        openTls: () -> SSLSocket,
+        openTls: (ByteArray?) -> SSLSocket,
     ): Dialed {
         val sni = profile.sshSni.trim()
         val host = profile.sshHost.trim()
-        val attempts =
-            mutableListOf<Pair<String, (SSLSocket) -> Dialed>>()
-        if (profile.sshPayload.isNotBlank()) {
-            attempts += "payload" to { tls: SSLSocket ->
-                sendPayload(
-                    tls.outputStream,
-                    SshConfig.expandPayload(profile),
-                )
+        val autoHosts = listOf(sni.ifEmpty { host }, host).distinct()
+
+        // One splice attempt: firstWrite rides inside the TLS
+        // handshake (see wrapTls) so it reaches the front in
+        // the same flight as the client Finished — on a
+        // carrier the post-handshake write alone arrived
+        // after the front's <0.5 s silence deadline and
+        // every variant closed (Md, v0.8.63, ~6 s of logs).
+        fun payloadTlsAttempt(
+            payload: String,
+            label: String,
+            firstWrite: Boolean = true,
+        ): TlsAttempt {
+            val bytes = payload.toByteArray(Charsets.ISO_8859_1)
+            return TlsAttempt(if (firstWrite) bytes else null) { tls ->
+                if (!firstWrite) {
+                    sendPayload(tls.outputStream, payload)
+                }
                 plain(
                     tls,
                     awaitBanner(
@@ -251,72 +281,64 @@ class SshDialer(
                             waitMs = ATTEMPT_WAIT_MS,
                         ),
                     ),
-                    "$stage payload",
+                    "$stage $label",
                 )
             }
         }
-        val autoHosts = listOf(
-            sni.ifEmpty { host },
-            host,
-        ).distinct()
-        attempts += "101" to { tls: SSLSocket ->
-            tls.outputStream.write(
-                auto101Payload(autoHosts.first())
-                    .toByteArray(Charsets.ISO_8859_1),
-            )
-            tls.outputStream.flush()
-            plain(
-                tls,
-                awaitBanner(
-                    tls,
-                    readHttpResponse(
-                        tls, expectHttp = false,
-                        waitMs = ATTEMPT_WAIT_MS,
-                    ),
+
+        val userPayload = if (profile.sshPayload.isNotBlank()) {
+            SshConfig.expandPayload(profile)
+        } else {
+            null
+        }
+        // Split markers need timed writes; plain payloads
+        // first-write. Primary attempt races in parallel:
+        // carrier uplink jitter means one of several
+        // staggered handshakes lands inside the deadline.
+        val primary = if (userPayload != null) {
+            payloadTlsAttempt(
+                userPayload, "payload",
+                firstWrite = !userPayload.contains(
+                    OpenVpnConfig.SPLIT_MARKER,
+                ) && !userPayload.contains(
+                    OpenVpnConfig.DELAY_SPLIT_MARKER,
                 ),
-                "$stage 101",
             )
-        }
-        attempts += "ws-tls" to { tls: SSLSocket ->
-            wsUpgrade(tls, "$stage ws-tls")
-        }
-        if (autoHosts.size > 1) {
-            attempts += "101-host" to { tls: SSLSocket ->
-                tls.outputStream.write(
-                    auto101Payload(autoHosts[1])
-                        .toByteArray(Charsets.ISO_8859_1),
-                )
-                tls.outputStream.flush()
-                plain(
-                    tls,
-                    awaitBanner(
-                        tls,
-                        readHttpResponse(
-                            tls, expectHttp = false,
-                            waitMs = ATTEMPT_WAIT_MS,
-                        ),
-                    ),
-                    "$stage 101-host",
-                )
-            }
-        }
-        attempts += "banner" to { tls: SSLSocket ->
-            plain(
-                tls,
-                awaitBanner(tls, ByteArray(0)),
-                "$stage banner",
-            )
+        } else {
+            payloadTlsAttempt(auto101Payload(autoHosts.first()), "101")
         }
         var lastError: Exception? = null
-        for ((_, attempt) in attempts) {
+        try {
+            return raceAttempts(openTls, primary, copies = 4)
+        } catch (e: Exception) {
+            lastError = e
+        }
+        val fallbacks = mutableListOf<TlsAttempt>()
+        if (userPayload != null) {
+            fallbacks += payloadTlsAttempt(
+                auto101Payload(autoHosts.first()), "101",
+            )
+        }
+        fallbacks += TlsAttempt(
+            wsRequest().toByteArray(Charsets.ISO_8859_1),
+        ) { tls -> wsUpgrade(tls, "$stage ws-tls", alreadySent = true) }
+        if (autoHosts.size > 1) {
+            fallbacks += payloadTlsAttempt(
+                auto101Payload(autoHosts[1]), "101-host",
+            )
+        }
+        fallbacks += TlsAttempt(null) { tls ->
+            plain(tls, awaitBanner(tls, ByteArray(0)), "$stage banner")
+        }
+        for (attempt in fallbacks) {
             val tls = try {
-                openTls()
+                openTls(attempt.firstWrite)
             } catch (e: Exception) {
                 lastError = e
                 continue
             }
             try {
-                return attempt(tls)
+                return attempt.run(tls)
             } catch (e: Exception) {
                 lastError = e
                 closeQuietly(tls)
@@ -328,6 +350,53 @@ class SshDialer(
                 "SNI hostname, port and mode. Last error: " +
                 (lastError?.message ?: "connection closed"),
         )
+    }
+
+    /**
+     * Race [copies] staggered copies of one TLS splice
+     * attempt; first SSH banner wins, losers close
+     * themselves. Throws the last error if all fail.
+     */
+    private fun raceAttempts(
+        openTls: (ByteArray?) -> SSLSocket,
+        attempt: TlsAttempt,
+        copies: Int,
+    ): Dialed {
+        val results = LinkedBlockingQueue<Result<Dialed>>()
+        val winner = AtomicReference<Dialed?>(null)
+        repeat(copies) { index ->
+            Thread {
+                try {
+                    if (index > 0) Thread.sleep(index * 250L)
+                    val tls = openTls(attempt.firstWrite)
+                    val dialed = try {
+                        attempt.run(tls)
+                    } catch (e: Exception) {
+                        closeQuietly(tls); throw e
+                    }
+                    if (winner.compareAndSet(null, dialed)) {
+                        results.put(Result.success(dialed))
+                    } else {
+                        try {
+                            dialed.socket.setSoLinger(true, 0)
+                        } catch (_: Exception) {
+                        }
+                        closeQuietly(dialed.socket)
+                    }
+                } catch (e: Exception) {
+                    results.put(Result.failure(e))
+                }
+            }.apply { isDaemon = true }.start()
+        }
+        var failures = 0
+        var lastError: Exception? = null
+        while (failures < copies) {
+            val result = results.take()
+            result.getOrNull()?.let { return it }
+            failures++
+            lastError = result.exceptionOrNull() as? Exception
+        }
+        throw lastError ?: IllegalStateException("connection closed")
     }
 
     /**
@@ -747,6 +816,7 @@ class SshDialer(
         plain: Socket,
         host: String,
         sni: String,
+        firstWrite: ByteArray? = null,
     ): SSLSocket {
         // Injector-style SSL fronts present arbitrary certs;
         // the SSH host key inside still authenticates the
@@ -765,9 +835,7 @@ class SshDialer(
             override fun getAcceptedIssuers():
                 Array<X509Certificate> = emptyArray()
         }
-        val context = SSLContext.getInstance("TLS")
-        context.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
-        val tls = context.socketFactory.createSocket(
+        val tls = sharedTlsContext(trustAll).socketFactory.createSocket(
             plain, host, plain.port, true,
         ) as SSLSocket
         val params = tls.sslParameters
@@ -776,13 +844,43 @@ class SshDialer(
         }
         // Never offer h2: an h2-negotiated front answers
         // HTTP/2 SETTINGS frames and SSH bytes die there
-        // (probed 2026-12-31). No ALPN = raw splice.
+        // (probed 2026-12-31). Offer http/1.1 only: the
+        // ssh-ws front then expects an HTTP payload and
+        // splices on the 101, instead of treating the
+        // session as raw TLS with a silence deadline.
         if (android.os.Build.VERSION.SDK_INT >= 29) {
-            params.applicationProtocols = emptyArray()
+            params.applicationProtocols = arrayOf("http/1.1")
         }
         tls.sslParameters = params
         tls.soTimeout = CONNECT_TIMEOUT_MS
-        tls.startHandshake()
+        if (firstWrite == null) {
+            tls.startHandshake()
+        } else {
+            // Queue the first app bytes DURING the handshake:
+            // Conscrypt flushes them with/right after the
+            // client Finished flight instead of waiting for
+            // startHandshake() to return plus a fresh carrier
+            // uplink grant — that gap is what the ssh-ws
+            // front's silence deadline was killing.
+            var writeError: Exception? = null
+            val writer = Thread {
+                try {
+                    tls.outputStream.write(firstWrite)
+                    tls.outputStream.flush()
+                } catch (e: Exception) {
+                    writeError = e
+                }
+            }.apply { isDaemon = true }
+            writer.start()
+            try {
+                tls.startHandshake()
+            } catch (e: Exception) {
+                closeQuietly(tls)
+                throw e
+            }
+            writer.join(ATTEMPT_WAIT_MS.toLong())
+            writeError?.let { throw it }
+        }
         tls.soTimeout = 0
         return tls
     }
@@ -794,7 +892,7 @@ class SshDialer(
      * that then speak raw SSH — detected by a missing
      * Sec-WebSocket-Accept, spliced plain).
      */
-    private fun wsUpgrade(socket: Socket, stage: String): Dialed {
+    private fun wsRequest(): String {
         val path = profile.sshWsPath.trim().ifEmpty { "/" }
             .let { if (it.startsWith("/")) it else "/$it" }
         val keyBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -825,11 +923,21 @@ class SshDialer(
             }
             append("\r\n")
         }
+        return request
+    }
+
+    private fun wsUpgrade(
+        socket: Socket,
+        stage: String,
+        alreadySent: Boolean = false,
+    ): Dialed {
         socket.soTimeout = CONNECT_TIMEOUT_MS
-        socket.outputStream.write(
-            request.toByteArray(Charsets.ISO_8859_1),
-        )
-        socket.outputStream.flush()
+        if (!alreadySent) {
+            socket.outputStream.write(
+                wsRequest().toByteArray(Charsets.ISO_8859_1),
+            )
+            socket.outputStream.flush()
+        }
         var pending = readHttpResponse(socket, expectHttp = true)
         socket.soTimeout = 0
         // Many ssh-ws fronts answer 101 then splice RAW SSH
@@ -872,10 +980,27 @@ class SshDialer(
     }
 
     companion object {
+        // One shared context: Conscrypt session/PSK
+        // resumption across race copies and reconnects
+        // drops a handshake round trip after the first.
+        @Volatile
+        private var tlsContext: SSLContext? = null
+
+        private fun sharedTlsContext(
+            trustAll: TrustManager,
+        ): SSLContext = tlsContext ?: synchronized(this) {
+            tlsContext ?: SSLContext.getInstance("TLS").also {
+                it.init(
+                    null, arrayOf(trustAll), SecureRandom(),
+                )
+                tlsContext = it
+            }
+        }
+
         const val CONNECT_TIMEOUT_MS = 20_000
         const val PAYLOAD_WAIT_MS = 8_000
         const val BANNER_PEEK_MS = 2_000
-        const val ATTEMPT_WAIT_MS = 5_000
+        const val ATTEMPT_WAIT_MS = 3_000
 
         /** Immediate 101 payload for ssh-ws TLS fronts. */
         fun auto101Payload(hostHeader: String): String =

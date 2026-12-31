@@ -6,6 +6,7 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
+import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import com.trigco.nitrogen.model.SshMode
 import com.trigco.nitrogen.model.TunnelProfile
@@ -212,7 +213,7 @@ class SshEngine(
         if (profile.sshPassword.isNotEmpty()) {
             session.setPassword(profile.sshPassword)
         }
-        session.userInfo = object : UserInfo {
+        session.userInfo = object : UserInfo, UIKeyboardInteractive {
             override fun getPassphrase(): String? =
                 profile.sshKeyPassphrase.takeIf { it.isNotEmpty() }
 
@@ -230,12 +231,34 @@ class SshEngine(
                 false
 
             override fun showMessage(message: String?) = Unit
+
+            override fun promptKeyboardInteractive(
+                destination: String?,
+                name: String?,
+                instruction: String?,
+                prompt: Array<out String>?,
+                echo: BooleanArray?,
+            ): Array<String>? =
+                if (profile.sshPassword.isEmpty()) {
+                    null
+                } else {
+                    Array(prompt?.size ?: 1) {
+                        profile.sshPassword
+                    }
+                }
         }
         session.setHostKeyRepository(hostKeyRepository())
         session.setConfig("StrictHostKeyChecking", "yes")
         session.setConfig(
             "PreferredAuthentications",
-            "publickey,password,keyboard-interactive",
+            if (profile.sshPrivateKey.isNotBlank()) {
+                "publickey,password,keyboard-interactive"
+            } else {
+                // publickey-first with no identity wastes a
+                // round trip and some Dropbear builds then
+                // refuse password auth entirely.
+                "password,keyboard-interactive"
+            },
         )
         // Dropbear + OpenSSH compatibility proposals.
         session.setConfig(
@@ -308,7 +331,8 @@ class SshEngine(
 
     private fun hostKeyRepository(): HostKeyRepository =
         object : HostKeyRepository {
-            override fun check(host: String, key: ByteArray): Int {
+            override fun check(host: String?, key: ByteArray?): Int {
+                if (key == null) return HostKeyRepository.OK
                 seenFingerprint =
                     SshConfig.fingerprintSha256(key)
                 val pinned = profile.sshHostKeyFingerprint
@@ -338,14 +362,20 @@ class SshEngine(
             }
 
             override fun add(
-                hostKey: HostKey,
+                hostKey: HostKey?,
                 ui: UserInfo?,
             ) = Unit
 
-            override fun remove(host: String, type: String) = Unit
+            // JSch passes null type/host into these (e.g.
+            // getHostKey(host, null) before kex); Kotlin
+            // non-null params made that an intrinsic-check
+            // crash ("parameter type is null", v0.8.63).
+            override fun remove(
+                host: String?, type: String?,
+            ) = Unit
 
             override fun remove(
-                host: String, type: String, key: ByteArray,
+                host: String?, type: String?, key: ByteArray?,
             ) = Unit
 
             override fun getKnownHostsRepositoryID(): String =
@@ -354,7 +384,7 @@ class SshEngine(
             override fun getHostKey(): Array<HostKey> = emptyArray()
 
             override fun getHostKey(
-                host: String, type: String,
+                host: String?, type: String?,
             ): Array<HostKey> = emptyArray()
         }
 
