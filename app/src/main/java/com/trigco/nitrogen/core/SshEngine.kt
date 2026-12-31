@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class SshEngine(
     private val profile: TunnelProfile,
-    private val protect: ((Socket) -> Unit)? = null,
+    private val protect: ((Socket) -> Boolean)? = null,
     /** SlowDNS: dial SSH through this local SOCKS port (the
      *  Go DNS core). 0 = dial per profile mode. */
     private val transportSocksPort: Int = 0,

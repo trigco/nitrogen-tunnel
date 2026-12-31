@@ -12,6 +12,7 @@ import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.SshMode
 import com.trigco.nitrogen.model.TunnelProfile
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.Socket
@@ -519,5 +520,120 @@ class X25519Test {
             0x9b.toByte(), 0x4e, 0x6a,
         )
         assertArrayEquals(expected, pub)
+    }
+}
+
+
+class X25519VectorTest {
+    private fun hex(s: String): ByteArray =
+        s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    private fun ByteArray.hex(): String =
+        joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun rfc7748Section52Vectors() {
+        val x25519 = com.trigco.nitrogen.core.X25519
+        assertEquals(
+            "c3da55379de9c6908e94ea4df28d084f" +
+                "32eccf03491c71f754b4075577a28552",
+            x25519.compute(
+                hex(
+                    "a546e36bf0527c9d3b16154b82465edd" +
+                        "62144c0ac1fc5a18506a2244ba449ac4",
+                ),
+                hex(
+                    "e6db6867583030db3594c1a424b15f7c" +
+                        "726624ec26b3353b10a903a6d0ab1c4c",
+                ),
+            ).hex(),
+        )
+        assertEquals(
+            "901d967415bf420ea2ceb83e1a256b2d" +
+                "d6ce6bacdfe1cf5d1ef9517061435324",
+            x25519.compute(
+                hex(
+                    "4b66e9d4d1b4673c5ad22691957d6af5" +
+                        "c11b6421e0ea01d42ca1413e36315f2b",
+                ),
+                hex(
+                    "e5210f12786811d3f4b7959d0538ae2c" +
+                        "31dbe7106fc03c3efc4cd549c715a493",
+                ),
+            ).hex(),
+        )
+    }
+
+    @Test
+    fun sharedSecretIsSymmetric() {
+        val x25519 = com.trigco.nitrogen.core.X25519
+        val alicePriv = hex(
+            "77076d0a7318a57d3c16c17251b26645" +
+                "df4c2f87ebc0992ab177fba51db92c2a",
+        )
+        val bobPriv = hex(
+            "a546e36bf0527c9d3b16154b82465edd" +
+                "62144c0ac1fc5a18506a2244ba449ac4",
+        )
+        val alicePub = x25519.publicKey(alicePriv)
+        val bobPub = x25519.publicKey(bobPriv)
+        assertArrayEquals(
+            x25519.compute(alicePriv, bobPub),
+            x25519.compute(bobPriv, alicePub),
+        )
+    }
+}
+
+/**
+ * minSdk is 26 but compileSdk is 35 with no core-library
+ * desugaring, so a Java 9+/API 33+ reference compiles fine
+ * and only crashes on old devices (the BigInteger TWO
+ * field did exactly that during SSH kex on Android 8.1).
+ * Lint NewApi is not part of the compile gate, so guard
+ * the known crash-class tokens in main sources here.
+ * Kotlin-stdlib extensions with the same names as Java 11
+ * String methods (isBlank/lines/repeat) are safe and are
+ * deliberately not listed.
+ */
+class Api26CompatGuardTest {
+    @Test
+    fun noNewerThanApi26JavaApisInMainSources() {
+        val roots = listOf(
+            File("src/main/java"),
+            File("app/src/main/java"),
+        )
+        val root = roots.firstOrNull { it.isDirectory }
+        assertNotNull(
+            "main source root not found from " +
+                File(".").absolutePath,
+            root,
+        )
+        val banned = listOf(
+            "BigInteger." + "TWO",
+            "List.of(", "Set.of(", "Map.of(",
+            "List.copyOf(", "Set.copyOf(", "Map.copyOf(",
+            "HexFormat", "readAllBytes", ".transferTo(",
+            "requireNonNullElse", "orElseThrow()",
+            "java.nio.file",
+        )
+        val blockComment = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
+        val hits = mutableListOf<String>()
+        root!!.walkTopDown()
+            .filter { it.isFile && it.extension in setOf("kt", "java") }
+            .forEach { file ->
+                val code = file.readText()
+                    .replace(blockComment, "")
+                    .lines()
+                    .joinToString("\n") { it.substringBefore("//") }
+                for (token in banned) {
+                    if (token in code) {
+                        hits += "${file.path}: $token"
+                    }
+                }
+            }
+        assertTrue(
+            "API>26 crash-class tokens in main sources: $hits",
+            hits.isEmpty(),
+        )
     }
 }

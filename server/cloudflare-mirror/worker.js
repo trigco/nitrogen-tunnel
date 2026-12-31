@@ -10,12 +10,12 @@ const BASE = "https://apk.nitrogen.bond/";
 // them. The mirror now stamps the current notes on sync AND
 // on serve, so the in-app What's New can never regress.
 const WHATS_NEW = [
-  { icon: "sparkles", title: "Settings that jump",
-    body: "Device, Appearance and Tools chips now scroll straight to their section and open it, with premium icons and a smooth spring nav indicator." },
-  { icon: "palette", title: "Palette fixed",
-    body: "Color preset cards no longer clip — the selected card and its check badge sit fully inside the row." },
-  { icon: "shield", title: "Access enforcement",
-    body: "If your provider bans or disables this device, the tunnel disconnects, Access blocked shows, and default servers cannot connect." },
+  { icon: "bug", title: "SSH connect fixed",
+    body: "SSH Direct, payload and SSL/SNI modes connect again, including on older Android phones that crashed during the SSH handshake." },
+  { icon: "speed", title: "Faster SSL/SNI dial",
+    body: "SSL/SNI now races the fastest handshake variants and logs each attempt, so slow carrier paths connect sooner or fail with a clear reason." },
+  { icon: "logs", title: "Clearer SSH logs",
+    body: "Logs now show per-attempt SSH timings and the negotiated TLS details when a connection fails." },
 ];
 
 async function sha256hex(buf) {

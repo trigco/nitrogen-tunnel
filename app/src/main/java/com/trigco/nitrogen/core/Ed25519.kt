@@ -23,6 +23,8 @@ import java.security.SecureRandom
  * in SshTest.
  */
 object Ed25519 {
+    // BigInteger.TWO is API 33+; Md device is API 27.
+    private val TWO: BigInteger = BigInteger.valueOf(2)
     private val P: BigInteger =
         BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
     private val L: BigInteger = BigInteger.ONE.shiftLeft(252)
@@ -34,7 +36,7 @@ object Ed25519 {
     private val D: BigInteger = BigInteger(
         "37095705934669439343138083508754565189542113879843219016388785533085940283555",
     )
-    private val I: BigInteger = BigInteger.TWO.modPow(
+    private val I: BigInteger = TWO.modPow(
         P.subtract(BigInteger.ONE).divide(BigInteger.valueOf(4)), P,
     )
     private val BY: BigInteger = BigInteger.valueOf(4)
@@ -60,9 +62,9 @@ object Ed25519 {
         val a = mod(p.y.subtract(p.x).multiply(q.y.subtract(q.x)))
         val b = mod(p.y.add(p.x).multiply(q.y.add(q.x)))
         val c = mod(
-            BigInteger.TWO.multiply(D).multiply(p.t).multiply(q.t),
+            TWO.multiply(D).multiply(p.t).multiply(q.t),
         )
-        val d = mod(BigInteger.TWO.multiply(p.z).multiply(q.z))
+        val d = mod(TWO.multiply(p.z).multiply(q.z))
         val e = mod(b.subtract(a))
         val f = mod(d.subtract(c))
         val g = mod(d.add(c))
@@ -76,7 +78,7 @@ object Ed25519 {
     private fun double(p: Point): Point {
         val a = mod(p.x.multiply(p.x))
         val b = mod(p.y.multiply(p.y))
-        val c = mod(BigInteger.TWO.multiply(p.z).multiply(p.z))
+        val c = mod(TWO.multiply(p.z).multiply(p.z))
         val d = mod(a.negate())
         val e = mod(
             p.x.add(p.y).multiply(p.x.add(p.y))
