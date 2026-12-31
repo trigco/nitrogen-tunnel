@@ -305,6 +305,18 @@ class Ed25519Test {
 
 class WsFramingTest {
     @Test
+    fun auto101PayloadShape() {
+        // ssh-ws TLS fronts close if first bytes are late;
+        // the auto payload must be a complete 101 request.
+        assertEquals(
+            "GET / HTTP/1.1\r\nHost: www.youtube.com\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n\r\n",
+            SshDialer.auto101Payload("www.youtube.com"),
+        )
+    }
+
+    @Test
     fun wsAcceptRfc6455() {
         // RFC 6455 example.
         assertEquals(

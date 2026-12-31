@@ -121,38 +121,41 @@ class SshDialer(
             SshMode.SSL_SNI -> {
                 val proxyHost = profile.sshProxyHost.trim()
                 val targetHost = proxyHost.ifEmpty { host }
+                // A stale proxy port alone must not hijack the
+                // destination (blank proxy host = direct TLS).
                 val targetPort = when {
-                    profile.sshProxyPort > 0 -> profile.sshProxyPort
+                    proxyHost.isNotEmpty() &&
+                        profile.sshProxyPort > 0 ->
+                        profile.sshProxyPort
                     proxyHost.isNotEmpty() -> 443
                     else -> port
                 }
-                val raw = protectedSocket(targetHost, targetPort)
-                try {
-                    val tls = wrapTls(
-                        raw, targetHost, profile.sshSni.trim(),
-                    )
-                    plain(tls, sslSplice(tls), "ssl-sni")
-                } catch (e: Exception) {
-                    closeQuietly(raw); throw e
+                dialTlsSsh("ssl-sni") {
+                    val raw = protectedSocket(targetHost, targetPort)
+                    try {
+                        wrapTls(raw, targetHost, profile.sshSni.trim())
+                    } catch (e: Exception) {
+                        closeQuietly(raw); throw e
+                    }
                 }
             }
             SshMode.PROXY_SNI -> {
                 // Proxy/payload first, TLS+SNI inside the tunnel
-                // the proxy opened, SSH inside the TLS.
-                val socket = proxySocket()
-                try {
-                    val pending = httpProxyHandshake(socket)
-                    val base = if (pending.isEmpty()) {
-                        socket
-                    } else {
-                        PendingSocket(socket, pending)
+                // the proxy opened, SSH inside the TLS. Each
+                // fallback attempt re-dials through the proxy.
+                dialTlsSsh("proxy+ssl-sni") {
+                    val socket = proxySocket()
+                    try {
+                        val pending = httpProxyHandshake(socket)
+                        val base = if (pending.isEmpty()) {
+                            socket
+                        } else {
+                            PendingSocket(socket, pending)
+                        }
+                        wrapTls(base, host, profile.sshSni.trim())
+                    } catch (e: Exception) {
+                        closeQuietly(socket); throw e
                     }
-                    val tls = wrapTls(
-                        base, host, profile.sshSni.trim(),
-                    )
-                    plain(tls, sslSplice(tls), "proxy+ssl-sni")
-                } catch (e: Exception) {
-                    closeQuietly(socket); throw e
                 }
             }
             SshMode.WS, SshMode.WS_TLS -> {
@@ -160,7 +163,9 @@ class SshDialer(
                 val proxyHost = profile.sshProxyHost.trim()
                 val targetHost = proxyHost.ifEmpty { host }
                 val targetPort = when {
-                    profile.sshProxyPort > 0 -> profile.sshProxyPort
+                    proxyHost.isNotEmpty() &&
+                        profile.sshProxyPort > 0 ->
+                        profile.sshProxyPort
                     proxyHost.isNotEmpty() -> if (tlsMode) 443 else 80
                     else -> port
                 }
@@ -208,51 +213,178 @@ class SshDialer(
 
 
     /**
-     * Inside-TLS splice for SSL/SNI fronts. Two server kinds:
-     * stunnel straight to sshd (banner arrives first) and
-     * ssh-ws fronts that wait for an HTTP payload, answer
-     * 101, then splice raw SSH (Md's dnx host, 2026-12-31:
-     * blank payload deadlocked until the server closed —
-     * "connection is closed by foreign host"). With a user
-     * payload, send it as before. Blank: peek briefly for
-     * the banner; silence means the front wants a payload,
-     * so send the 101 preset and read its answer.
+     * Inside-TLS splice for SSL/SNI fronts, with fallback
+     * attempts on fresh connections (2026-12-31 probe of
+     * Md's ssh-ws host): that front closes the TLS session
+     * if the first bytes do not arrive almost immediately
+     * (<0.5 s), so the old 2 s banner-peek killed it before
+     * any payload was sent ("SSL server closed ... without
+     * an SSH banner"). Sending a 101 GET payload at once
+     * answers 101 then splices the raw SSH banner; a proper
+     * WS upgrade (Sec-WebSocket-Key, Host = SSH host) does
+     * the same; stunnel fronts instead speak the banner
+     * first and would choke on a payload. Try, in order:
+     * user payload, auto-101 (Host = SNI), WS-TLS upgrade,
+     * auto-101 (Host = SSH host), banner-first. An attempt
+     * only counts once SSH banner bytes are in hand.
      */
-    private fun sslSplice(tls: Socket): ByteArray {
+    private fun dialTlsSsh(
+        stage: String,
+        openTls: () -> SSLSocket,
+    ): Dialed {
+        val sni = profile.sshSni.trim()
+        val host = profile.sshHost.trim()
+        val attempts =
+            mutableListOf<Pair<String, (SSLSocket) -> Dialed>>()
         if (profile.sshPayload.isNotBlank()) {
-            sendPayload(
-                tls.outputStream,
-                SshConfig.expandPayload(profile),
+            attempts += "payload" to { tls: SSLSocket ->
+                sendPayload(
+                    tls.outputStream,
+                    SshConfig.expandPayload(profile),
+                )
+                plain(
+                    tls,
+                    awaitBanner(
+                        tls,
+                        readHttpResponse(
+                            tls, expectHttp = false,
+                            waitMs = ATTEMPT_WAIT_MS,
+                        ),
+                    ),
+                    "$stage payload",
+                )
+            }
+        }
+        val autoHosts = listOf(
+            sni.ifEmpty { host },
+            host,
+        ).distinct()
+        attempts += "101" to { tls: SSLSocket ->
+            tls.outputStream.write(
+                auto101Payload(autoHosts.first())
+                    .toByteArray(Charsets.ISO_8859_1),
             )
-            return readHttpResponse(tls, expectHttp = false)
-        }
-        tls.soTimeout = BANNER_PEEK_MS
-        val buffer = ByteArray(8192)
-        val read = try {
-            tls.inputStream.read(buffer)
-        } catch (_: SocketTimeoutException) {
-            0
-        }
-        tls.soTimeout = 0
-        if (read < 0) {
-            throw IllegalStateException(
-                "SSL server closed the connection " +
-                    "without an SSH banner. Check the " +
-                    "SNI hostname and port.",
+            tls.outputStream.flush()
+            plain(
+                tls,
+                awaitBanner(
+                    tls,
+                    readHttpResponse(
+                        tls, expectHttp = false,
+                        waitMs = ATTEMPT_WAIT_MS,
+                    ),
+                ),
+                "$stage 101",
             )
         }
-        if (read > 0) return buffer.copyOfRange(0, read)
-        val hostHeader = profile.sshSni.trim()
-            .ifEmpty { profile.sshHost.trim() }
-        val payload = "GET / HTTP/1.1\r\n" +
-            "Host: $hostHeader\r\n" +
-            "Upgrade: websocket\r\n" +
-            "Connection: Upgrade\r\n\r\n"
-        tls.outputStream.write(
-            payload.toByteArray(Charsets.ISO_8859_1),
+        attempts += "ws-tls" to { tls: SSLSocket ->
+            wsUpgrade(tls, "$stage ws-tls")
+        }
+        if (autoHosts.size > 1) {
+            attempts += "101-host" to { tls: SSLSocket ->
+                tls.outputStream.write(
+                    auto101Payload(autoHosts[1])
+                        .toByteArray(Charsets.ISO_8859_1),
+                )
+                tls.outputStream.flush()
+                plain(
+                    tls,
+                    awaitBanner(
+                        tls,
+                        readHttpResponse(
+                            tls, expectHttp = false,
+                            waitMs = ATTEMPT_WAIT_MS,
+                        ),
+                    ),
+                    "$stage 101-host",
+                )
+            }
+        }
+        attempts += "banner" to { tls: SSLSocket ->
+            plain(
+                tls,
+                awaitBanner(tls, ByteArray(0)),
+                "$stage banner",
+            )
+        }
+        var lastError: Exception? = null
+        for ((_, attempt) in attempts) {
+            val tls = try {
+                openTls()
+            } catch (e: Exception) {
+                lastError = e
+                continue
+            }
+            try {
+                return attempt(tls)
+            } catch (e: Exception) {
+                lastError = e
+                closeQuietly(tls)
+            }
+        }
+        throw IllegalStateException(
+            "SSL/SNI connect failed on every variant " +
+                "(101 payload, WS-TLS, banner). Check the " +
+                "SNI hostname, port and mode. Last error: " +
+                (lastError?.message ?: "connection closed"),
         )
-        tls.outputStream.flush()
-        return readHttpResponse(tls, expectHttp = false)
+    }
+
+    /**
+     * Confirm the splice really reached sshd: pending bytes
+     * starting with the SSH banner, or read the first chunk
+     * (banner usually follows the 101 headers at once).
+     * EOF/silence fails the attempt so the next variant runs
+     * instead of handing JSch a dead stream.
+     */
+    private fun awaitBanner(
+        tls: Socket,
+        pending: ByteArray,
+    ): ByteArray {
+        // An attempt only counts once real banner bytes are
+        // in hand: garbage / an HTTP error page returned as
+        // "pending" would otherwise be handed to JSch and
+        // the remaining fallback variants would never run.
+        var data = pending
+        tls.soTimeout = ATTEMPT_WAIT_MS
+        try {
+            while (data.size < 8192 &&
+                !String(data, Charsets.ISO_8859_1)
+                    .contains("SSH-")
+            ) {
+                val buffer = ByteArray(8192)
+                val read = try {
+                    tls.inputStream.read(buffer)
+                } catch (_: SocketTimeoutException) {
+                    -2
+                }
+                if (read < 0) {
+                    throw IllegalStateException(
+                        if (read == -1) {
+                            "server closed without an SSH banner"
+                        } else {
+                            "no SSH banner in time"
+                        },
+                    )
+                }
+                data += buffer.copyOfRange(0, read)
+            }
+        } finally {
+            tls.soTimeout = 0
+        }
+        // RFC 4253 allows pre-banner lines before "SSH-",
+        // so search the first chunk instead of demanding
+        // the banner at offset 0.
+        val head = String(
+            data, 0, data.size,
+            Charsets.ISO_8859_1,
+        )
+        if (!head.contains("SSH-")) {
+            throw IllegalStateException(
+                "front answered without an SSH banner",
+            )
+        }
+        return data
     }
 
     private fun wsHost(): String =
@@ -393,11 +525,12 @@ class SshDialer(
     internal fun readHttpResponse(
         socket: Socket,
         expectHttp: Boolean,
+        waitMs: Int = PAYLOAD_WAIT_MS,
     ): ByteArray {
         socket.soTimeout = if (expectHttp) {
             CONNECT_TIMEOUT_MS
         } else {
-            PAYLOAD_WAIT_MS
+            waitMs
         }
         val input = socket.inputStream
         val buffer = ByteArray(8192)
@@ -641,6 +774,12 @@ class SshDialer(
         if (sni.isNotEmpty()) {
             params.serverNames = listOf(SNIHostName(sni))
         }
+        // Never offer h2: an h2-negotiated front answers
+        // HTTP/2 SETTINGS frames and SSH bytes die there
+        // (probed 2026-12-31). No ALPN = raw splice.
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            params.applicationProtocols = emptyArray()
+        }
         tls.sslParameters = params
         tls.soTimeout = CONNECT_TIMEOUT_MS
         tls.startHandshake()
@@ -707,6 +846,12 @@ class SshDialer(
                 0
             }
             socket.soTimeout = 0
+            if (read < 0) {
+                throw IllegalStateException(
+                    "WebSocket front closed after the " +
+                        "101 answer without an SSH banner.",
+                )
+            }
             if (read > 0) pending = buffer.copyOfRange(0, read)
         }
         if (pending.size >= 4 &&
@@ -730,6 +875,14 @@ class SshDialer(
         const val CONNECT_TIMEOUT_MS = 20_000
         const val PAYLOAD_WAIT_MS = 8_000
         const val BANNER_PEEK_MS = 2_000
+        const val ATTEMPT_WAIT_MS = 5_000
+
+        /** Immediate 101 payload for ssh-ws TLS fronts. */
+        fun auto101Payload(hostHeader: String): String =
+            "GET / HTTP/1.1\r\n" +
+                "Host: $hostHeader\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n\r\n"
 
         /** Sec-WebSocket-Accept value for [key] (RFC 6455). */
         fun wsAccept(key: String): String {
