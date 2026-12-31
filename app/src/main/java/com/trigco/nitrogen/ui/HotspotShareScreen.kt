@@ -75,6 +75,7 @@ fun HotspotShareScreen(
      *  (through the TUN) instead of the DNS engine SOCKS.
      *  Hotspot sharing works for every profile type. */
     isOpenVpn: Boolean = false,
+    isSsh: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -347,7 +348,11 @@ fun HotspotShareScreen(
                 Text(
                     "SOCKS5 + HTTP CONNECT on one port, forwarded " +
                         "through the " +
-                        (if (isOpenVpn) "OpenVPN" else "DNS") +
+                        (when {
+                            isOpenVpn -> "OpenVPN"
+                            isSsh -> "SSH"
+                            else -> "DNS"
+                        }) +
                         " tunnel. Anyone on your hotspot can use " +
                         "it while it runs — stop it when done.",
                     style = MaterialTheme.typography.bodySmall,

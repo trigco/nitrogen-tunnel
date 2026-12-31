@@ -38,10 +38,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.viewinterop.AndroidView
@@ -97,6 +94,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -165,6 +163,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -267,6 +266,7 @@ import com.trigco.nitrogen.ui.theme.NitrogenPillShape
 import com.trigco.nitrogen.ui.theme.ThemeMode
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -1263,7 +1263,7 @@ fun NitrogenApp(
     // invents a "connected" state of its own.
     // OpenVPN always runs in the VPN service, whatever the DNS
     // mode toggle says.
-    val status = if (profile.isOpenVpn || profile.mode == TunnelMode.VPN) {
+    val status = if (profile.isOpenVpn || profile.isSsh || profile.mode == TunnelMode.VPN) {
         vpnStatus
     } else {
         socksStatus
@@ -1518,8 +1518,12 @@ fun NitrogenApp(
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
-    LaunchedEffect(profile.isOpenVpn) {
-        if (profile.isOpenVpn && (tab == 1 || tab == 2)) tab = 0
+    LaunchedEffect(profile.isOpenVpn, profile.isSsh) {
+        if ((profile.isOpenVpn || profile.isSsh) &&
+            (tab == 1 || tab == 2)
+        ) {
+            tab = 0
+        }
     }
     // UDP default server failed -> auto-fallback to TCP server
     // in the same country once (v0.8.52).
@@ -1913,7 +1917,7 @@ fun NitrogenApp(
                 tab = tab,
                 onSelect = { tab = it },
                 updateAvailable = availableUpdate != null,
-                isOpenVpn = profile.isOpenVpn,
+                isOpenVpn = profile.isOpenVpn || profile.isSsh,
                 onOpenServers = { showServers = true },
                 serversOpen = showServers,
             )
@@ -2025,14 +2029,17 @@ fun NitrogenApp(
                     subscription = subscription,
                     onOpenBlocked = { showBlockedSheet = true },
                 )
-                1 -> if (profile.isOpenVpn) {
+                1 -> if (profile.isOpenVpn || profile.isSsh) {
                     EmptyState(
                         icon = NitrogenIcons.Shield,
-                        title = "OpenVPN profile",
+                        title = if (profile.isSsh) {
+                            "SSH profile"
+                        } else {
+                            "OpenVPN profile"
+                        },
                         body = "Record types belong to DNS tunnel " +
-                            "profiles. This profile connects with " +
-                            "your .ovpn config — mode, proxy and " +
-                            "payload live in Settings.",
+                            "profiles. Mode, proxy and payload " +
+                            "for this profile live in Settings.",
                     )
                 } else RecordsScreen(
                     locked = profile.locked,
@@ -2050,14 +2057,17 @@ fun NitrogenApp(
                     onSetQuicTransport = viewModel::setQuicTransport,
                     onSetSmartRecord = viewModel::setSmartRecord,
                 )
-                2 -> if (profile.isOpenVpn) {
+                2 -> if (profile.isOpenVpn || profile.isSsh) {
                     EmptyState(
                         icon = NitrogenIcons.Globe,
-                        title = "OpenVPN profile",
+                        title = if (profile.isSsh) {
+                            "SSH profile"
+                        } else {
+                            "OpenVPN profile"
+                        },
                         body = "Resolvers belong to DNS tunnel " +
-                            "profiles. OpenVPN DNS comes from your " +
-                            "config/server (no carrier leak), with " +
-                            "an optional override in Settings.",
+                            "profiles. DNS for this profile " +
+                            "rides the tunnel (no carrier leak).",
                     )
                 } else ResolversScreen(
                     profile = profile,
@@ -2273,6 +2283,29 @@ fun NitrogenApp(
                     ).show()
                 }
             },
+            onConnectSsh = { ssh ->
+                if (bannedSubscription != null) {
+                    showServers = false
+                    tab = 0
+                    showBlockedSheet = true
+                    return@DefaultServersScreen
+                }
+                // Locked ephemeral SSH profile; host/user/
+                // credential stay hidden.
+                if (viewModel.createDefaultSshProfile(ssh)) {
+                    autoSession = null
+                    showServers = false
+                    tab = 0
+                    fallbackAction = null
+                    viewModel.connectWhenInactive()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "This SSH server is not available.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            },
         )
     }
     AnnouncementHost(
@@ -2312,13 +2345,15 @@ fun NitrogenApp(
         exit = fadeOut(effectsSpring()) +
             slideOutVertically(expressiveSpring()) { it / 10 },
     ) {
-        // Every profile type shares: DNS via the engine SOCKS,
-        // OpenVPN via VPN-network-bound proxy sockets (TUN).
+        // Every profile type shares: DNS and SSH via the
+        // engine SOCKS at 127.0.0.1:1080, OpenVPN via
+        // VPN-network-bound proxy sockets (TUN).
         HotspotShareScreen(
             tunnelState = status.state,
             onConnectTunnel = ::toggleConnection,
             onClose = { showHotspot = false },
             isOpenVpn = profile.isOpenVpn,
+            isSsh = profile.isSsh,
         )
     }
     AnimatedVisibility(
@@ -3805,8 +3840,10 @@ private fun HomeScreen(
     val personality = LocalPresetPersonality.current
     // Tidy per-session rows parsed from the engine status string;
     // the raw string itself now lives only in Logs.
-    val sessions = remember(message, locked, profile.isOpenVpn) {
-        if (locked || profile.isOpenVpn) {
+    val sessions = remember(
+        message, locked, profile.isOpenVpn, profile.isSsh,
+    ) {
+        if (locked || profile.isOpenVpn || profile.isSsh) {
             emptyList()
         } else {
             SessionStatus.parse(message)
@@ -3839,7 +3876,7 @@ private fun HomeScreen(
     // rows stay unlocked-only.
     var downBps by remember { mutableStateOf<Long?>(null) }
     var upBps by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(state, locked, profile.isOpenVpn) {
+    LaunchedEffect(state, locked, profile.isOpenVpn, profile.isSsh) {
         if (state != TunnelState.CONNECTED &&
             state != TunnelState.CONNECTING
         ) {
@@ -3852,10 +3889,14 @@ private fun HomeScreen(
         var prevBytesDown: Long? = null
         var prevAtMs = 0L
         while (true) {
-            if (profile.isOpenVpn) {
-                // Live speed from TUN counters; no DNS sessions.
+            if (profile.isOpenVpn || profile.isSsh) {
+                // Live speed from engine counters; no DNS sessions.
                 diagSessions = emptyList()
-                val totals = NitrogenVpnService.ovpnByteTotals()
+                val totals = if (profile.isSsh) {
+                    NitrogenVpnService.sshByteTotals()
+                } else {
+                    NitrogenVpnService.ovpnByteTotals()
+                }
                 if (totals == null) {
                     downBps = null
                     upBps = null
@@ -4169,9 +4210,15 @@ private fun HomeScreen(
                                             .substringBefore(" ·"),
                                         size = 40.dp,
                                     )
-                                } else if (profile.isOpenVpn) {
+                                } else if (profile.isOpenVpn ||
+                                    profile.isSsh
+                                ) {
                                     Icon(
-                                        NitrogenIcons.Globe,
+                                        if (profile.isSsh) {
+                                            NitrogenIcons.Lock
+                                        } else {
+                                            NitrogenIcons.Globe
+                                        },
                                         contentDescription = null,
                                         tint = onHero,
                                     )
@@ -4207,6 +4254,13 @@ private fun HomeScreen(
                                             "default-dns"
                                         ) {
                                             "Default DNS · tap to change"
+                                        } else if (
+                                            profile.serverProfileId ==
+                                            "default-ssh"
+                                        ) {
+                                            "Default SSH · tap to change"
+                                        } else if (profile.isSsh) {
+                                            "My SSH profile · tap to change"
                                         } else if (profile.isOpenVpn) {
                                             "My OpenVPN profile · tap to change"
                                         } else {
@@ -4421,8 +4475,15 @@ private fun HomeScreen(
                             )
                         } else {
                             HeroStat(
-                                if (profile.isOpenVpn) "Type" else "Mode",
+                                if (profile.isOpenVpn ||
+                                    profile.isSsh
+                                ) {
+                                    "Type"
+                                } else {
+                                    "Mode"
+                                },
                                 when {
+                                    profile.isSsh -> "SSH"
                                     profile.isOpenVpn -> "OpenVPN"
                                     locked -> "Hidden"
                                     else -> profile.mode.name
@@ -4431,8 +4492,19 @@ private fun HomeScreen(
                                 icon = NitrogenIcons.Shield,
                             )
                             HeroStat(
-                                if (profile.isOpenVpn) "Mode" else "Link",
+                                if (profile.isOpenVpn ||
+                                    profile.isSsh
+                                ) {
+                                    "Mode"
+                                } else {
+                                    "Link"
+                                },
                                 when {
+                                    profile.isSsh ->
+                                        com.trigco.nitrogen.core
+                                            .SshConfig.modeLabel(
+                                                profile.sshMode,
+                                            )
                                     profile.isOpenVpn ->
                                         ovpnModeLabel(profile.ovpnMode) +
                                             " · " + ovpnProtoLabel(profile)
@@ -4443,8 +4515,18 @@ private fun HomeScreen(
                                 icon = NitrogenIcons.Swap,
                             )
                             HeroStat(
-                                if (profile.isOpenVpn) "MTU" else "Record",
                                 when {
+                                    profile.isSsh -> "Port"
+                                    profile.isOpenVpn -> "MTU"
+                                    else -> "Record"
+                                },
+                                when {
+                                    profile.isSsh ->
+                                        if (locked) {
+                                            "Hidden"
+                                        } else {
+                                            profile.sshPort.toString()
+                                        }
                                     profile.isOpenVpn ->
                                         if (profile.ovpnMtu > 0) {
                                             profile.ovpnMtu.toString()
@@ -4490,9 +4572,16 @@ private fun HomeScreen(
                         } else {
                             NitrogenIcons.Globe
                         },
-                        label = if (profile.isOpenVpn) "Type" else "Domain",
+                        label = if (profile.isOpenVpn ||
+                            profile.isSsh
+                        ) {
+                            "Type"
+                        } else {
+                            "Domain"
+                        },
                         tone = 0,
                         value = when {
+                            profile.isSsh -> "SSH"
                             profile.isOpenVpn -> "OpenVPN"
                             locked -> "Hidden"
                             profile.domain.isBlank() -> "Not set"
@@ -4502,13 +4591,18 @@ private fun HomeScreen(
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Resolvers,
-                        label = if (profile.isOpenVpn) {
+                        label = if (profile.isOpenVpn ||
+                            profile.isSsh
+                        ) {
                             "Mode"
                         } else {
                             "Resolver(s)"
                         },
                         tone = 1,
                         value = when {
+                            profile.isSsh ->
+                                com.trigco.nitrogen.core.SshConfig
+                                    .modeLabel(profile.sshMode)
                             profile.isOpenVpn ->
                                 ovpnModeLabel(profile.ovpnMode) +
                                     " · " + ovpnProtoLabel(profile)
@@ -4516,7 +4610,7 @@ private fun HomeScreen(
                             else -> resolverSummary
                         },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked || profile.isOpenVpn) {
+                        onClick = if (locked || profile.isOpenVpn || profile.isSsh) {
                             null
                         } else {
                             onOpenResolvers
@@ -4526,7 +4620,9 @@ private fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Swap,
-                        label = if (profile.isOpenVpn) {
+                        label = if (profile.isOpenVpn ||
+                            profile.isSsh
+                        ) {
                             "Server"
                         } else {
                             "Transport"
@@ -4534,6 +4630,8 @@ private fun HomeScreen(
                         tone = 2,
                         value = when {
                             locked -> "Hidden"
+                            profile.isSsh ->
+                                "${profile.sshHost}:${profile.sshPort}"
                             profile.isOpenVpn -> ovpnServerLabel
                             else -> profile.transport.name
                         },
@@ -4541,13 +4639,21 @@ private fun HomeScreen(
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Shield,
-                        label = if (profile.isOpenVpn) {
+                        label = if (profile.isOpenVpn ||
+                            profile.isSsh
+                        ) {
                             "DNS"
                         } else {
                             "Mode" + if (locked) "" else " (tap)"
                         },
                         tone = 0,
                         value = when {
+                            profile.isSsh ->
+                                if (profile.sshUdpgwPort > 0) {
+                                    "udpgw UDP"
+                                } else {
+                                    "DNS over TCP"
+                                }
                             profile.isOpenVpn ->
                                 if (locked) {
                                     "Server DNS"
@@ -4559,7 +4665,7 @@ private fun HomeScreen(
                             else -> profile.mode.name
                         },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked || profile.isOpenVpn) {
+                        onClick = if (locked || profile.isOpenVpn || profile.isSsh) {
                             null
                         } else {
                             onToggleMode
@@ -4575,7 +4681,9 @@ private fun HomeScreen(
                             "SOCKS endpoint"
                         },
                         tone = 1,
-                        value = if (profile.isOpenVpn) {
+                        value = if (profile.isSsh) {
+                            "127.0.0.1:1080"
+                        } else if (profile.isOpenVpn) {
                             if (profile.ovpnMtu > 0) {
                                 profile.ovpnMtu.toString()
                             } else {
@@ -4588,20 +4696,23 @@ private fun HomeScreen(
                     )
                     InfoCard(
                         icon = if (locked) NitrogenIcons.Lock else NitrogenIcons.Records,
-                        label = if (profile.isOpenVpn) {
+                        label = if (profile.isOpenVpn ||
+                            profile.isSsh
+                        ) {
                             "Profile"
                         } else {
                             "Record types"
                         },
                         tone = 2,
                         value = when {
-                            profile.isOpenVpn -> profile.kindLabel
+                            profile.isOpenVpn || profile.isSsh ->
+                                profile.kindLabel
                             locked -> "Hidden"
                             else ->
                                 "${profile.recordTypes.size} selected"
                         },
                         modifier = Modifier.weight(1f),
-                        onClick = if (locked || profile.isOpenVpn) {
+                        onClick = if (locked || profile.isOpenVpn || profile.isSsh) {
                             null
                         } else {
                             onOpenRecords
@@ -7379,7 +7490,6 @@ private fun HwidCard(
 
 @OptIn(
     ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class,
-    ExperimentalFoundationApi::class,
 )
 @Composable
 private fun SettingsScreen(
@@ -7408,31 +7518,60 @@ private fun SettingsScreen(
     // Compact settings (user feedback): long sections start
     // collapsed behind one expandable row each.
     var settingsQuery by remember { mutableStateOf("") }
-    var appearanceOpen by remember { mutableStateOf(false) }
-    var toolsOpen by remember { mutableStateOf(false) }
-    var deviceOpen by remember { mutableStateOf(false) }
-    // Jump chips scroll to AND expand their section (v0.8.59):
-    // expanding alone looked like a dead tap when the section
-    // sat below the fold.
+    // Single-open accordion: one state value, so two sections
+    // can never be open at once. Three booleans allowed that,
+    // and chip taps only ever set true, so reselecting a chip
+    // never closed its section.
+    var openSection by remember { mutableStateOf<String?>(null) }
+    val deviceOpen = openSection == "device"
+    val appearanceOpen = openSection == "appearance"
+    val toolsOpen = openSection == "tools"
     val settingsScope = rememberCoroutineScope()
-    val deviceRequester = remember { BringIntoViewRequester() }
-    val appearanceRequester = remember { BringIntoViewRequester() }
-    val toolsRequester = remember { BringIntoViewRequester() }
-    fun jumpTo(
-        requester: BringIntoViewRequester,
-        expand: () -> Unit,
-    ) {
-        expand()
-        settingsScope.launch {
-            // Let the expanded section lay out, then spring the
-            // header to the top of the viewport.
-            delay(60)
-            runCatching { requester.bringIntoView() }
+    val settingsListState = rememberLazyListState()
+    var sectionScrollJob by remember { mutableStateOf<Job?>(null) }
+    // Chip tap: reselect closes in place; otherwise expand
+    // (closing any other section) AND scroll the header to the
+    // top. Scroll by LazyColumn index, not bringIntoView: the
+    // Appearance/Tools headers sit uncomposed below the fold,
+    // so their BringIntoViewRequester was never attached and
+    // the tap silently did nothing. Device header is item 3
+    // (screen header, search, chips, device). Appearance/Tools
+    // are counted from the end because the profile branch above
+    // them varies (locked/OpenVPN/DNS item counts): with
+    // single-open, after Appearance come its content, the Tools
+    // header, the App header and the App card (total - 5);
+    // after Tools come its content, the App header and the App
+    // card (total - 4). Adding items after Tools/App means
+    // updating these offsets.
+    fun onSectionChip(section: String) {
+        // A rapid second tap wins: cancel any scroll still
+        // heading for the previously tapped section.
+        sectionScrollJob?.cancel()
+        if (openSection == section) {
+            openSection = null
+            return
         }
+        openSection = section
+        sectionScrollJob = settingsScope.launch {
+            // Let the expand/close lay out so totalItemsCount
+            // reflects the new single-open item set.
+            repeat(2) { withFrameNanos { } }
+            val total = settingsListState.layoutInfo.totalItemsCount
+            val index = when (section) {
+                "device" -> 3
+                "appearance" -> total - 5
+                else -> total - 4
+            }.coerceIn(0, (total - 1).coerceAtLeast(0))
+            settingsListState.animateScrollToItem(index)
+        }
+    }
+    fun toggleSection(section: String) {
+        openSection = if (openSection == section) null else section
     }
 
     LazyColumn(
-        Modifier.fillMaxSize(),
+        state = settingsListState,
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -7451,14 +7590,18 @@ private fun SettingsScreen(
                     if (needle.isNotEmpty()) {
                         fun matches(words: String) = words.split(" ")
                             .any { it.startsWith(needle) || needle in it }
-                        if (matches(
+                        if (!appearanceOpen && matches(
                                 "appearance theme color colour palette dynamic dark light",
                             )
-                        ) appearanceOpen = true
-                        if (matches("tools network band mode 5g 4g sim operator")) {
-                            toolsOpen = true
+                        ) openSection = "appearance"
+                        if (!toolsOpen &&
+                            matches("tools network band mode 5g 4g sim operator")
+                        ) {
+                            openSection = "tools"
                         }
-                        if (matches("device hwid code")) deviceOpen = true
+                        if (!deviceOpen && matches("device hwid code")) {
+                            openSection = "device"
+                        }
                     }
                 },
                 label = { Text("Search settings") },
@@ -7469,32 +7612,32 @@ private fun SettingsScreen(
             )
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsJumpChip(
-                    text = "Device", icon = NitrogenIcons.Shield,
-                    selected = deviceOpen,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        jumpTo(deviceRequester) { deviceOpen = true }
-                    },
-                )
-                SettingsJumpChip(
-                    text = "Appearance", icon = NitrogenIcons.Palette,
-                    selected = appearanceOpen,
-                    modifier = Modifier.weight(1.35f),
-                    onClick = {
-                        jumpTo(appearanceRequester) {
-                            appearanceOpen = true
-                        }
-                    },
-                )
+            // Two rows so every label fits whole: three chips in
+            // one row left ~38dp for "Device" after icon and
+            // padding at 360dp, so labels ellipsized to
+            // Devi../Appearan... Row 1 splits 45/55 (Appearance
+            // is the long label), Tools takes row 2 full width;
+            // all three keep the same 52dp height.
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsJumpChip(
+                        text = "Device", icon = NitrogenIcons.Shield,
+                        selected = deviceOpen,
+                        modifier = Modifier.weight(0.9f),
+                        onClick = { onSectionChip("device") },
+                    )
+                    SettingsJumpChip(
+                        text = "Appearance", icon = NitrogenIcons.Palette,
+                        selected = appearanceOpen,
+                        modifier = Modifier.weight(1.1f),
+                        onClick = { onSectionChip("appearance") },
+                    )
+                }
                 SettingsJumpChip(
                     text = "Tools", icon = NitrogenIcons.Speed,
                     selected = toolsOpen,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        jumpTo(toolsRequester) { toolsOpen = true }
-                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSectionChip("tools") },
                 )
             }
         }
@@ -7504,9 +7647,7 @@ private fun SettingsScreen(
                 title = "Device",
                 subtitle = "HWID and device code",
                 expanded = deviceOpen,
-                onToggle = { deviceOpen = !deviceOpen },
-                modifier = Modifier
-                    .bringIntoViewRequester(deviceRequester),
+                onToggle = { toggleSection("device") },
             )
         }
         if (deviceOpen) {
@@ -7642,7 +7783,14 @@ private fun SettingsScreen(
                 }
             }
         }
-        if (profile.isOpenVpn) {
+        if (profile.isSsh) {
+            item {
+                SshSettingsSection(
+                    profile = profile,
+                    viewModel = viewModel,
+                )
+            }
+        } else if (profile.isOpenVpn) {
             item {
                 OpenVpnSettingsSection(
                     profile = profile,
@@ -7982,9 +8130,7 @@ private fun SettingsScreen(
                 title = "Appearance",
                 subtitle = themeMode.name + " · " + colorPreset.label,
                 expanded = appearanceOpen,
-                onToggle = { appearanceOpen = !appearanceOpen },
-                modifier = Modifier
-                    .bringIntoViewRequester(appearanceRequester),
+                onToggle = { toggleSection("appearance") },
             )
         }
         if (appearanceOpen) {
@@ -8142,9 +8288,7 @@ private fun SettingsScreen(
                 title = "Tools",
                 subtitle = "Network band / mode guide",
                 expanded = toolsOpen,
-                onToggle = { toolsOpen = !toolsOpen },
-                modifier = Modifier
-                    .bringIntoViewRequester(toolsRequester),
+                onToggle = { toggleSection("tools") },
             )
         }
         if (toolsOpen) {
@@ -8876,7 +9020,7 @@ private fun ProfileLibraryCard(
             val isActive = entry.id == activeProfileId
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (entry.isOpenVpn) {
+                    if (entry.isOpenVpn || entry.isSsh) {
                         IconBadge(
                             if (entry.locked) {
                                 NitrogenIcons.Lock
@@ -8903,6 +9047,7 @@ private fun ProfileLibraryCard(
                             when {
                                 entry.locked ->
                                     "Details hidden · connect-only"
+                                entry.isSsh -> sshSummary(entry)
                                 entry.isOpenVpn -> ovpnSummary(entry)
                                 entry.domain.isNotBlank() -> entry.domain
                                 else -> "Not configured"
@@ -10468,10 +10613,12 @@ private fun LogEntryRow(entry: LogEntry) {
 }
 
 /**
- * Compact Settings jump chip (v0.8.59): premium tonal chip with
- * the section's IconBadge disc; selected (section open) fills
- * primaryContainer with a primary ring. Tap scrolls to and
- * expands the section — never a dead-looking expand below fold.
+ * Compact Settings section chip: premium tonal chip with the
+ * section's IconBadge disc; selected (section open) fills
+ * primaryContainer with a primary ring. Tap expands the
+ * section and scrolls to it; tapping the selected chip again
+ * closes it. Laid out two-per-row by the caller so the label
+ * always fits whole — never ellipsized.
  */
 @Composable
 private fun SettingsJumpChip(
@@ -10510,18 +10657,20 @@ private fun SettingsJumpChip(
                 colors.outline.copy(alpha = 0.4f)
             },
         ),
-        modifier = modifier.height(52.dp).pressScale(interaction),
+        modifier = modifier.height(52.dp).pressScale(interaction)
+            .semantics { this.selected = selected },
     ) {
         Row(
             Modifier.padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            IconBadge(icon, size = 30.dp, shapeKey = text)
-            Spacer(Modifier.width(7.dp))
+            IconBadge(icon, size = 26.dp, shapeKey = text)
+            Spacer(Modifier.width(6.dp))
             Text(
                 text,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge
+                    .copy(letterSpacing = 0.sp),
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false,
@@ -10659,7 +10808,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 // spring step transitions, shape-morph progress, success animation.
 // ---------------------------------------------------------------------------
 
-private enum class WizardStep { Welcome, Manual, QuickPick, Summary, Success, OpenVpn }
+private enum class WizardStep { Welcome, Manual, QuickPick, Summary, Success, OpenVpn, Ssh }
 
 @Composable
 private fun AddProfileWizard(
@@ -10687,6 +10836,7 @@ private fun AddProfileWizard(
     // form swaps by type.
     var profileType by remember { mutableStateOf(ProfileType.DNS) }
     val ovpnForm = remember { OvpnForm() }
+    val sshForm = remember { SshForm() }
 
     fun succeed(name: String?) {
         importedName = name
@@ -10728,8 +10878,9 @@ private fun AddProfileWizard(
     BackHandler {
         when (step) {
             WizardStep.Welcome, WizardStep.Success -> onClose()
-            WizardStep.Manual, WizardStep.OpenVpn ->
-                step = WizardStep.Welcome
+            WizardStep.Manual, WizardStep.OpenVpn,
+            WizardStep.Ssh,
+            -> step = WizardStep.Welcome
             WizardStep.QuickPick -> step = WizardStep.Manual
             WizardStep.Summary -> step = WizardStep.QuickPick
         }
@@ -10742,6 +10893,7 @@ private fun AddProfileWizard(
         WizardStep.Summary -> 3
         WizardStep.Success -> 4
         WizardStep.OpenVpn -> 1
+        WizardStep.Ssh -> 1
     }
 
     Surface(
@@ -10802,6 +10954,7 @@ private fun AddProfileWizard(
                                 WizardStep.Success -> "All set"
                                 WizardStep.OpenVpn ->
                                     "Your .ovpn config"
+                                WizardStep.Ssh -> "Your SSH server"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -10891,6 +11044,10 @@ private fun AddProfileWizard(
                                     error = null
                                     step = WizardStep.OpenVpn
                                 },
+                                onSsh = {
+                                    error = null
+                                    step = WizardStep.Ssh
+                                },
                                 onDefaultServers = onDefaultServers,
                             )
                             WizardStep.OpenVpn -> Column(
@@ -10938,6 +11095,64 @@ private fun AddProfileWizard(
                                                     built,
                                                 )
                                                 succeed(built.name)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            WizardStep.Ssh -> Column(
+                                verticalArrangement =
+                                    Arrangement.spacedBy(14.dp),
+                            ) {
+                                SshFormFields(sshForm)
+                                if (error != null) {
+                                    Text(
+                                        error!!,
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        color = colors.error,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                ) {
+                                    PillButton(
+                                        text = "Back",
+                                        kind = PillKind.Outlined,
+                                        height = 54.dp,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            step = WizardStep.Welcome
+                                        },
+                                    )
+                                    PillButton(
+                                        text = "Create profile",
+                                        icon = NitrogenIcons.Check,
+                                        height = 54.dp,
+                                        modifier =
+                                            Modifier.weight(1.4f),
+                                        onClick = {
+                                            val validation =
+                                                sshForm
+                                                    .validationError()
+                                            if (validation != null) {
+                                                error = validation
+                                            } else if (
+                                                viewModel
+                                                    .createSshProfile(
+                                                        sshForm.build(),
+                                                    )
+                                            ) {
+                                                onDisconnect()
+                                                succeed(
+                                                    sshForm.build().name,
+                                                )
+                                            } else {
+                                                error =
+                                                    "Could not create " +
+                                                        "the SSH profile."
                                             }
                                         },
                                     )
@@ -11018,6 +11233,7 @@ private fun WizardWelcome(
     onManual: () -> Unit,
     onOpenVpnPaste: () -> Unit,
     onDefaultServers: () -> Unit = {},
+    onSsh: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
@@ -11069,8 +11285,8 @@ private fun WizardWelcome(
             )
             Text(
                 "Nitrogen ships with no default profile. Add your " +
-                    "own — a DNS tunnel profile, or your own " +
-                    "OpenVPN .ovpn config.",
+                    "own — DNS tunnel, OpenVPN, or SSH in any " +
+                    "mode (proxy, payload, SSL, WS, SlowDNS).",
                 style = MaterialTheme.typography.bodyMedium,
                 color = heroForeground().copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
@@ -11124,6 +11340,19 @@ private fun WizardWelcome(
             },
             modifier = Modifier.weight(1f),
         )
+        FilterChip(
+            selected = profileType == ProfileType.SSH,
+            onClick = { onProfileType(ProfileType.SSH) },
+            label = { Text("SSH") },
+            leadingIcon = {
+                Icon(
+                    NitrogenIcons.Lock,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            modifier = Modifier.weight(1f),
+        )
     }
     if (profileType == ProfileType.DNS) {
         WizardChoiceCard(
@@ -11141,6 +11370,33 @@ private fun WizardWelcome(
                 "key, then quick-pick resolver and record types.",
             index = 1,
             onClick = onManual,
+        )
+    } else if (profileType == ProfileType.SSH) {
+        WizardChoiceCard(
+            icon = NitrogenIcons.Lock,
+            title = "Add SSH server",
+            body = "Any host, any port. Direct, HTTP proxy, " +
+                "payload (101), SOCKS, SSL/SNI, WebSocket, " +
+                "SlowDNS, udpgw — password or private key.",
+            index = 0,
+            onClick = onSsh,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Import,
+            title = "Import .nit profile",
+            body = "Pick a profile file. Locked SSH profiles " +
+                "stay hidden and connect-only, exactly as " +
+                "exported.",
+            index = 1,
+            onClick = onImport,
+        )
+        WizardChoiceCard(
+            icon = NitrogenIcons.Globe,
+            title = "Default servers",
+            body = "Panel SSH servers, when published, " +
+                "connect in one tap from Servers.",
+            index = 2,
+            onClick = onDefaultServers,
         )
     } else {
         WizardChoiceCard(

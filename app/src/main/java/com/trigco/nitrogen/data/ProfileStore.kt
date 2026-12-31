@@ -15,6 +15,7 @@ import com.trigco.nitrogen.model.Resolvers
 import com.trigco.nitrogen.model.ProfileLibrary
 import com.trigco.nitrogen.model.ProfileMigration
 import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.SshMode
 import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
@@ -288,6 +289,27 @@ class ProfileStore(context: Context) {
             )
             .put("ovpnDnsOverride", profile.ovpnDnsOverride)
             .put("ovpnMtu", profile.ovpnMtu)
+            .put("sshMode", profile.sshMode.name)
+            .put("sshHost", CredentialCipher.encrypt(profile.sshHost))
+            .put("sshPort", profile.sshPort)
+            .put("sshUsername", CredentialCipher.encrypt(profile.sshUsername))
+            .put("sshPassword", CredentialCipher.encrypt(profile.sshPassword))
+            .put("sshPrivateKey", CredentialCipher.encrypt(profile.sshPrivateKey))
+            .put("sshKeyPassphrase", CredentialCipher.encrypt(profile.sshKeyPassphrase))
+            .put("sshHostKeyFingerprint", profile.sshHostKeyFingerprint)
+            .put("sshProxyHost", CredentialCipher.encrypt(profile.sshProxyHost))
+            .put("sshProxyPort", profile.sshProxyPort)
+            .put("sshProxyUsername", profile.sshProxyUsername)
+            .put("sshProxyPassword", CredentialCipher.encrypt(profile.sshProxyPassword))
+            .put("sshPayload", CredentialCipher.encrypt(profile.sshPayload))
+            .put("sshSni", profile.sshSni)
+            .put("sshWsHost", profile.sshWsHost)
+            .put("sshWsPath", profile.sshWsPath)
+            .put("sshDnsDomain", CredentialCipher.encrypt(profile.sshDnsDomain))
+            .put("sshDnsPublicKey", CredentialCipher.encrypt(profile.sshDnsPublicKey))
+            .put("sshDnsResolver", profile.sshDnsResolver)
+            .put("sshUdpgwPort", profile.sshUdpgwPort)
+            .put("sshConnections", profile.sshConnections)
 
     private fun decodeLibrary(json: String, activeId: String): ProfileLibrary? =
         try {
@@ -361,6 +383,29 @@ class ProfileStore(context: Context) {
             ),
             ovpnDnsOverride = obj.optString("ovpnDnsOverride"),
             ovpnMtu = obj.optInt("ovpnMtu", 0),
+            sshMode = enumOrDefault(
+                obj.optString("sshMode"), SshMode.DIRECT,
+            ),
+            sshHost = CredentialCipher.decrypt(obj.optString("sshHost")),
+            sshPort = obj.optInt("sshPort", 22).coerceIn(1, 65535),
+            sshUsername = CredentialCipher.decrypt(obj.optString("sshUsername")),
+            sshPassword = CredentialCipher.decrypt(obj.optString("sshPassword")),
+            sshPrivateKey = CredentialCipher.decrypt(obj.optString("sshPrivateKey")),
+            sshKeyPassphrase = CredentialCipher.decrypt(obj.optString("sshKeyPassphrase")),
+            sshHostKeyFingerprint = obj.optString("sshHostKeyFingerprint"),
+            sshProxyHost = CredentialCipher.decrypt(obj.optString("sshProxyHost")),
+            sshProxyPort = obj.optInt("sshProxyPort", 0),
+            sshProxyUsername = obj.optString("sshProxyUsername"),
+            sshProxyPassword = CredentialCipher.decrypt(obj.optString("sshProxyPassword")),
+            sshPayload = CredentialCipher.decrypt(obj.optString("sshPayload")),
+            sshSni = obj.optString("sshSni"),
+            sshWsHost = obj.optString("sshWsHost"),
+            sshWsPath = obj.optString("sshWsPath"),
+            sshDnsDomain = CredentialCipher.decrypt(obj.optString("sshDnsDomain")),
+            sshDnsPublicKey = CredentialCipher.decrypt(obj.optString("sshDnsPublicKey")),
+            sshDnsResolver = obj.optString("sshDnsResolver"),
+            sshUdpgwPort = obj.optInt("sshUdpgwPort", 0),
+            sshConnections = obj.optInt("sshConnections", 1),
         )
     }
 

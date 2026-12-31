@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -166,6 +167,9 @@ object UsageReporter {
      * diagnostics totals. Null when no counters exist.
      */
     private fun currentCounters(): Triple<String, Long, Long>? {
+        NitrogenVpnService.sshByteTotals()?.let { (down, up) ->
+            return Triple("ssh", up, down)
+        }
         NitrogenVpnService.ovpnByteTotals()?.let { (down, up) ->
             return Triple("ovpn", up, down)
         }
@@ -208,6 +212,10 @@ object UsageReporter {
         } ?: return
         val sentUp = snapshot.up
         val sentDown = snapshot.down
+        // Direct-message read acks ride the usage POST too, so
+        // the panel flips to Read even if the immediate ack on
+        // dismiss failed offline.
+        val readIds = DefaultServers.pendingReadMessageIds(context)
         val ts = System.currentTimeMillis() / 1000
         val body = JSONObject()
             .put("hwid", hwid)
@@ -222,6 +230,7 @@ object UsageReporter {
             .put("model", Build.MODEL ?: "")
             .put("manufacturer", Build.MANUFACTURER ?: "")
             .put("android", Build.VERSION.RELEASE ?: "")
+            .put("readMessageIds", JSONArray(readIds))
             .toString()
         val ok = try {
             val conn = URL(USAGE_URL).openConnection()
@@ -246,6 +255,7 @@ object UsageReporter {
             false
         }
         if (!ok) return
+        DefaultServers.clearReadMessageAcks(context, readIds)
         synchronized(lock) {
             val prefs = prefs(context)
             prefs.edit()

@@ -1,6 +1,8 @@
 package com.trigco.nitrogen.ui
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,11 +61,13 @@ import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.DefaultServers
 import com.trigco.nitrogen.data.PanelAnnouncement
+import com.trigco.nitrogen.data.PanelDeviceMessage
 import com.trigco.nitrogen.model.ProfileIcons
 import com.trigco.nitrogen.ui.theme.LocalPresetPersonality
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -84,12 +89,32 @@ fun AnnouncementHost(
 ) {
     val context = LocalContext.current
     val queue = remember { mutableStateListOf<PanelAnnouncement>() }
+    // Custom messages for this device show before announcements,
+    // one sheet at a time across both queues.
+    val msgQueue = remember {
+        mutableStateListOf<PanelDeviceMessage>()
+    }
     val sessionShown = remember { mutableSetOf<String>() }
+    val msgSessionShown = remember { mutableSetOf<String>() }
+    val scope = rememberCoroutineScope()
     var cycleTotal by remember { mutableIntStateOf(0) }
     var latestConfigVersion by remember { mutableIntStateOf(0) }
 
     fun enqueue(list: DefaultServerList?) {
         list ?: return
+        // Panel-deleted messages vanish even from the queue.
+        if (list.revokedDeviceMessageIds.isNotEmpty()) {
+            msgQueue.removeAll {
+                it.id in list.revokedDeviceMessageIds
+            }
+        }
+        val eligibleMsgs = DefaultServers.deviceMessageQueue(
+            list,
+            DefaultServers.deviceMessageReadIds(context),
+            msgSessionShown,
+        )
+        eligibleMsgs.forEach { msgSessionShown += it.id }
+        msgQueue.addAll(eligibleMsgs)
         latestConfigVersion =
             maxOf(latestConfigVersion, list.configVersion)
         val (stored, dismissed) =
@@ -112,6 +137,10 @@ fun AnnouncementHost(
     }
 
     LaunchedEffect(Unit) {
+        // Delivered/read acks queued offline reach the panel now.
+        withContext(Dispatchers.IO) {
+            DefaultServers.flushDeviceMessageAcks(context)
+        }
         val cached = withContext(Dispatchers.IO) {
             DefaultServers.loadCache(context)
         }
@@ -125,6 +154,43 @@ fun AnnouncementHost(
         fresh?.let(onList)
     }
     LaunchedEffect(feed) { enqueue(feed) }
+
+    val currentMsg = msgQueue.firstOrNull()
+    // Delivered is marked panel-side on the fetch that carried
+    // the message; read is acked on dismiss (below).
+    if (currentMsg != null) {
+        if (!enabled) return
+        fun dismissMsg() {
+            // Swipe/Got it/action all count as read: the user
+            // saw the sheet. Local read-set suppresses re-show
+            // while the ack is in flight.
+            DefaultServers.rememberDeviceMessageRead(
+                context, currentMsg.id, currentMsg.showOnce,
+            )
+            msgQueue.removeAt(0)
+            scope.launch(Dispatchers.IO) {
+                    DefaultServers.flushDeviceMessageAcks(context)
+                }
+        }
+        key(currentMsg.id) {
+            DeviceMessageSheet(
+                msg = currentMsg,
+                onDismiss = ::dismissMsg,
+                onAction = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(currentMsg.actionUrl),
+                            ),
+                        )
+                    }
+                    dismissMsg()
+                },
+            )
+        }
+        return
+    }
 
     val current = queue.firstOrNull() ?: return
     if (!enabled) return
@@ -155,6 +221,150 @@ fun AnnouncementHost(
                 onViewServers()
             },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeviceMessageSheet(
+    msg: PanelDeviceMessage,
+    onDismiss: () -> Unit,
+    onAction: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val sheetMaxHeight =
+        (LocalConfiguration.current.screenHeightDp * 0.92f).dp
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+        ),
+        shape = RoundedCornerShape(
+            topStart = LocalPresetPersonality.current.cardRadius(32.dp),
+            topEnd = LocalPresetPersonality.current.cardRadius(32.dp),
+        ),
+        containerColor = colors.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = sheetMaxHeight)
+                .padding(horizontal = 24.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(colors.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        NitrogenIcons.Message,
+                        contentDescription = null,
+                        tint = colors.onPrimaryContainer,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = colors.primaryContainer,
+                    contentColor = colors.onPrimaryContainer,
+                ) {
+                    Row(
+                        Modifier.padding(
+                            horizontal = 10.dp, vertical = 5.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            NitrogenIcons.Message,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            "Message for you",
+                            style = MaterialTheme.typography
+                                .labelMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    msg.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                if (msg.body.isNotBlank()) {
+                    Text(
+                        msg.body,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            if (msg.actionUrl.isNotBlank()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Text(
+                            "Got it",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Button(
+                        onClick = onAction,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Text(
+                            msg.actionLabel.ifBlank { "Open" },
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Icon(
+                        NitrogenIcons.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Got it", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 

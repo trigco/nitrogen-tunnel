@@ -35,7 +35,7 @@ android {
         // (arm32=411, arm64=412 for v0.8.30). Next release: bump base
         // by 1 and versionName.
         // CI passes -Pabi=...; default is arm64-v8a.
-        val baseVersionCode = 70
+        val baseVersionCode = 71
         val abi = project.findProperty("abi") as String? ?: "arm64-v8a"
         val abiDigit = when (abi) {
             "armeabi-v7a" -> 1
@@ -45,7 +45,7 @@ android {
             )
         }
         versionCode = baseVersionCode * 10 + abiDigit
-        versionName = "0.8.59"
+        versionName = "0.8.60"
         buildConfigField("String", "ABI", "\"$abi\"")
         ndk {
             abiFilters += abi
@@ -186,5 +186,10 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.core.splashscreen)
     implementation("com.google.android.play:integrity:1.4.0")
+    // SSH engine (Kotlin): JSch mwiede fork, zero transitive
+    // deps, ~0.22 MB compressed dex. Ed25519 comes from our
+    // pure-Kotlin provider (Android has no Java-15 EdDSA and
+    // BouncyCastle would cost multi-MB).
+    implementation("com.github.mwiede:jsch:2.28.10")
     testImplementation(libs.junit)
 }

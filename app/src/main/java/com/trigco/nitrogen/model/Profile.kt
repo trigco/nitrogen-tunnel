@@ -3,8 +3,42 @@ package com.trigco.nitrogen.model
 enum class Transport { UDP, TCP, DOH, DOT }
 enum class TunnelMode { SOCKS, VPN }
 
-/** Profile kind: proven DNS tunnel, or user-config OpenVPN (v0.8.48). */
-enum class ProfileType { DNS, OPENVPN }
+/** Profile kind: proven DNS tunnel, user-config OpenVPN
+ *  (v0.8.48), or SSH (Kotlin/JSch engine). */
+enum class ProfileType { DNS, OPENVPN, SSH }
+
+/**
+ * How an SSH profile reaches its server (any host, any port).
+ * Every mode ends in a raw byte stream the SSH handshake runs
+ * over; see SshDialer for the chain each mode builds.
+ */
+enum class SshMode {
+    /** Straight TCP to host:port. */
+    DIRECT,
+    /** Payload sent straight to the server, then SSH banner. */
+    DIRECT_PAYLOAD,
+    /** HTTP proxy CONNECT (payload empty). */
+    HTTP_PROXY,
+    /** HTTP proxy + custom payload (incl. 101 Switching
+     *  Protocols style payloads; 200/101 both accepted). */
+    HTTP_PROXY_PAYLOAD,
+    SOCKS5_PROXY,
+    SOCKS4_PROXY,
+    /** TLS wrap (SNI) straight to proxy/server; optional
+     *  payload inside the TLS before SSH. */
+    SSL_SNI,
+    /** HTTP proxy/payload first, then TLS+SNI inside it. */
+    PROXY_SNI,
+    /** WebSocket upgrade over plain HTTP (Host + path). */
+    WS,
+    /** WebSocket over TLS (SNI + Host + path). */
+    WS_TLS,
+    /** WS/WS-TLS reached through HTTP proxy + payload. */
+    WS_PROXY,
+    /** SSH carried by the user's own DNS tunnel profile
+     *  (SlowDNS): Go DNS core SOCKS -> SSH -> local SOCKS. */
+    SLOWDNS,
+}
 
 /**
  * How an OpenVPN profile reaches its server. Everything except
@@ -150,28 +184,81 @@ data class TunnelProfile(
     val ovpnDnsOverride: String = "",
     /** TUN MTU override; 0 = config/server value. */
     val ovpnMtu: Int = 0,
+    // ---- SSH ----------------------------------------------------------
+    // Flat-with-defaults like OpenVPN: old saved/.nit profiles
+    // decode as non-SSH with empty SSH fields. Any host, any port.
+    val sshMode: SshMode = SshMode.DIRECT,
+    val sshHost: String = "",
+    val sshPort: Int = 22,
+    val sshUsername: String = "",
+    /** Password auth (also keyboard-interactive fallback). */
+    val sshPassword: String = "",
+    /** Private key text (OpenSSH/PEM: RSA, ECDSA, Ed25519). */
+    val sshPrivateKey: String = "",
+    val sshKeyPassphrase: String = "",
+    /** Pinned host-key fingerprint "SHA256:..." or hex MD5;
+     *  "" = trust on first use, then pin what was seen. */
+    val sshHostKeyFingerprint: String = "",
+    val sshProxyHost: String = "",
+    val sshProxyPort: Int = 0,
+    val sshProxyUsername: String = "",
+    val sshProxyPassword: String = "",
+    /** Payload template ([host]/[crlf]/[split] placeholders). */
+    val sshPayload: String = "",
+    /** TLS SNI for SSL_SNI / PROXY_SNI / WS_TLS. */
+    val sshSni: String = "",
+    /** WebSocket Host header; "" = sshHost. */
+    val sshWsHost: String = "",
+    /** WebSocket path; "" = "/". */
+    val sshWsPath: String = "",
+    /** SlowDNS: DNS tunnel credential carrying the SSH stream. */
+    val sshDnsDomain: String = "",
+    val sshDnsPublicKey: String = "",
+    val sshDnsResolver: String = "",
+    /** UDP gateway (badvpn-udpgw on server loopback, reached
+     *  through an SSH channel); 0 = off, DNS-over-TCP only. */
+    val sshUdpgwPort: Int = 0,
+    /** Parallel SSH connections striping channels: 1, 2 or 4. */
+    val sshConnections: Int = 1,
 ) {
     val isOpenVpn: Boolean get() = profileType == ProfileType.OPENVPN
+    val isSsh: Boolean get() = profileType == ProfileType.SSH
 
     /** Ephemeral default-server slot (OpenVPN or DNS): locked,
      * hidden from My Profiles, never exportable. */
     val isDefaultEphemeral: Boolean
         get() = serverProfileId == "default-ovpn" ||
-            serverProfileId == "default-dns"
+            serverProfileId == "default-dns" ||
+            serverProfileId == "default-ssh"
 
     /** Library kind pill label; locked details stay hidden. */
     val kindLabel: String
         get() = when {
-            serverProfileId.isNotEmpty() ->
-                if (isOpenVpn) "Locked · OpenVPN" else "Locked · server"
-            locked -> if (isOpenVpn) "Locked · OpenVPN" else "Locked"
+            serverProfileId.isNotEmpty() -> when {
+                isOpenVpn -> "Locked · OpenVPN"
+                isSsh -> "Locked · SSH"
+                else -> "Locked · server"
+            }
+            locked -> when {
+                isOpenVpn -> "Locked · OpenVPN"
+                isSsh -> "Locked · SSH"
+                else -> "Locked"
+            }
             isOpenVpn -> "OpenVPN"
+            isSsh -> "SSH"
             else -> "Plain"
         }
 
     /** Credentials look usable for this profile type. */
     val hasUsableCredentials: Boolean
-        get() = if (isOpenVpn) {
+        get() = if (isSsh) {
+            sshHost.isNotBlank() && sshHost.none { it.isWhitespace() } &&
+                sshPort in 1..65535 && sshUsername.isNotBlank() &&
+                (sshPassword.isNotEmpty() || sshPrivateKey.isNotBlank()) &&
+                (sshMode != SshMode.SLOWDNS ||
+                    (sshDnsDomain.isNotBlank() &&
+                        isValidPublicKey(sshDnsPublicKey)))
+        } else if (isOpenVpn) {
             ovpnConfig.isNotBlank() &&
                 ovpnConfig.lineSequence().any {
                     it.trimStart().startsWith("remote ") ||
@@ -330,6 +417,7 @@ object ProfileMigration {
 
     fun isUntouchedFactory(profile: TunnelProfile): Boolean =
         !profile.isOpenVpn &&
+            !profile.isSsh &&
             !profile.locked &&
             profile.serverProfileId.isEmpty() &&
             !profile.profileCustomized &&

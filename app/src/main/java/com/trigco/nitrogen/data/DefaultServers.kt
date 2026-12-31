@@ -95,6 +95,38 @@ data class PanelAnnouncement(
     }
 }
 
+/**
+ * Custom message for THIS device only (panel Users -> Message),
+ * one entry of payload `directMessages[]`:
+ * {id,title,body,icon,type,direct,configVersion,showOnce,
+ * expiry,enabled,createdAt}. The worker filters by deviceHash
+ * server-side, so another device's message never reaches this
+ * payload, and mirrors the same rows into `announcements[]` so
+ * older builds still show the sheet — this build dedupes by id
+ * and shows the dedicated message sheet instead. [createdAt] is
+ * epoch ms (panel Date.now()). Delivered is marked panel-side
+ * on the fetch that carries it; read is reported back as
+ * `readMessageIds` on the signed usage POST (see
+ * [DefaultServers.ackDeviceMessageRead]).
+ */
+data class PanelDeviceMessage(
+    val id: String,
+    val title: String,
+    val body: String = "",
+    val actionLabel: String = "",
+    val actionUrl: String = "",
+    val createdAt: Long = 0L,
+    val expiry: String = "",
+    val icon: String = "shield-flag",
+    val type: String = "message",
+    val showOnce: Boolean = true,
+) {
+    fun isExpired(nowMs: Long): Boolean {
+        val expiryMs = parseAnnouncementExpiry(expiry)
+        return expiryMs > 0L && nowMs >= expiryMs
+    }
+}
+
 fun parseAnnouncementExpiry(raw: String?): Long {
     val value = raw?.trim().orEmpty()
     if (value.isEmpty() || value.equals("null", true)) return 0L
@@ -332,6 +364,39 @@ data class DefaultDnsProfile(
     val recordTypes: List<String> = emptyList(),
 )
 
+/**
+ * Default SSH profile from the panel payload (`sshProfiles[]`).
+ * Host/user/credential/payload are connect-only secrets: the UI
+ * shows icon, name, description and mode label only.
+ */
+data class DefaultSshProfile(
+    val id: String,
+    val name: String,
+    val description: String,
+    val icon: String,
+    val mode: String,
+    val host: String,
+    val port: Int,
+    val username: String,
+    val password: String,
+    val privateKey: String = "",
+    val keyPassphrase: String = "",
+    val hostKeyFingerprint: String = "",
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
+    val proxyUsername: String = "",
+    val proxyPassword: String = "",
+    val payload: String = "",
+    val sni: String = "",
+    val wsHost: String = "",
+    val wsPath: String = "",
+    val dnsDomain: String = "",
+    val dnsPublicKey: String = "",
+    val dnsResolver: String = "",
+    val udpgwPort: Int = 0,
+    val connections: Int = 1,
+)
+
 data class DefaultServerList(
     val version: Int,
     val servers: List<DefaultServer>,
@@ -342,8 +407,13 @@ data class DefaultServerList(
     /** Panel config version; bumped on every panel publish. */
     val configVersion: Int = 1,
     val announcements: List<PanelAnnouncement> = emptyList(),
+    /** Unread custom messages for this device only. */
+    val deviceMessages: List<PanelDeviceMessage> = emptyList(),
+    /** Panel-deleted message ids: suppress any cached copy. */
+    val revokedDeviceMessageIds: List<String> = emptyList(),
     val autoPool: AutoPoolConfig = AutoPoolConfig(),
     val dnsProfiles: List<DefaultDnsProfile> = emptyList(),
+    val sshProfiles: List<DefaultSshProfile> = emptyList(),
     /** Panel subscription for this device; null = unassigned. */
     val subscription: PanelSubscription? = null,
     /** When this payload was fetched; 0 = unknown-age cache. */
@@ -557,6 +627,21 @@ object DefaultServers {
                             .put("expiry", a.expiry)
                             .put("enabled", a.enabled)) }
                 })
+                .put("directMessages", JSONArray().also { ja ->
+                    list.deviceMessages.forEach { m -> ja.put(
+                        JSONObject().put("id", m.id)
+                            .put("title", m.title)
+                            .put("body", m.body)
+                            .put("actionLabel", m.actionLabel)
+                            .put("actionUrl", m.actionUrl)
+                            .put("createdAt", m.createdAt)
+                            .put("expiry", m.expiry)
+                            .put("icon", m.icon)
+                            .put("type", m.type)
+                            .put("showOnce", m.showOnce)) }
+                })
+                .put("revokedDeviceMessageIds",
+                    JSONArray(list.revokedDeviceMessageIds))
                 .put("autoPool", JSONObject()
                     .put("enabled", list.autoPool.enabled)
                     .put("strategy", list.autoPool.strategy.name)
@@ -564,6 +649,34 @@ object DefaultServers {
                     .put("healthCheckSeconds",
                         list.autoPool.healthCheckSeconds))
                 .put("dnsProfiles", dnsArr)
+                .put("sshProfiles", JSONArray().also { ja ->
+                    list.sshProfiles.forEach { sp -> ja.put(
+                        JSONObject().put("id", sp.id)
+                            .put("name", sp.name)
+                            .put("description", sp.description)
+                            .put("icon", sp.icon)
+                            .put("mode", sp.mode)
+                            .put("host", sp.host)
+                            .put("port", sp.port)
+                            .put("username", sp.username)
+                            .put("password", sp.password)
+                            .put("privateKey", sp.privateKey)
+                            .put("keyPassphrase", sp.keyPassphrase)
+                            .put("hostKeyFingerprint", sp.hostKeyFingerprint)
+                            .put("proxyHost", sp.proxyHost)
+                            .put("proxyPort", sp.proxyPort)
+                            .put("proxyUsername", sp.proxyUsername)
+                            .put("proxyPassword", sp.proxyPassword)
+                            .put("payload", sp.payload)
+                            .put("sni", sp.sni)
+                            .put("wsHost", sp.wsHost)
+                            .put("wsPath", sp.wsPath)
+                            .put("dnsDomain", sp.dnsDomain)
+                            .put("dnsPublicKey", sp.dnsPublicKey)
+                            .put("dnsResolver", sp.dnsResolver)
+                            .put("udpgwPort", sp.udpgwPort)
+                            .put("connections", sp.connections)) }
+                })
                 .put("subscription", list.subscription?.let { sub ->
                     JSONObject().put("banned", sub.banned)
                         .put("disabled", sub.disabled)
@@ -629,6 +742,15 @@ object DefaultServers {
                 )
             }
         }
+        val deviceMessages = parseDeviceMessages(root)
+        val directIds = deviceMessages.map { it.id }.toSet()
+        val revokedIds = ArrayList<String>()
+        root.optJSONArray("revokedDeviceMessageIds")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optString(i).trim()
+                    .takeIf { it.isNotEmpty() }?.let { revokedIds += it }
+            }
+        }
         val poolObj = root.optJSONObject("autoPool")
         val autoPool = if (poolObj == null) {
             AutoPoolConfig()
@@ -663,12 +785,23 @@ object DefaultServers {
                 altCred?.optString("password").orEmpty(),
             password = if (blocked) "" else root.optString("password"),
             configVersion = root.optInt("configVersion", 1),
-            announcements = announcements,
+            announcements = announcements.filter {
+                it.id !in directIds
+            },
+            // Kept even when banned/disabled: the message may be
+            // the explanation (servers/credentials stay purged).
+            deviceMessages = deviceMessages,
+            revokedDeviceMessageIds = revokedIds,
             autoPool = autoPool,
             dnsProfiles = if (blocked) {
                 emptyList()
             } else {
                 parseDnsProfiles(root)
+            },
+            sshProfiles = if (blocked) {
+                emptyList()
+            } else {
+                parseSshProfiles(root)
             },
             subscription = subscription,
             fetchedAtMs = root.optLong("fetchedAtMs", 0L),
@@ -793,6 +926,182 @@ object DefaultServers {
         }
     }
 
+    private fun parseDeviceMessages(
+        root: JSONObject,
+    ): List<PanelDeviceMessage> {
+        val arr = root.optJSONArray("directMessages")
+            ?: root.optJSONArray("deviceMessages")
+            ?: return emptyList()
+        val out = ArrayList<PanelDeviceMessage>()
+        val seen = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val id = m.optString("id").trim()
+            val title = m.optString("title").trim()
+            if (id.isEmpty() || title.isEmpty() ||
+                !seen.add(id)
+            ) {
+                continue
+            }
+            val url = m.optString("actionUrl").trim()
+            val safeUrl = if (url.startsWith("https://") &&
+                url.length <= 500
+            ) {
+                url
+            } else {
+                ""
+            }
+            out += PanelDeviceMessage(
+                id = id,
+                title = title.take(120),
+                body = m.optString("body").take(2000),
+                actionLabel = if (safeUrl.isEmpty()) {
+                    ""
+                } else {
+                    m.optString("actionLabel").trim().take(40)
+                        .ifBlank { "Open" }
+                },
+                actionUrl = safeUrl,
+                createdAt = m.optLong("createdAt", 0L),
+                expiry = m.optString("expiry"),
+                icon = m.optString("icon", "shield-flag"),
+                type = m.optString("type", "message"),
+                showOnce = m.optBoolean("showOnce", true),
+            )
+        }
+        return out.sortedBy { it.createdAt }
+    }
+
+    /**
+     * Eligible device messages in payload order: not expired,
+     * not revoked panel-side, not already read on this device,
+     * not already shown this session. Pure; unit-tested.
+     */
+    fun deviceMessageQueue(
+        list: DefaultServerList,
+        readIds: Set<String>,
+        sessionShownIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<PanelDeviceMessage> {
+        val revoked = list.revokedDeviceMessageIds.toSet()
+        return list.deviceMessages.filter { m ->
+            m.title.isNotBlank() && !m.isExpired(nowMs) &&
+                m.id !in revoked &&
+                (!m.showOnce || m.id !in readIds) &&
+                m.id !in sessionShownIds
+        }
+    }
+
+    // ---- device-message read-state + ack outbox ----
+    // Read ids persist locally so a message never re-shows while
+    // its read ack is still in flight; pending acks persist so
+    // delivered/read reaches the panel after an offline dismiss
+    // or an app kill. Read supersedes a queued delivered.
+
+    private fun msgPrefs(context: Context) =
+        context.getSharedPreferences("panel_device_msg", 0)
+
+    fun deviceMessageReadIds(context: Context): Set<String> =
+        (msgPrefs(context).getStringSet("read_ids", emptySet())
+            ?: emptySet()).toSet()
+
+    fun rememberDeviceMessageRead(
+        context: Context, id: String, showOnce: Boolean = true,
+    ) {
+        if (showOnce) {
+            val prefs = msgPrefs(context)
+            val ids = (prefs.getStringSet("read_ids", emptySet())
+                ?: emptySet()).toMutableSet()
+            ids += id
+            prefs.edit()
+                .putStringSet(
+                    "read_ids", ids.toList().takeLast(100).toSet(),
+                )
+                .apply()
+        }
+        queueDeviceMessageAck(context, id, "read")
+    }
+
+    /** Read ids still owed to the panel (usage POST payload). */
+    fun pendingReadMessageIds(context: Context): List<String> =
+        (msgPrefs(context).getStringSet("pending_acks", emptySet())
+            ?: emptySet())
+            .filter { it.endsWith(":read") }
+            .map { it.removeSuffix(":read") }
+
+    fun clearReadMessageAcks(
+        context: Context, ids: Collection<String>,
+    ) {
+        if (ids.isEmpty()) return
+        val prefs = msgPrefs(context)
+        val left = (prefs.getStringSet("pending_acks", emptySet())
+            ?: emptySet()).toMutableSet()
+        ids.forEach { left.remove("$it:read") }
+        prefs.edit().putStringSet("pending_acks", left).apply()
+    }
+
+    fun queueDeviceMessageAck(
+        context: Context, id: String, status: String,
+    ) {
+        val prefs = msgPrefs(context)
+        val pending = (prefs.getStringSet("pending_acks", emptySet())
+            ?: emptySet()).toMutableSet()
+        if (status == "read") pending.remove("$id:delivered")
+        if ("$id:read" !in pending) pending += "$id:$status"
+        prefs.edit().putStringSet("pending_acks", pending).apply()
+    }
+
+    /**
+     * Blocking; call on IO. Reports read ids on the signed
+     * usage POST — the panel's read channel for direct
+     * messages (`readMessageIds`, same HMAC as usage). Zero
+     * deltas: counters are untouched. True when recorded.
+     */
+    fun ackDeviceMessageRead(
+        context: Context, ids: List<String>,
+    ): Boolean {
+        if (ids.isEmpty()) return true
+        val hwid = DeviceHwid.current(context)
+        if (hwid.isBlank()) return false
+        val ts = System.currentTimeMillis() / 1000
+        val body = JSONObject().put("hwid", hwid).put("ts", ts)
+            .put("sig", hmacHex(hwid, ts))
+            .put("up", 0).put("down", 0)
+            .put("readMessageIds", JSONArray(ids))
+            .toString()
+        return try {
+            val conn = URL(
+                "https://apk.nitrogen.bond/usage.json",
+            ).openConnection() as HttpURLConnection
+            conn.connectTimeout = 12_000
+            conn.readTimeout = 20_000
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("User-Agent", "NitrogenTunnel")
+            conn.setRequestProperty(
+                "Content-Type", "application/json",
+            )
+            try {
+                conn.outputStream.use {
+                    it.write(body.toByteArray(Charsets.UTF_8))
+                }
+                conn.responseCode == 200
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Blocking; call on IO. Flushes the persisted ack outbox. */
+    fun flushDeviceMessageAcks(context: Context) {
+        val ids = pendingReadMessageIds(context)
+        if (ids.isNotEmpty() && ackDeviceMessageRead(context, ids)) {
+            clearReadMessageAcks(context, ids)
+        }
+    }
+
     /**
      * Panel `dnsProfiles[]`: tolerant of field naming
      * (name/title, description/desc, publicKey/key, records as
@@ -840,6 +1149,89 @@ object DefaultServers {
                 publicKey = key,
                 resolver = first("resolver"),
                 recordTypes = records.distinct(),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Panel `sshProfiles[]`: locked SSH servers. Tolerant key
+     * spellings like dnsProfiles; entries without host/user or
+     * any credential are dropped, never shown half-usable.
+     */
+    private fun parseSshProfiles(
+        root: JSONObject,
+    ): List<DefaultSshProfile> {
+        val arr = root.optJSONArray("sshProfiles")
+            ?: root.optJSONArray("ssh_profiles")
+            ?: return emptyList()
+        val out = ArrayList<DefaultSshProfile>(arr.length())
+        for (i in 0 until arr.length()) {
+            val d = arr.optJSONObject(i) ?: continue
+            fun first(vararg keys: String): String =
+                keys.firstNotNullOfOrNull { k ->
+                    d.optString(k).takeIf { it.isNotBlank() }
+                }.orEmpty()
+            fun num(vararg keys: String): Int =
+                keys.firstNotNullOfOrNull { k ->
+                    d.optInt(k, 0).takeIf { it != 0 }
+                } ?: 0
+            val host = first("host", "server", "address").trim()
+            val username = first("username", "user").trim()
+            val password = first("password", "pass")
+            val privateKey = first("privateKey", "private_key", "key")
+            if (host.isEmpty() || username.isEmpty() ||
+                (password.isEmpty() && privateKey.isBlank())
+            ) {
+                continue
+            }
+            val proxy = d.optJSONObject("proxy")
+            out += DefaultSshProfile(
+                id = first("id").ifEmpty { "ssh-$i" },
+                name = first("name", "title").ifEmpty { "SSH server" },
+                description = first(
+                    "description", "desc", "subtitle",
+                ),
+                icon = first("icon"),
+                mode = first("mode").ifEmpty { "DIRECT" },
+                host = host,
+                port = num("port").takeIf { it in 1..65535 } ?: 22,
+                username = username,
+                password = password,
+                privateKey = privateKey,
+                keyPassphrase = first(
+                    "keyPassphrase", "passphrase",
+                ),
+                hostKeyFingerprint = first(
+                    "hostKeyFingerprint", "fingerprint",
+                    "host_key_fingerprint",
+                ).trim(),
+                proxyHost = first("proxyHost", "proxy_host")
+                    .ifEmpty { proxy?.optString("host").orEmpty() }
+                    .trim(),
+                proxyPort = num("proxyPort", "proxy_port")
+                    .takeIf { it in 1..65535 }
+                    ?: proxy?.optInt("port", 0) ?: 0,
+                proxyUsername = first(
+                    "proxyUsername", "proxy_username",
+                ),
+                proxyPassword = first(
+                    "proxyPassword", "proxy_password",
+                ),
+                payload = first("payload"),
+                sni = first("sni").trim(),
+                wsHost = first("wsHost", "ws_host").trim(),
+                wsPath = first("wsPath", "ws_path").trim(),
+                dnsDomain = first("dnsDomain", "dns_domain").trim(),
+                dnsPublicKey = first(
+                    "dnsPublicKey", "dns_public_key",
+                ).trim(),
+                dnsResolver = first("dnsResolver", "dns_resolver")
+                    .trim(),
+                udpgwPort = num("udpgwPort", "udpgw_port")
+                    .coerceIn(0, 65535),
+                connections = num("connections")
+                    .takeIf { it == 2 || it == 4 } ?: 1,
             )
         }
         return out

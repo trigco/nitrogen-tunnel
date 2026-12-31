@@ -6,3 +6,11 @@
 -keep class net.openvpn.** { *; }
 -dontwarn net.openvpn.**
 -dontwarn com.tim.openvpn.**
+
+# SSH (JSch): algorithms are instantiated by class-name
+# strings from config, and our Ed25519 providers are
+# registered the same way — keep both reachable.
+-keep class com.jcraft.jsch.** { *; }
+-keep class com.trigco.nitrogen.core.NitrogenSignatureEd25519 { *; }
+-keep class com.trigco.nitrogen.core.NitrogenKeyPairGenEd25519 { *; }
+-dontwarn com.jcraft.jsch.**

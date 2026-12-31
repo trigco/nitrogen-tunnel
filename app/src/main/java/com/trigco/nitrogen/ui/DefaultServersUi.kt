@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.data.DefaultDnsProfile
+import com.trigco.nitrogen.data.DefaultSshProfile
 import com.trigco.nitrogen.data.DefaultServer
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.AutoPoolSelector
@@ -130,6 +131,7 @@ fun DefaultServersScreen(
         DefaultServerList, DefaultConnectOptions, Map<String, Int>,
     ) -> Unit = { _, _, _ -> },
     onConnectDns: (DefaultDnsProfile) -> Unit = {},
+    onConnectSsh: (DefaultSshProfile) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -394,11 +396,29 @@ fun DefaultServersScreen(
     // fall back to OpenVPN instead of stranding the user
     // on an empty tab with no way back.
     val hasDnsProfiles = list?.dnsProfiles?.isNotEmpty() == true
-    val effectiveTab = if (hasDnsProfiles) tab else 0
-    LaunchedEffect(hasDnsProfiles) {
-        if (!hasDnsProfiles && tab == 1) {
+    val hasSshProfiles = list?.sshProfiles?.isNotEmpty() == true
+    // 0 = OpenVPN, 1 = DNS, 2 = SSH; a section with no panel
+    // profiles hides its tab and falls back to OpenVPN.
+    val effectiveTab = when {
+        tab == 1 && hasDnsProfiles -> 1
+        tab == 2 && hasSshProfiles -> 2
+        else -> 0
+    }
+    LaunchedEffect(hasDnsProfiles, hasSshProfiles) {
+        if ((tab == 1 && !hasDnsProfiles) ||
+            (tab == 2 && !hasSshProfiles)
+        ) {
             tab = 0
             query = ""
+        }
+    }
+    val serverTabs = buildList {
+        add(Triple(0, "OpenVPN", NitrogenIcons.Globe))
+        if (hasDnsProfiles) {
+            add(Triple(1, "DNS", NitrogenIcons.Shield))
+        }
+        if (hasSshProfiles) {
+            add(Triple(2, "SSH", NitrogenIcons.Lock))
         }
     }
 
@@ -441,6 +461,8 @@ fun DefaultServersScreen(
                                 list?.let {
                                     if (effectiveTab == 1) {
                                         "${it.dnsProfiles.size} DNS servers"
+                                    } else if (effectiveTab == 2) {
+                                        "${it.sshProfiles.size} SSH servers"
                                     } else {
                                         "${it.servers.size} servers · " +
                                             "${it.servers.map { s -> s.country }.distinct().size} countries"
@@ -464,15 +486,17 @@ fun DefaultServersScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    if (hasDnsProfiles) {
+                    if (serverTabs.size > 1) {
                         ExpressiveSegmented(
-                            options = listOf("OpenVPN", "DNS"),
-                            selectedIndex = effectiveTab,
-                            onSelect = { tab = it },
-                            icons = listOf(
-                                NitrogenIcons.Globe,
-                                NitrogenIcons.Shield,
-                            ),
+                            options = serverTabs.map { it.second },
+                            selectedIndex = serverTabs
+                                .indexOfFirst {
+                                    it.first == effectiveTab
+                                }.coerceAtLeast(0),
+                            onSelect = {
+                                tab = serverTabs[it].first
+                            },
+                            icons = serverTabs.map { it.third },
                         )
                     }
                     val showStaleBanner = list != null &&
@@ -530,7 +554,7 @@ fun DefaultServersScreen(
                     // already the header-to-search gap.
                     Spacer(
                         Modifier.height(
-                            if (hasDnsProfiles || showStaleBanner) {
+                            if (serverTabs.size > 1 || showStaleBanner) {
                                 10.dp
                             } else {
                                 0.dp
@@ -542,10 +566,10 @@ fun DefaultServersScreen(
                         onValueChange = { query = it },
                         placeholder = {
                             Text(
-                                if (effectiveTab == 1) {
-                                    "Search DNS server"
-                                } else {
-                                    "Search country or city"
+                                when (effectiveTab) {
+                                    1 -> "Search DNS server"
+                                    2 -> "Search SSH server"
+                                    else -> "Search country or city"
                                 },
                             )
                         },
@@ -626,6 +650,65 @@ fun DefaultServersScreen(
                             }
                         }
                     }
+                effectiveTab == 2 -> {
+                    // SSH profiles: icon/name/description/mode
+                    // only — host/user/credential/payload stay
+                    // hidden (locked slot).
+                    val sshFiltered = current.sshProfiles.filter {
+                        query.isBlank() ||
+                            query.trim().lowercase() in
+                            (it.name + " " + it.description)
+                                .lowercase()
+                    }
+                    if (sshFiltered.isEmpty()) {
+                        item(key = "ssh-empty") {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .padding(top = 24.dp),
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally,
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Lock,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Text(
+                                    "No SSH server matches",
+                                    style = MaterialTheme
+                                        .typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    "Try a different search.",
+                                    style = MaterialTheme
+                                        .typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    } else {
+                        items(
+                            sshFiltered,
+                            key = { "ssh-" + it.id },
+                        ) { ssh ->
+                            SshRow(
+                                ssh = ssh,
+                                first = ssh == sshFiltered.first(),
+                                last = ssh == sshFiltered.last(),
+                            ) {
+                                ensureFreshThen { fresh ->
+                                    fresh.sshProfiles
+                                        .firstOrNull { it.id == ssh.id }
+                                        ?.let(onConnectSsh)
+                                }
+                            }
+                        }
+                    }
+                }
                 effectiveTab == 1 -> {
                     // DNS profiles: icon/name/description only —
                     // domain and key stay hidden (locked slot).
@@ -1595,6 +1678,94 @@ private fun DnsRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            Icon(
+                NitrogenIcons.Lock,
+                contentDescription = "Locked",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                NitrogenIcons.Power,
+                contentDescription = "Connect",
+                tint = colors.primary,
+            )
+        }
+    }
+}
+
+/**
+ * SSH server row (grouped M3 geometry like the DNS rows):
+ * tonal icon disc, name, description + mode label, lock +
+ * connect affordance. Host/user/credential never rendered.
+ */
+@Composable
+private fun SshRow(
+    ssh: DefaultSshProfile,
+    first: Boolean,
+    last: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val modeLabel = com.trigco.nitrogen.model.SshMode.entries
+        .firstOrNull { it.name.equals(ssh.mode, ignoreCase = true) }
+        ?.let { com.trigco.nitrogen.core.SshConfig.modeLabel(it) }
+        ?: "SSH"
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(
+            topStart = if (first) 20.dp else 6.dp,
+            topEnd = if (first) 20.dp else 6.dp,
+            bottomStart = if (last) 20.dp else 6.dp,
+            bottomEnd = if (last) 20.dp else 6.dp,
+        ),
+        color = colors.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (ssh.icon.isNotBlank() &&
+                        ssh.icon.length <= 2 &&
+                        ssh.icon.none { it.isLetterOrDigit() }
+                    ) {
+                        Text(ssh.icon)
+                    } else {
+                        Icon(
+                            dnsIcon(ssh.icon),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    ssh.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOf(ssh.description, "SSH · $modeLabel")
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Icon(
                 NitrogenIcons.Lock,

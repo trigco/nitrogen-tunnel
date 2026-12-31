@@ -31,11 +31,14 @@ import com.trigco.nitrogen.core.OpenVpnClient
 import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.OpenVpnEngineManager
 import com.trigco.nitrogen.core.OpenVpnRelay
+import com.trigco.nitrogen.core.SshConfig
+import com.trigco.nitrogen.core.SshEngine
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.core.UsageReporter
 import com.trigco.nitrogen.core.TunnelStatus
 import com.trigco.nitrogen.data.ProfileStore
 import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.SshMode
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.ThemeMode
@@ -112,6 +115,24 @@ class NitrogenVpnService : VpnService() {
 
     @Volatile
     private var ovpnDetailsLabel: String = "OpenVPN"
+
+    // SSH session: same one-engine-at-a-time rule; generation
+    // guards callbacks from a previous session.
+    @Volatile
+    private var sshProfile: TunnelProfile? = null
+
+    @Volatile
+    private var sshEngine: SshEngine? = null
+
+    @Volatile
+    private var sshGeneration = 0
+
+    @Volatile
+    private var sshDetailsLabel: String = "SSH"
+
+    /** SlowDNS: Go DNS core runs under SSH as transport. */
+    @Volatile
+    private var slowDnsActive = false
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -211,7 +232,7 @@ class NitrogenVpnService : VpnService() {
             if (_status.value.state != TunnelState.CONNECTED) return
             // Fetch off the main thread; refresh notification after.
             Thread {
-                if (ovpnProfile != null) {
+                if (ovpnProfile != null || sshProfile != null) {
                     pollOvpnSpeed()
                     watchdogHandler.post { updateNotification() }
                     return@Thread
@@ -252,7 +273,11 @@ class NitrogenVpnService : VpnService() {
 
     /** Live OpenVPN down/up rates from TUN (or relay) counters. */
     private fun pollOvpnSpeed() {
-        val totals = ovpnByteTotals()
+        val totals = if (sshProfile != null) {
+            sshByteTotals()
+        } else {
+            ovpnByteTotals()
+        }
         if (totals == null) {
             downSpeedLabel = ""
             upSpeedLabel = ""
@@ -492,23 +517,37 @@ class NitrogenVpnService : VpnService() {
         // keep the stored server/profile names.
         UsageReporter.onConnect(applicationContext, "", "")
 
-        if (intent?.getStringExtra(EXTRA_PROFILE_TYPE) == "openvpn") {
+        val requestedType =
+            intent?.getStringExtra(EXTRA_PROFILE_TYPE)
+        if (requestedType == "openvpn" || requestedType == "ssh") {
             val json = intent.getStringExtra(EXTRA_OVPN_PROFILE)
             val profile = json?.let {
                 ProfileStore(applicationContext).decodeProfileJson(it)
             }
-            if (profile == null || !profile.isOpenVpn) {
+            val matches = if (requestedType == "ssh") {
+                profile?.isSsh == true
+            } else {
+                profile?.isOpenVpn == true
+            }
+            if (profile == null || !matches) {
                 _status.value = TunnelStatus(
                     TunnelState.ERROR,
-                    message = "OpenVPN profile could not be read.",
+                    message = "Profile could not be read.",
                 )
                 stopSelf()
                 return START_NOT_STICKY
             }
-            startOpenVpn(profile)
+            if (requestedType == "ssh") {
+                startSsh(profile)
+            } else {
+                startOpenVpn(profile)
+            }
             return START_STICKY
         }
-        if (intent == null && lastSavedType() == "openvpn") {
+        if (intent == null &&
+            (lastSavedType() == "openvpn" ||
+                lastSavedType() == "ssh")
+        ) {
             // System recreated the service: reload the active
             // profile from the store (credentials never sit in
             // service prefs) and reconnect if it is still OpenVPN.
@@ -516,7 +555,7 @@ class NitrogenVpnService : VpnService() {
             acquireLocks()
             _status.value = TunnelStatus(
                 TunnelState.CONNECTING,
-                message = "Reconnecting OpenVPN…",
+                message = "Reconnecting…",
             )
             Thread {
                 val profile = try {
@@ -528,8 +567,12 @@ class NitrogenVpnService : VpnService() {
                     null
                 }
                 watchdogHandler.post {
-                    if (profile != null && profile.isOpenVpn &&
+                    if (profile != null && profile.isSsh &&
                         profile.isConfigured
+                    ) {
+                        startSsh(profile)
+                    } else if (profile != null &&
+                        profile.isOpenVpn && profile.isConfigured
                     ) {
                         startOpenVpn(profile)
                     } else {
@@ -548,6 +591,7 @@ class NitrogenVpnService : VpnService() {
             return START_NOT_STICKY
         }
         stopOpenVpnSession()
+        stopSshSession()
         config = cfg
         saveConfig(cfg.toSavedJson())
         userStopped = false
@@ -635,6 +679,7 @@ class NitrogenVpnService : VpnService() {
 
     private fun startOpenVpn(profile: TunnelProfile) {
         // Clean switch: proven DNS core stops, watchdog cancelled.
+        stopSshSession()
         cancelWatchdog()
         try { Mobile.stopTun() } catch (_: Exception) {}
         try { Mobile.stop() } catch (_: Exception) {}
@@ -769,6 +814,248 @@ class NitrogenVpnService : VpnService() {
         }, "ovpn-core").apply { isDaemon = true }.start()
     }
 
+
+    private fun stopSshSession() {
+        sshGeneration += 1
+        try { sshEngine?.stop() } catch (_: Exception) {}
+        sshEngine = null
+        sshProfile = null
+        activeSshEngine = null
+    }
+
+    /**
+     * SSH session: engine auth first (real connect, no fake
+     * CONNECTED), then the same TUN + Go tun2socks path the
+     * DNS engine uses — tun2socks forwards to the SSH SOCKS
+     * at 127.0.0.1:1080. SlowDNS first brings the proven Go
+     * DNS core up as transport (SOCKS 1081) and SSH rides it;
+     * the DNS core itself is untouched.
+     */
+    private fun startSsh(profile: TunnelProfile) {
+        cancelWatchdog()
+        try { Mobile.stopTun() } catch (_: Exception) {}
+        try { Mobile.stop() } catch (_: Exception) {}
+        tun?.close()
+        tun = null
+        stopOpenVpnSession()
+        stopSshSession()
+        config = null
+        sshProfile = profile
+        userStopped = false
+        sessionEstablished = false
+        restartAttempts = 0
+        connectedSinceMs = 0L
+        downSpeedLabel = ""
+        upSpeedLabel = ""
+        lastBytesDown = -1L
+        lastBytesUp = -1L
+        lastSpeedPollMs = 0L
+        sshDetailsLabel = if (profile.locked) {
+            "Locked profile · details hidden"
+        } else {
+            "SSH · ${SshConfig.modeLabel(profile.sshMode)} · " +
+                "${profile.sshHost.trim()}:${profile.sshPort}"
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(KEY_LAST_TYPE, "ssh")
+            .apply()
+        startForegroundWithNotification()
+        acquireLocks()
+        running = true
+        _status.value = TunnelStatus(
+            TunnelState.CONNECTING,
+            message = if (profile.locked) {
+                "Connecting locked profile…"
+            } else {
+                "Connecting SSH…"
+            },
+        )
+        updateNotification()
+        refreshSurfaces()
+        val generation = sshGeneration
+        Thread({
+            try {
+                val transportPort =
+                    if (profile.sshMode == SshMode.SLOWDNS) {
+                        startSlowDnsTransport(profile, generation)
+                    } else {
+                        0
+                    }
+                if (generation != sshGeneration || userStopped) {
+                    return@Thread
+                }
+                val engine = SshEngine(
+                    profile = profile,
+                    protect = { socket -> protect(socket) },
+                    transportSocksPort = transportPort,
+                    onStatus = { status ->
+                        handleSshStatus(generation, status)
+                    },
+                )
+                sshEngine = engine
+                activeSshEngine = engine
+                engine.preResolve()
+                engine.start()
+                if (generation != sshGeneration || userStopped) {
+                    engine.stop()
+                    return@Thread
+                }
+                // SSH is really up; now capture device traffic.
+                val builder = Builder()
+                    .setSession("Nitrogen Tunnel")
+                    .addAddress("10.10.10.2", 32)
+                    .addRoute("0.0.0.0", 0)
+                    .addAddress("fd00:10:10:10::2", 128)
+                    .addRoute("::", 0)
+                    .addDnsServer("8.8.8.8")
+                    .addDnsServer("2001:4860:4860::8888")
+                    .setMtu(1500)
+                    .setBlocking(false)
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (_: PackageManager.NameNotFoundException) {
+                }
+                val established = builder.establish()
+                    ?: throw IllegalStateException(
+                        "VPN permission not granted",
+                    )
+                Mobile.startTun(established.detachFd().toLong())
+                sessionEstablished = true
+                if (connectedSinceMs == 0L) {
+                    connectedSinceMs =
+                        engine.connectedSinceMs.takeIf { it > 0 }
+                            ?: System.currentTimeMillis()
+                    watchdogHandler.removeCallbacks(speedPoller)
+                    watchdogHandler.post(speedPoller)
+                }
+                watchdogHandler.post {
+                    updateNotification()
+                    refreshSurfaces()
+                }
+            } catch (e: Exception) {
+                if (generation == sshGeneration && !userStopped) {
+                    Log.e(TAG, "SSH start failed", e)
+                    _status.value = TunnelStatus(
+                        TunnelState.ERROR,
+                        message = e.message
+                            ?: "SSH failed to connect.",
+                    )
+                    watchdogHandler.post {
+                        val message = _status.value.message
+                        stopTunnel()
+                        _status.value = TunnelStatus(
+                            TunnelState.ERROR, message = message,
+                        )
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }
+        }, "ssh-core").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * SlowDNS transport: proven Go DNS core with its SOCKS on
+     * 1081 (1080 stays the SSH SOCKS tun2socks uses). Waits
+     * for the core's real connected callback; SSH then dials
+     * through it, so the SSH stream rides DNS queries.
+     */
+    private fun startSlowDnsTransport(
+        profile: TunnelProfile,
+        generation: Int,
+    ): Int {
+        val resolvers = listOf(
+            profile.sshDnsResolver.trim(),
+        ).filter { it.isNotEmpty() }.ifEmpty {
+            profile.activeResolvers().map { it.address }
+        }
+        val recordTypes = profile.recordTypes
+            .map { it.lowercase() }
+            .ifEmpty { listOf("txt") }
+        val json = JSONObject().apply {
+            put("domain", profile.sshDnsDomain.trim())
+            put("publicKey", profile.sshDnsPublicKey.trim())
+            put("resolver", resolvers.firstOrNull() ?: "8.8.8.8")
+            put("resolvers", JSONArray(resolvers))
+            put("transport", "udp")
+            put("recordTypes", JSONArray(recordTypes))
+            put("mtu", profile.mtu)
+            put("bufferSizeKB", profile.bufferSizeKb)
+            put("dnsWorkers", profile.dnsWorkers)
+            put("smartTransport", false)
+            put("quicTransport", false)
+            put("smartRecord", "txt")
+            put("socksAddr", "127.0.0.1:$SLOWDNS_SOCKS_PORT")
+            put("connectTimeoutSeconds", 6)
+        }.toString()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val transportError = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val transportCallback = object : Callback {
+            override fun onState(
+                state: String, message: String, recordType: String,
+            ) {
+                when (state) {
+                    Mobile.StateConnected -> latch.countDown()
+                    Mobile.StateError -> {
+                        transportError.set(message)
+                        latch.countDown()
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        _status.value = TunnelStatus(
+            TunnelState.CONNECTING,
+            message = if (profile.locked) {
+                "Connecting locked profile…"
+            } else {
+                "Connecting SlowDNS transport…"
+            },
+        )
+        slowDnsActive = true
+        Mobile.start(json, transportCallback)
+        val ready = latch.await(
+            90, java.util.concurrent.TimeUnit.SECONDS,
+        )
+        if (generation != sshGeneration || userStopped) {
+            throw IllegalStateException("SlowDNS cancelled")
+        }
+        if (!ready || transportError.get() != null) {
+            slowDnsActive = false
+            try { Mobile.stop() } catch (_: Exception) {}
+            throw IllegalStateException(
+                "SlowDNS transport failed" +
+                    (transportError.get()?.let { ": $it" } ?: " (timeout)"),
+            )
+        }
+        return SLOWDNS_SOCKS_PORT
+    }
+
+    private fun handleSshStatus(
+        generation: Int,
+        status: TunnelStatus,
+    ) {
+        if (generation != sshGeneration) return
+        when (status.state) {
+            TunnelState.CONNECTED -> {
+                sessionEstablished = true
+                restartAttempts = 0
+            }
+            TunnelState.ERROR, TunnelState.DISCONNECTED -> {
+                sessionEstablished = false
+                if (status.state == TunnelState.DISCONNECTED) {
+                    connectedSinceMs = 0L
+                }
+            }
+            TunnelState.CONNECTING -> Unit
+        }
+        _status.value = status
+        watchdogHandler.post {
+            updateNotification()
+            refreshSurfaces()
+        }
+    }
+
     private fun handleOvpnStatus(
         generation: Int,
         status: TunnelStatus,
@@ -838,10 +1125,11 @@ class NitrogenVpnService : VpnService() {
         // Usage snapshot before engines stop (counters vanish
         // with them); covers notification Disconnect, revoke
         // and error teardown, not just TunnelController.
-        if (running || ovpnProfile != null) {
+        if (running || ovpnProfile != null || sshProfile != null) {
             UsageReporter.onDisconnect(applicationContext)
         }
         val wasOpenVpn = ovpnProfile != null
+        val wasSsh = sshProfile != null
         connectedSinceMs = 0L
         downSpeedLabel = ""
         upSpeedLabel = ""
@@ -855,7 +1143,14 @@ class NitrogenVpnService : VpnService() {
         sessionEstablished = false
         cancelWatchdog()
         releaseLocks()
-        if (wasOpenVpn) {
+        if (wasSsh) {
+            stopSshSession()
+            try { Mobile.stopTun() } catch (_: Exception) {}
+            if (slowDnsActive) {
+                try { Mobile.stop() } catch (_: Exception) {}
+                slowDnsActive = false
+            }
+        } else if (wasOpenVpn) {
             stopOpenVpnSession()
         } else {
             try { Mobile.stopTun() } catch (_: Exception) {}
@@ -1025,12 +1320,15 @@ class NitrogenVpnService : VpnService() {
             TunnelState.DISCONNECTED -> "VPN"
         }
         val locked = config?.locked == true ||
-            ovpnProfile?.locked == true
+            ovpnProfile?.locked == true ||
+            sshProfile?.locked == true
         val resolverCount = config?.resolvers?.size ?: 1
         // Record/resolver/transport summary; locked profiles redact
         // every profile detail (speeds below are generic counters).
         val details = if (locked) {
             "Locked profile · details hidden"
+        } else if (sshProfile != null) {
+            sshDetailsLabel
         } else if (ovpnProfile != null) {
             ovpnDetailsLabel
         } else {
@@ -1261,6 +1559,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_PROFILE_TYPE = "profileType"
         const val EXTRA_OVPN_PROFILE = "ovpnProfile"
         private const val NOTIFICATION_ID = 1
+        private const val SLOWDNS_SOCKS_PORT = 1081
         private const val PREFS = "nitrogen_vpn_service"
         private const val KEY_LAST_CONFIG = "last_config"
         private const val KEY_LAST_TYPE = "last_type"
@@ -1275,6 +1574,19 @@ class NitrogenVpnService : VpnService() {
         fun ovpnByteTotals(): Pair<Long, Long>? =
             activeOvpnClient?.byteTotals()
                 ?: activeOvpnRelay?.let { it.bytesDown to it.bytesUp }
+
+        @Volatile
+        private var activeSshEngine: SshEngine? = null
+
+        /** (bytesDown, bytesUp) for live SSH speed, or null. */
+        fun sshByteTotals(): Pair<Long, Long>? =
+            activeSshEngine?.let {
+                it.bytesDown.get() to it.bytesUp.get()
+            }
+
+        /** Host-key fingerprint seen by the live SSH session. */
+        fun sshSeenFingerprint(): String =
+            activeSshEngine?.seenFingerprint.orEmpty()
 
         // Companion-object state: survives UI/activity recreation.
         private val _status = MutableStateFlow(TunnelStatus())

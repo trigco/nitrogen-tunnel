@@ -735,6 +735,24 @@ object NitrogenIcons {
     }
 
     /** Sparkles: big cookie-star + small companion. */
+    /** Envelope with a shield-seal dot: message for this device. */
+    val Message: ImageVector by lazy {
+        icon("NitrogenMessage") {
+            fillCutout {
+                rrect(2.6f, 5.2f, 18.8f, 13.6f, 3.2f)
+                // Envelope flap V, punched out.
+                moveTo(4.4f, 7.4f)
+                lineTo(12f, 13.2f)
+                lineTo(19.6f, 7.4f)
+                lineTo(19.6f, 9.6f)
+                lineTo(12f, 15.4f)
+                lineTo(4.4f, 9.6f)
+                close()
+            }
+            fill(0.35f) { circ(18.2f, 17.8f, 2.6f) }
+        }
+    }
+
     val Sparkles: ImageVector by lazy {
         icon("NitrogenSparkles") {
             fill { sparkle(10.6f, 11.4f, 7.6f) }

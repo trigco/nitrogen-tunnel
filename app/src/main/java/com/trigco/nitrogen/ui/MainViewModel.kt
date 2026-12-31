@@ -12,6 +12,7 @@ import com.trigco.nitrogen.model.ResolverEntry
 import com.trigco.nitrogen.model.MTU_OPTIONS
 import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.OvpnMode
+import com.trigco.nitrogen.model.SshMode
 import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.ProfileIcons
@@ -566,6 +567,172 @@ class MainViewModel(
         } else {
             applyLibrary(_library.value.add(next))
         }
+        return true
+    }
+
+
+    // ---- SSH ----------------------------------------------------------
+    /**
+     * Unified Add SSH path: adds a new SSH profile (never
+     * replaces silently), other engines' secrets cleared.
+     * Caller validated with SshConfig.validate already.
+     */
+    fun createSshProfile(template: TunnelProfile): Boolean {
+        val next = _profile.value.copy(
+            id = "",
+            name = template.name.trim().ifEmpty { "SSH profile" },
+            domain = "", publicKey = "",
+            profileSet = true, profileCustomized = true,
+            locked = false, serverProfileId = "",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.SSH,
+            ovpnConfig = "", ovpnUsername = "",
+            ovpnPassword = "", ovpnAltUsername = "",
+            ovpnAltPassword = "", ovpnPayload = "",
+            sshMode = template.sshMode,
+            sshHost = template.sshHost.trim(),
+            sshPort = template.sshPort.coerceIn(1, 65535),
+            sshUsername = template.sshUsername.trim(),
+            sshPassword = template.sshPassword,
+            sshPrivateKey = template.sshPrivateKey,
+            sshKeyPassphrase = template.sshKeyPassphrase,
+            sshHostKeyFingerprint =
+                template.sshHostKeyFingerprint.trim(),
+            sshProxyHost = template.sshProxyHost.trim(),
+            sshProxyPort = template.sshProxyPort.coerceIn(0, 65535),
+            sshProxyUsername = template.sshProxyUsername,
+            sshProxyPassword = template.sshProxyPassword,
+            sshPayload = template.sshPayload,
+            sshSni = template.sshSni.trim(),
+            sshWsHost = template.sshWsHost.trim(),
+            sshWsPath = template.sshWsPath.trim(),
+            sshDnsDomain = template.sshDnsDomain.trim(),
+            sshDnsPublicKey = template.sshDnsPublicKey.trim(),
+            sshDnsResolver = template.sshDnsResolver.trim(),
+            sshUdpgwPort = template.sshUdpgwPort.coerceIn(0, 65535),
+            sshConnections = template.sshConnections,
+        )
+        if (!next.hasUsableCredentials) return false
+        if (_library.value.profiles.isEmpty()) {
+            applyLibrary(ProfileLibrary.fromSingle(next))
+        } else {
+            applyLibrary(_library.value.add(next))
+        }
+        return true
+    }
+
+    /** Edit the active SSH profile from the form. Locked
+     *  profiles keep host/user/credential/key frozen; only
+     *  non-secret transport options (mode, proxy, payload,
+     *  SNI, WS, udpgw, connections) may change, same rule as
+     *  locked OpenVPN. */
+    fun updateSshProfile(template: TunnelProfile): Boolean {
+        val current = _profile.value
+        if (!current.isSsh) return false
+        val next = if (current.locked) {
+            current.copy(
+                sshMode = template.sshMode,
+                sshProxyHost = template.sshProxyHost.trim(),
+                sshProxyPort =
+                    template.sshProxyPort.coerceIn(0, 65535),
+                sshProxyUsername = template.sshProxyUsername,
+                sshProxyPassword = template.sshProxyPassword,
+                sshPayload = template.sshPayload,
+                sshSni = template.sshSni.trim(),
+                sshWsHost = template.sshWsHost.trim(),
+                sshWsPath = template.sshWsPath.trim(),
+                sshUdpgwPort =
+                    template.sshUdpgwPort.coerceIn(0, 65535),
+                sshConnections = template.sshConnections,
+            )
+        } else {
+            current.copy(
+                name = template.name.trim()
+                    .ifEmpty { current.name },
+                sshMode = template.sshMode,
+                sshHost = template.sshHost.trim(),
+                sshPort = template.sshPort.coerceIn(1, 65535),
+                sshUsername = template.sshUsername.trim(),
+                sshPassword = template.sshPassword,
+                sshPrivateKey = template.sshPrivateKey,
+                sshKeyPassphrase = template.sshKeyPassphrase,
+                sshHostKeyFingerprint =
+                    template.sshHostKeyFingerprint.trim(),
+                sshProxyHost = template.sshProxyHost.trim(),
+                sshProxyPort =
+                    template.sshProxyPort.coerceIn(0, 65535),
+                sshProxyUsername = template.sshProxyUsername,
+                sshProxyPassword = template.sshProxyPassword,
+                sshPayload = template.sshPayload,
+                sshSni = template.sshSni.trim(),
+                sshWsHost = template.sshWsHost.trim(),
+                sshWsPath = template.sshWsPath.trim(),
+                sshDnsDomain = template.sshDnsDomain.trim(),
+                sshDnsPublicKey = template.sshDnsPublicKey.trim(),
+                sshDnsResolver = template.sshDnsResolver.trim(),
+                sshUdpgwPort =
+                    template.sshUdpgwPort.coerceIn(0, 65535),
+                sshConnections = template.sshConnections,
+                profileCustomized = true,
+            )
+        }
+        val checked = next.copy(
+            profileSet = next.hasUsableCredentials,
+        )
+        _profile.value = checked
+        if (loaded) persist(checked) else editedBeforeLoad = true
+        return checked.hasUsableCredentials
+    }
+
+    /**
+     * Panel SSH server selection: same ONE ephemeral slot as
+     * OpenVPN/DNS defaults, locked so host/user/credential/
+     * payload never show or export.
+     */
+    fun createDefaultSshProfile(
+        ssh: com.trigco.nitrogen.data.DefaultSshProfile,
+    ): Boolean {
+        val mode = SshMode.entries.firstOrNull {
+            it.name.equals(ssh.mode.trim(), ignoreCase = true)
+        } ?: SshMode.DIRECT
+        val next = _profile.value.copy(
+            id = "", name = ssh.name,
+            domain = "", publicKey = "",
+            profileSet = true, profileCustomized = true,
+            locked = true, serverProfileId = "default-ssh",
+            note = "", expiresAtEpochMs = 0, boundHwid = "",
+            smartTransport = false, quicTransport = false,
+            profileType = ProfileType.SSH,
+            ovpnConfig = "", ovpnUsername = "",
+            ovpnPassword = "", ovpnAltUsername = "",
+            ovpnAltPassword = "", ovpnPayload = "",
+            sshMode = mode,
+            sshHost = ssh.host.trim(),
+            sshPort = ssh.port.coerceIn(1, 65535),
+            sshUsername = ssh.username.trim(),
+            sshPassword = ssh.password,
+            sshPrivateKey = ssh.privateKey,
+            sshKeyPassphrase = ssh.keyPassphrase,
+            sshHostKeyFingerprint = ssh.hostKeyFingerprint.trim(),
+            sshProxyHost = ssh.proxyHost.trim(),
+            sshProxyPort = ssh.proxyPort.coerceIn(0, 65535),
+            sshProxyUsername = ssh.proxyUsername,
+            sshProxyPassword = ssh.proxyPassword,
+            sshPayload = ssh.payload,
+            sshSni = ssh.sni.trim(),
+            sshWsHost = ssh.wsHost.trim(),
+            sshWsPath = ssh.wsPath.trim(),
+            sshDnsDomain = ssh.dnsDomain.trim(),
+            sshDnsPublicKey = ssh.dnsPublicKey.trim(),
+            sshDnsResolver = ssh.dnsResolver.trim(),
+            sshUdpgwPort = ssh.udpgwPort.coerceIn(0, 65535),
+            sshConnections = ssh.connections,
+            icon = com.trigco.nitrogen.model.ProfileIcons
+                .sanitize(ssh.icon),
+        )
+        if (!next.hasUsableCredentials) return false
+        applyLibrary(_library.value.replaceEphemeral(next))
         return true
     }
 
