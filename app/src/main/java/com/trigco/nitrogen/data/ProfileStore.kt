@@ -21,6 +21,7 @@ import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.ProfileIcons
 import com.trigco.nitrogen.model.TunnelProfile
+import com.trigco.nitrogen.model.unknownModeError
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
@@ -112,6 +113,12 @@ class ProfileStore(context: Context) {
             boundHwid = prefs[Keys.boundHwid] ?: "",
             profileSet = prefs[Keys.profileSet] ?: false,
             profileCustomized = prefs[Keys.profileCustomized] ?: false,
+            // Unknown legacy transport/mode: mark unusable,
+            // never downgrade to UDP/VPN (see unknownModeError).
+            configError = unknownModeError(
+                "", "", "", prefs[Keys.transport] ?: "",
+                prefs[Keys.mode] ?: "", "",
+            ),
         ))?.let { base ->
             // Legacy mirror carries the full profile JSON (OVPN fields
             // included); prefer it when present.
@@ -216,6 +223,12 @@ class ProfileStore(context: Context) {
             boundHwid = prefs[Keys.boundHwid] ?: "",
             profileSet = prefs[Keys.profileSet] ?: false,
             profileCustomized = prefs[Keys.profileCustomized] ?: false,
+            // Unknown legacy transport/mode: mark unusable,
+            // never downgrade to UDP/VPN (see unknownModeError).
+            configError = unknownModeError(
+                "", "", "", prefs[Keys.transport] ?: "",
+                prefs[Keys.mode] ?: "", "",
+            ),
         ))?.let { base ->
             // Legacy mirror carries the full profile JSON (OVPN fields
             // included); prefer it when present.
@@ -301,6 +314,11 @@ class ProfileStore(context: Context) {
             .put("sshProxyPort", profile.sshProxyPort)
             .put("sshProxyUsername", profile.sshProxyUsername)
             .put("sshProxyPassword", CredentialCipher.encrypt(profile.sshProxyPassword))
+            .put(
+                "sshSocks4UserId",
+                CredentialCipher.encrypt(profile.sshSocks4UserId),
+            )
+            .put("configError", profile.configError)
             .put("sshPayload", CredentialCipher.encrypt(profile.sshPayload))
             .put("sshSni", profile.sshSni)
             .put("sshWsHost", profile.sshWsHost)
@@ -333,6 +351,32 @@ class ProfileStore(context: Context) {
             }.filter { it.isNotBlank() }.toCollection(LinkedHashSet())
         }
         val defaults = TunnelProfile()
+        // Unknown stored mode/transport/type: keep the
+        // profile but mark it unusable (configError) rather
+        // than downgrading to DIRECT/UDP/DNS. A previously
+        // recorded configError also persists until an edit
+        // picks a known mode. Invalid fingerprint pin too.
+        val storedError = obj.optString("configError")
+        val modeError = unknownModeError(
+            obj.optString("profileType"),
+            obj.optString("sshMode"),
+            obj.optString("ovpnMode"),
+            obj.optString("transport"),
+            obj.optString("mode"),
+            obj.optString("sshDnsTransport"),
+        )
+        val fingerprintError =
+            if (obj.optString("profileType")
+                    .equals("SSH", ignoreCase = true) &&
+                !com.trigco.nitrogen.core.SshConfig
+                    .isValidFingerprint(
+                        obj.optString("sshHostKeyFingerprint"),
+                    )
+            ) {
+                "invalid-fingerprint"
+            } else {
+                ""
+            }
         return TunnelProfile(
             id = obj.optString("id"),
             name = obj.optString("name", defaults.name),
@@ -393,7 +437,10 @@ class ProfileStore(context: Context) {
             sshPassword = CredentialCipher.decrypt(obj.optString("sshPassword")),
             sshPrivateKey = CredentialCipher.decrypt(obj.optString("sshPrivateKey")),
             sshKeyPassphrase = CredentialCipher.decrypt(obj.optString("sshKeyPassphrase")),
-            sshHostKeyFingerprint = obj.optString("sshHostKeyFingerprint"),
+            sshHostKeyFingerprint = com.trigco.nitrogen.core
+                .SshConfig.normalizeFingerprint(
+                    obj.optString("sshHostKeyFingerprint"),
+                ),
             sshProxyHost = CredentialCipher.decrypt(obj.optString("sshProxyHost")),
             sshProxyPort = obj.optInt("sshProxyPort", 0),
             sshProxyUsername = obj.optString("sshProxyUsername"),
@@ -410,6 +457,12 @@ class ProfileStore(context: Context) {
                 ?: com.trigco.nitrogen.model.Transport.UDP,
             sshUdpgwPort = obj.optInt("sshUdpgwPort", 0),
             sshConnections = obj.optInt("sshConnections", 1),
+            sshSocks4UserId = CredentialCipher.decrypt(
+                obj.optString("sshSocks4UserId"),
+            ),
+            configError = modeError.ifEmpty {
+                fingerprintError.ifEmpty { storedError }
+            },
         )
     }
 

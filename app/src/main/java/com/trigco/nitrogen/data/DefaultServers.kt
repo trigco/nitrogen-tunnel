@@ -386,6 +386,8 @@ data class DefaultSshProfile(
     val proxyPort: Int = 0,
     val proxyUsername: String = "",
     val proxyPassword: String = "",
+    /** SOCKS4 userid; "" = proxy username at dial time. */
+    val socks4UserId: String = "",
     val payload: String = "",
     val sni: String = "",
     val wsHost: String = "",
@@ -668,6 +670,7 @@ object DefaultServers {
                             .put("proxyPort", sp.proxyPort)
                             .put("proxyUsername", sp.proxyUsername)
                             .put("proxyPassword", sp.proxyPassword)
+                            .put("socks4UserId", sp.socks4UserId)
                             .put("payload", sp.payload)
                             .put("sni", sp.sni)
                             .put("wsHost", sp.wsHost)
@@ -1195,6 +1198,24 @@ object DefaultServers {
             ) {
                 continue // unknown transport: reject, never guess
             }
+            // Unknown/blank panel mode refuses the entry
+            // (aliases like ssl/ws-tls/socks4 accepted via
+            // modeFromName); never downgrade to DIRECT.
+            val modeRaw = first("mode").trim()
+            if (com.trigco.nitrogen.core.SshConfig
+                    .modeFromName(modeRaw) == null
+            ) {
+                continue
+            }
+            val fingerprint = first(
+                "hostKeyFingerprint", "fingerprint",
+                "host_key_fingerprint",
+            ).trim()
+            if (!com.trigco.nitrogen.core.SshConfig
+                    .isValidFingerprint(fingerprint)
+            ) {
+                continue // bad pin: drop, never fall to TOFU
+            }
             val proxy = d.optJSONObject("proxy")
             out += DefaultSshProfile(
                 id = first("id").ifEmpty { "ssh-$i" },
@@ -1203,7 +1224,7 @@ object DefaultServers {
                     "description", "desc", "subtitle",
                 ),
                 icon = first("icon"),
-                mode = first("mode").ifEmpty { "DIRECT" },
+                mode = modeRaw,
                 host = host,
                 port = num("port").takeIf { it in 1..65535 } ?: 22,
                 username = username,
@@ -1212,10 +1233,8 @@ object DefaultServers {
                 keyPassphrase = first(
                     "keyPassphrase", "passphrase",
                 ),
-                hostKeyFingerprint = first(
-                    "hostKeyFingerprint", "fingerprint",
-                    "host_key_fingerprint",
-                ).trim(),
+                hostKeyFingerprint = com.trigco.nitrogen.core
+                    .SshConfig.normalizeFingerprint(fingerprint),
                 proxyHost = first("proxyHost", "proxy_host")
                     .ifEmpty { proxy?.optString("host").orEmpty() }
                     .trim(),
@@ -1228,6 +1247,16 @@ object DefaultServers {
                 proxyPassword = first(
                     "proxyPassword", "proxy_password",
                 ),
+                socks4UserId = first(
+                    "socks4UserId", "socks4_user_id",
+                    "socks4Userid", "socks4_userid",
+                ).ifEmpty {
+                    proxy?.optString("socks4UserId").orEmpty()
+                        .ifEmpty {
+                            proxy?.optString("socks4_user_id")
+                                .orEmpty()
+                        }
+                },
                 payload = first("payload"),
                 sni = first("sni").trim(),
                 wsHost = first("wsHost", "ws_host").trim(),

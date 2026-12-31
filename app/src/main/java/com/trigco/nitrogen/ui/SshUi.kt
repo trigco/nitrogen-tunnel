@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.core.SshConfig
 import com.trigco.nitrogen.model.ProfileType
@@ -75,6 +74,7 @@ class SshForm(profile: TunnelProfile = TunnelProfile()) {
         },
     )
     var proxyUsername by mutableStateOf(profile.sshProxyUsername)
+    var socks4UserId by mutableStateOf(profile.sshSocks4UserId)
     var proxyPassword by mutableStateOf(profile.sshProxyPassword)
     var payload by mutableStateOf(profile.sshPayload)
     var sni by mutableStateOf(profile.sshSni)
@@ -122,6 +122,7 @@ class SshForm(profile: TunnelProfile = TunnelProfile()) {
         sshProxyHost = proxyHost.trim(),
         sshProxyPort = proxyPort.toIntOrNull() ?: 0,
         sshProxyUsername = proxyUsername,
+        sshSocks4UserId = socks4UserId,
         sshProxyPassword = proxyPassword,
         sshPayload = payload,
         sshSni = sni.trim(),
@@ -144,6 +145,7 @@ fun SshFormFields(
     form: SshForm,
     locked: Boolean = false,
     showName: Boolean = true,
+    identityKey: Any? = form,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -154,13 +156,17 @@ fun SshFormFields(
             var linkOk by androidx.compose.runtime.remember {
                 mutableStateOf(false)
             }
-            OutlinedTextField(
+            // The link embeds the password, so it is a secret
+            // field too: masked by default, eye to reveal.
+            SecretTextField(
                 value = link,
                 onValueChange = {
                     link = it
                     linkOk = it.isNotBlank() && form.applyLink(it)
                 },
-                label = { Text("Paste ssh:// link", maxLines = 1) },
+                label = "Paste ssh:// link",
+                secretName = "SSH link",
+                identityKey = identityKey,
                 placeholder = {
                     Text("ssh://user:pass@host:443?sni=…&mode=ssl")
                 },
@@ -175,8 +181,6 @@ fun SshFormFields(
                         },
                     )
                 },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -201,13 +205,15 @@ fun SshFormFields(
             Field(
                 form.password, { form.password = it },
                 "Password", password = true,
+                identityKey = identityKey,
             )
-            OutlinedTextField(
+            SecretMultilineField(
                 value = form.privateKey,
                 onValueChange = { form.privateKey = it },
-                label = {
-                    Text("Private key (optional, RSA/ECDSA/Ed25519)")
-                },
+                label = "Private key (optional, RSA/ECDSA/Ed25519)",
+                secretName = "private key",
+                summaryNoun = "Key saved",
+                identityKey = identityKey,
                 placeholder = {
                     Text("-----BEGIN OPENSSH PRIVATE KEY-----")
                 },
@@ -227,7 +233,6 @@ fun SshFormFields(
                 },
                 isError = form.privateKey.isNotBlank() &&
                     !SshConfig.looksLikePrivateKey(form.privateKey),
-                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 84.dp, max = 160.dp),
@@ -238,6 +243,7 @@ fun SshFormFields(
                     { form.keyPassphrase = it },
                     "Key passphrase (if set)",
                     password = true,
+                    identityKey = identityKey,
                 )
             }
             Field(
@@ -312,6 +318,13 @@ fun SshFormFields(
                     KeyboardType.Number,
                 )
             }
+            if (form.mode == SshMode.SOCKS4_PROXY) {
+                Field(
+                    form.socks4UserId,
+                    { form.socks4UserId = it },
+                    "SOCKS4 user ID (optional)",
+                )
+            }
             if (form.mode == SshMode.HTTP_PROXY ||
                 form.mode == SshMode.HTTP_PROXY_PAYLOAD ||
                 form.mode == SshMode.SOCKS5_PROXY ||
@@ -334,6 +347,7 @@ fun SshFormFields(
                         "Proxy password",
                         Modifier.weight(1f),
                         password = true,
+                        identityKey = identityKey,
                     )
                 }
             }
@@ -412,31 +426,40 @@ fun SshFormFields(
                 )
             }
         }
-        if (form.mode == SshMode.SLOWDNS && !locked) {
+        if (form.mode == SshMode.SLOWDNS) {
             Surface(
                 color = colors.secondaryContainer,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    "Provider SlowDNS (dnstt): enter the NS " +
-                        "domain exactly as given by the " +
-                        "provider and its public key. SSH " +
-                        "rides TXT DNS queries; speed is " +
-                        "SlowDNS speed.",
+                    if (locked) {
+                        "SlowDNS (dnstt): the provider NS " +
+                            "domain and key stay hidden. " +
+                            "Resolver and transport below " +
+                            "stay editable."
+                    } else {
+                        "Provider SlowDNS (dnstt): enter " +
+                            "the NS domain exactly as given " +
+                            "by the provider and its public " +
+                            "key. SSH rides TXT DNS queries; " +
+                            "speed is SlowDNS speed."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSecondaryContainer,
                     modifier = Modifier.padding(12.dp),
                 )
             }
-            Field(
-                form.dnsDomain, { form.dnsDomain = it },
-                "Provider NS domain",
-            )
-            Field(
-                form.dnsPublicKey, { form.dnsPublicKey = it },
-                "Provider public key (64 hex)",
-            )
+            if (!locked) {
+                Field(
+                    form.dnsDomain, { form.dnsDomain = it },
+                    "Provider NS domain",
+                )
+                Field(
+                    form.dnsPublicKey, { form.dnsPublicKey = it },
+                    "Provider public key (64 hex)",
+                )
+            }
             Field(
                 form.dnsResolver, { form.dnsResolver = it },
                 "Resolver (blank = 8.8.8.8)",
@@ -504,24 +527,30 @@ private fun Field(
     modifier: Modifier = Modifier.fillMaxWidth(),
     keyboardType: KeyboardType = KeyboardType.Text,
     password: Boolean = false,
+    identityKey: Any? = null,
 ) {
+    if (password) {
+        // SSH password / key passphrase / proxy+SOCKS password:
+        // shared secret field with show/hide eye, same 64dp
+        // geometry as the paired plain fields.
+        SecretTextField(
+            value = value,
+            onValueChange = onChange,
+            label = label,
+            secretName = label.lowercase()
+                .substringBefore(" ("),
+            identityKey = identityKey,
+            modifier = modifier.height(64.dp),
+        )
+        return
+    }
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label, maxLines = 1, softWrap = false) },
         singleLine = true,
-        visualTransformation = if (password) {
-            PasswordVisualTransformation()
-        } else {
-            androidx.compose.ui.text.input
-                .VisualTransformation.None
-        },
         keyboardOptions = KeyboardOptions(
-            keyboardType = if (password) {
-                KeyboardType.Password
-            } else {
-                keyboardType
-            },
+            keyboardType = keyboardType,
         ),
         shape = MaterialTheme.shapes.medium,
         modifier = modifier.height(64.dp),
@@ -590,7 +619,11 @@ fun SshSettingsSection(
                 Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                SshFormFields(form, locked = profile.locked)
+                SshFormFields(
+                    form,
+                    locked = profile.locked,
+                    identityKey = profile.id.ifEmpty { form },
+                )
                 if (!profile.locked &&
                     seenFingerprint.isNotEmpty() &&
                     form.fingerprint.isBlank()

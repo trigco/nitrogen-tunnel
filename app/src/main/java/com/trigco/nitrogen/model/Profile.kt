@@ -204,6 +204,10 @@ data class TunnelProfile(
     val sshProxyPort: Int = 0,
     val sshProxyUsername: String = "",
     val sshProxyPassword: String = "",
+    /** SOCKS4 userid (null-terminated ident string sent in
+     *  the SOCKS4 request); "" = fall back to proxy username
+     *  at dial time. Distinct from SOCKS5/HTTP proxy auth. */
+    val sshSocks4UserId: String = "",
     /** Payload template ([host]/[crlf]/[split] placeholders). */
     val sshPayload: String = "",
     /** TLS SNI for SSL_SNI / PROXY_SNI / WS_TLS. */
@@ -224,6 +228,16 @@ data class TunnelProfile(
     val sshUdpgwPort: Int = 0,
     /** Parallel SSH connections striping channels: 1, 2 or 4. */
     val sshConnections: Int = 1,
+    /**
+     * Non-empty when stored/imported config named a mode or
+     * transport this build does not know (e.g.
+     * "unknown-ssh-mode:FOO"). The profile is kept for
+     * inspection/editing but is NEVER usable/connectable:
+     * silently downgrading an unknown mode to DIRECT/UDP
+     * could dial the wrong endpoint in the clear. Cleared
+     * only by an explicit edit that picks a known mode.
+     */
+    val configError: String = "",
 ) {
     val isOpenVpn: Boolean get() = profileType == ProfileType.OPENVPN
     val isSsh: Boolean get() = profileType == ProfileType.SSH
@@ -255,7 +269,9 @@ data class TunnelProfile(
 
     /** Credentials look usable for this profile type. */
     val hasUsableCredentials: Boolean
-        get() = if (isSsh) {
+        get() = if (configError.isNotEmpty()) {
+            false
+        } else if (isSsh) {
             sshHost.isNotBlank() && sshHost.none { it.isWhitespace() } &&
                 sshPort in 1..65535 && sshUsername.isNotBlank() &&
                 (sshPassword.isNotEmpty() || sshPrivateKey.isNotBlank()) &&
@@ -441,7 +457,196 @@ object ProfileMigration {
                 profileCustomized = false,
             )
             stored.hasUsableCredentials -> stored.copy(profileSet = true)
+            // Unknown mode/transport: keep the profile (and its
+            // set-ness) for editing; hasUsableCredentials=false
+            // already refuses connect. Never mark it unset and
+            // never downgrade it to a known mode.
+            stored.configError.isNotEmpty() -> stored
             else -> stored.copy(profileSet = false)
         }
     }
 }
+
+/**
+ * Unknown stored mode/transport detector (ProfileStore).
+ * Empty/absent raw values are pre-field profiles and keep
+ * their historical defaults; a non-empty value this build
+ * does not know yields a configError code instead of a
+ * silent DIRECT/UDP/VPN downgrade. Only fields relevant to
+ * the profile type are judged, so a stale SSH mode on a DNS
+ * profile cannot brick it.
+ */
+fun unknownModeError(
+    profileTypeRaw: String,
+    sshModeRaw: String,
+    ovpnModeRaw: String,
+    transportRaw: String,
+    tunnelModeRaw: String,
+    sshDnsTransportRaw: String,
+): String {
+    val type = profileTypeRaw.trim()
+    if (type.isNotEmpty() &&
+        ProfileType.entries.none { it.name.equals(type, true) }
+    ) {
+        return "unknown-profile-type"
+    }
+    fun known(raw: String, names: List<String>): Boolean {
+        val v = raw.trim()
+        return v.isEmpty() || names.any { it.equals(v, true) }
+    }
+    return when {
+        type.equals("SSH", true) && !known(
+            sshModeRaw, SshMode.entries.map { it.name },
+        ) -> "unknown-ssh-mode"
+        type.equals("SSH", true) &&
+            sshModeRaw.trim().equals("SLOWDNS", true) &&
+            sshDnsTransportRaw.trim().uppercase() !in
+            listOf("", "UDP", "DOH", "DOT") ->
+            "unknown-ssh-dns-transport"
+        type.equals("OPENVPN", true) && !known(
+            ovpnModeRaw, OvpnMode.entries.map { it.name },
+        ) -> "unknown-ovpn-mode"
+        !type.equals("SSH", true) &&
+            !type.equals("OPENVPN", true) && !known(
+            transportRaw, Transport.entries.map { it.name },
+        ) -> "unknown-transport"
+        !type.equals("SSH", true) &&
+            !type.equals("OPENVPN", true) && !known(
+            tunnelModeRaw, TunnelMode.entries.map { it.name },
+        ) -> "unknown-tunnel-mode"
+        else -> ""
+    }
+}
+
+/**
+ * Locked-profile edit merge, the ONE rule every edit path
+ * uses (library edit + active SSH edit): secrets and the
+ * locked identity (host/user/credential/config/domain/key/
+ * expiry/HWID/note/icon) stay frozen; only non-secret
+ * transport options merge. A blank edited field NEVER wipes
+ * a stored value — locked forms legitimately show blanks
+ * for hidden fields, and saving such a form must not erase
+ * the proxy/payload/SNI or fail validation. (Trade-off:
+ * blank cannot clear a locked option; type a replacement.)
+ * sshDnsTransport/sshDnsResolver are included so SlowDNS
+ * resolver choice stays editable on locked profiles.
+ */
+fun TunnelProfile.mergeLockedEdit(
+    edited: TunnelProfile,
+): TunnelProfile {
+    fun keep(new: String, old: String): String =
+        new.trim().ifEmpty { old }
+    fun keepRaw(new: String, old: String): String =
+        new.ifEmpty { old }
+    fun keepPort(new: Int, old: Int): Int =
+        if (new in 1..65535) new else old
+    // Picking a known mode in the edit repairs a mode-class
+    // configError; identity/transport errors stay refusing.
+    val repaired = configError in setOf(
+        "unknown-ssh-mode", "unknown-ovpn-mode",
+        "unknown-ssh-dns-transport",
+    )
+    return copy(
+        name = edited.name.trim().ifEmpty { name },
+        mtu = edited.mtu,
+        ovpnMode = edited.ovpnMode,
+        ovpnProxyHost = keep(edited.ovpnProxyHost, ovpnProxyHost),
+        ovpnProxyPort = keepPort(
+            edited.ovpnProxyPort, ovpnProxyPort,
+        ),
+        ovpnProxyUsername = keepRaw(
+            edited.ovpnProxyUsername, ovpnProxyUsername,
+        ),
+        ovpnProxyPassword = keepRaw(
+            edited.ovpnProxyPassword, ovpnProxyPassword,
+        ),
+        ovpnPayload = keepRaw(edited.ovpnPayload, ovpnPayload),
+        ovpnSni = keep(edited.ovpnSni, ovpnSni),
+        ovpnDnsOverride = keep(
+            edited.ovpnDnsOverride, ovpnDnsOverride,
+        ),
+        ovpnMtu = edited.ovpnMtu,
+        sshMode = edited.sshMode,
+        sshProxyHost = keep(edited.sshProxyHost, sshProxyHost),
+        sshProxyPort = keepPort(
+            edited.sshProxyPort, sshProxyPort,
+        ),
+        sshProxyUsername = keepRaw(
+            edited.sshProxyUsername, sshProxyUsername,
+        ),
+        sshProxyPassword = keepRaw(
+            edited.sshProxyPassword, sshProxyPassword,
+        ),
+        sshSocks4UserId = keepRaw(
+            edited.sshSocks4UserId, sshSocks4UserId,
+        ),
+        sshPayload = keepRaw(edited.sshPayload, sshPayload),
+        sshSni = keep(edited.sshSni, sshSni),
+        sshWsHost = keep(edited.sshWsHost, sshWsHost),
+        sshWsPath = keep(edited.sshWsPath, sshWsPath),
+        sshDnsResolver = keep(
+            edited.sshDnsResolver, sshDnsResolver,
+        ),
+        sshDnsTransport = edited.sshDnsTransport,
+        sshUdpgwPort = edited.sshUdpgwPort.coerceIn(0, 65535),
+        sshConnections = edited.sshConnections,
+        configError = if (repaired) "" else configError,
+    )
+}
+
+/**
+ * Copy with every OTHER engine's fields cleared to defaults,
+ * so a stale secret from a previous type (SSH password on a
+ * DNS profile, OpenVPN config on an SSH profile, …) can
+ * never ride along into storage or a .nit export. The one
+ * rule used by edit paths and ProfileNit export alike.
+ */
+fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile =
+    when (profileType) {
+        ProfileType.DNS -> copy(
+            ovpnConfig = "", ovpnMode = OvpnMode.DIRECT,
+            ovpnProxyHost = "", ovpnProxyPort = 0,
+            ovpnProxyUsername = "", ovpnProxyPassword = "",
+            ovpnPayload = "", ovpnSni = "",
+            ovpnUsername = "", ovpnPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnDnsOverride = "", ovpnMtu = 0,
+            sshMode = SshMode.DIRECT, sshHost = "",
+            sshPort = 22, sshUsername = "", sshPassword = "",
+            sshPrivateKey = "", sshKeyPassphrase = "",
+            sshHostKeyFingerprint = "", sshProxyHost = "",
+            sshProxyPort = 0, sshProxyUsername = "",
+            sshProxyPassword = "", sshSocks4UserId = "",
+            sshPayload = "", sshSni = "", sshWsHost = "",
+            sshWsPath = "", sshDnsDomain = "",
+            sshDnsPublicKey = "", sshDnsResolver = "",
+            sshDnsTransport = Transport.UDP,
+            sshUdpgwPort = 0, sshConnections = 1,
+        )
+        ProfileType.OPENVPN -> copy(
+            domain = "", publicKey = "",
+            sshMode = SshMode.DIRECT, sshHost = "",
+            sshPort = 22, sshUsername = "", sshPassword = "",
+            sshPrivateKey = "", sshKeyPassphrase = "",
+            sshHostKeyFingerprint = "", sshProxyHost = "",
+            sshProxyPort = 0, sshProxyUsername = "",
+            sshProxyPassword = "", sshSocks4UserId = "",
+            sshPayload = "", sshSni = "", sshWsHost = "",
+            sshWsPath = "", sshDnsDomain = "",
+            sshDnsPublicKey = "", sshDnsResolver = "",
+            sshDnsTransport = Transport.UDP,
+            sshUdpgwPort = 0, sshConnections = 1,
+            smartTransport = false, quicTransport = false,
+        )
+        ProfileType.SSH -> copy(
+            domain = "", publicKey = "",
+            ovpnConfig = "", ovpnMode = OvpnMode.DIRECT,
+            ovpnProxyHost = "", ovpnProxyPort = 0,
+            ovpnProxyUsername = "", ovpnProxyPassword = "",
+            ovpnPayload = "", ovpnSni = "",
+            ovpnUsername = "", ovpnPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnDnsOverride = "", ovpnMtu = 0,
+            smartTransport = false, quicTransport = false,
+        )
+    }

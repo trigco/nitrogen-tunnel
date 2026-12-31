@@ -4,6 +4,7 @@ import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.KeyPair
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -20,6 +21,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -58,6 +60,24 @@ class SshEngine(
      *  Go DNS core). 0 = dial per profile mode. */
     private val transportPort: Int = 0,
     private val onStatus: (TunnelStatus) -> Unit = {},
+    /**
+     * Persist a first-seen (TOFU) host-key fingerprint into
+     * the saved profile (locked profiles included — this is
+     * an internal merge, never a UI edit). Receives the
+     * "SHA256:..." fingerprint and the raw host-key blob;
+     * must return true only once the pin is durably stored
+     * (or an identical pin is already stored). Null or a
+     * false return fails the connection closed: an unpinned
+     * key is never silently trusted session after session.
+     */
+    private val onHostKeyPin: ((String, ByteArray) -> Boolean)? = null,
+    /**
+     * SlowDNS: a full SSH reconnect round failed while riding
+     * the local transport, so the transport itself is likely
+     * dead. The service restarts it (debounced); SSH heal
+     * keeps retrying against the same raw port meanwhile.
+     */
+    private val onTransportDead: (() -> Unit)? = null,
 ) {
     @Volatile
     private var running = false
@@ -84,6 +104,47 @@ class SshEngine(
     private val clientSockets: MutableSet<Socket> =
         Collections.synchronizedSet(mutableSetOf())
     private var reconnectAttempts = 0
+    private var healFailStreak = 0
+
+    @Volatile
+    private var desiredConnections = 1
+
+    @Volatile
+    private var stableSinceMs = 0L
+
+    @Volatile
+    private var lastUdpgwAttemptMs = 0L
+
+    /** Terminal: stop() is final, a stopped engine never
+     *  restarts (the service builds a fresh one), so a stop
+     *  racing start() cannot be overwritten by start(). */
+    private val stopped = AtomicBoolean(false)
+    private val started = AtomicBoolean(false)
+    private val generation = AtomicInteger(0)
+
+    @Volatile
+    private var monitorThread: Thread? = null
+
+    /** Fatal, non-retryable failure (host-key mismatch or a
+     *  TOFU pin that could not be persisted). */
+    @Volatile
+    private var fatalError: String? = null
+
+    private val hostKeyPin = SshHostKeyPin(
+        profile.sshHostKeyFingerprint, onHostKeyPin,
+    )
+
+    /** Sessions inside connect() right now; stop() disconnects
+     *  them so a handshake aborts promptly, not at timeout. */
+    private val connectingSessions: MutableSet<Session> =
+        Collections.synchronizedSet(mutableSetOf())
+
+    /** Raw transport sockets under live/connecting sessions;
+     *  closing them unblocks a stuck SSH handshake on stop. */
+    private val transportSockets: MutableSet<Socket> =
+        Collections.synchronizedSet(mutableSetOf())
+
+    private val udpgwLock = Any()
 
     private val dialer = SshDialer(profile, protect)
 
@@ -93,59 +154,111 @@ class SshEngine(
      *  Throws with a plain message on failure — CONNECTED is
      *  only reported after real SSH auth succeeds. */
     fun start() {
+        if (!started.compareAndSet(false, true)) {
+            throw IllegalStateException("SSH engine already started")
+        }
+        if (stopped.get()) {
+            throw IllegalStateException("SSH cancelled")
+        }
         running = true
-        registerEd25519()
-        val count = SshConfig.connections(profile)
-        var lastError: Exception? = null
-        for (i in 0 until count) {
-            try {
-                sessions += connectSession(i)
-            } catch (e: Throwable) {
-                lastError = e as? Exception
-                    ?: IllegalStateException(
-                        "SSH failed: ${e.javaClass.simpleName}" +
-                            (e.message?.let { ": $it" } ?: ""),
-                    )
-                if (sessions.isEmpty()) throw lastError
-                AppLog.add(
-                    "ssh",
-                    "SSH connection ${i + 1}/$count failed, " +
-                        "continuing with ${sessions.size}",
+        val gen = generation.get()
+        try {
+            registerEd25519()
+            // A corrupt/unsupported key (or wrong passphrase)
+            // is a clear, fatal error here — never a silent
+            // fall-through to password auth.
+            if (profile.sshPrivateKey.isNotBlank()) {
+                validatePrivateKey(
+                    profile.sshPrivateKey, profile.sshKeyPassphrase,
                 )
             }
+            val count = SshConfig.connections(profile)
+            desiredConnections = count
+            var lastError: Exception? = null
+            for (i in 0 until count) {
+                checkActive(gen)
+                try {
+                    val session = connectSession(i, gen)
+                    checkActive(gen)
+                    sessions += session
+                } catch (e: Throwable) {
+                    if (fatalError != null || !isActive(gen)) throw e
+                    lastError = e as? Exception
+                        ?: IllegalStateException(
+                            "SSH failed: ${e.javaClass.simpleName}" +
+                                (e.message?.let { ": $it" } ?: ""),
+                        )
+                    if (sessions.isEmpty()) throw lastError
+                    AppLog.add(
+                        "ssh",
+                        "SSH connection ${i + 1}/$count failed, " +
+                            "continuing with ${sessions.size}; " +
+                            "monitor restores the full count",
+                    )
+                }
+            }
+            if (sessions.isEmpty()) {
+                throw lastError
+                    ?: IllegalStateException("SSH connect failed")
+            }
+            checkActive(gen)
+            startSocksServer()
+            startUdp()
+            checkActive(gen)
+            connectedSinceMs = System.currentTimeMillis()
+            stableSinceMs = if (sessions.size >= count) {
+                connectedSinceMs
+            } else {
+                0L
+            }
+            reconnectAttempts = 0
+            healFailStreak = 0
+            onStatus(
+                TunnelStatus(
+                    TunnelState.CONNECTED,
+                    message = connectedMessage(),
+                ),
+            )
+            AppLog.add(
+                "ssh",
+                "SSH connected (${SshConfig.modeLabel(profile.sshMode)}" +
+                    ", ${sessions.size} connection(s)" +
+                    (if (profile.sshUdpgwPort > 0) ", udpgw" else "") +
+                    ")",
+            )
+            startMonitor(gen)
+        } catch (t: Throwable) {
+            // No zombie SOCKS/session holding 1080 after a
+            // failed or cancelled start.
+            stop()
+            throw t
         }
-        if (sessions.isEmpty()) {
-            throw lastError
-                ?: IllegalStateException("SSH connect failed")
+    }
+
+    private fun isActive(gen: Int): Boolean =
+        running && !stopped.get() && gen == generation.get()
+
+    private fun checkActive(gen: Int) {
+        if (!isActive(gen)) {
+            throw IllegalStateException("SSH cancelled")
         }
-        startSocksServer()
-        startUdp()
-        connectedSinceMs = System.currentTimeMillis()
-        reconnectAttempts = 0
-        onStatus(
-            TunnelStatus(
-                TunnelState.CONNECTED,
-                message = connectedMessage(),
-            ),
-        )
-        AppLog.add(
-            "ssh",
-            "SSH connected (${SshConfig.modeLabel(profile.sshMode)}" +
-                ", ${sessions.size} connection(s)" +
-                (if (profile.sshUdpgwPort > 0) ", udpgw" else "") +
-                ")",
-        )
-        startMonitor()
     }
 
     fun stop() {
+        stopped.set(true)
         running = false
+        generation.incrementAndGet()
         connectedSinceMs = 0L
-        try {
-            udpgw?.stop()
-        } catch (_: Exception) {
+        stableSinceMs = 0L
+        monitorThread?.interrupt()
+        monitorThread = null
+        synchronized(udpgwLock) {
+            try {
+                udpgw?.stop()
+            } catch (_: Exception) {
+            }
+            udpgw = null
         }
-        udpgw = null
         try {
             udpSocket?.close()
         } catch (_: Exception) {
@@ -159,6 +272,22 @@ class SshEngine(
         synchronized(clientSockets) {
             clientSockets.toList().forEach { closeQuietly(it) }
             clientSockets.clear()
+        }
+        // Cancel in-flight handshakes first, then live ones:
+        // closing the raw socket + disconnecting the session
+        // aborts connect() now instead of at its timeout.
+        synchronized(transportSockets) {
+            transportSockets.toList().forEach { closeQuietly(it) }
+            transportSockets.clear()
+        }
+        synchronized(connectingSessions) {
+            connectingSessions.toList().forEach {
+                try {
+                    it.disconnect()
+                } catch (_: Exception) {
+                }
+            }
+            connectingSessions.clear()
         }
         synchronized(sessions) {
             sessions.forEach {
@@ -179,42 +308,32 @@ class SshEngine(
                 " · ${profile.sshHost.trim()}:${profile.sshPort}"
         }
 
-    private fun registerEd25519() {
-        // Android has neither Java-15 Ed25519 nor BouncyCastle;
-        // our pure-Kotlin provider fills both JSch slots.
-        JSch.setConfig(
-            "ssh-ed25519",
-            NitrogenSignatureEd25519::class.java.name,
-        )
-        JSch.setConfig(
-            "keypairgen.eddsa",
-            NitrogenKeyPairGenEd25519::class.java.name,
-        )
-        JSch.setConfig(
-            "keypairgen_fromprivate.eddsa",
-            NitrogenKeyPairGenEd25519::class.java.name,
-        )
-        // mwiede jce.XDH throws "requires Java11+" on
-        // Android; without this curve25519 kex can never
-        // run on-device.
-        JSch.setConfig(
-            "xdh",
-            NitrogenXdh::class.java.name,
-        )
-    }
+    private fun registerEd25519() = registerCryptoProviders()
 
-    private fun connectSession(index: Int): Session {
+    private fun connectSession(index: Int, gen: Int): Session {
+        checkActive(gen)
         val started = System.currentTimeMillis()
         val jsch = JSch()
         if (profile.sshPrivateKey.isNotBlank()) {
-            jsch.addIdentity(
-                "nitrogen-ssh",
-                profile.sshPrivateKey.toByteArray(Charsets.UTF_8),
-                null,
-                profile.sshKeyPassphrase
-                    .takeIf { it.isNotEmpty() }
-                    ?.toByteArray(Charsets.UTF_8),
-            )
+            try {
+                jsch.addIdentity(
+                    "nitrogen-ssh",
+                    profile.sshPrivateKey.trim()
+                        .toByteArray(Charsets.UTF_8),
+                    null,
+                    profile.sshKeyPassphrase
+                        .takeIf { it.isNotEmpty() }
+                        ?.toByteArray(Charsets.UTF_8),
+                )
+            } catch (e: Throwable) {
+                // Never silently fall back to password when a
+                // key is set but unusable.
+                val message = "SSH private key is corrupt or " +
+                    "unsupported. Fix the key — password " +
+                    "fallback is disabled while a key is set."
+                fatalError = message
+                throw IllegalStateException(message)
+            }
         }
         val session = jsch.getSession(
             profile.sshUsername.trim(),
@@ -224,6 +343,8 @@ class SshEngine(
         if (profile.sshPassword.isNotEmpty()) {
             session.setPassword(profile.sshPassword)
         }
+        val kiAttempts = AtomicInteger(0)
+        val passwordPrompts = AtomicInteger(0)
         session.userInfo = object : UserInfo, UIKeyboardInteractive {
             override fun getPassphrase(): String? =
                 profile.sshKeyPassphrase.takeIf { it.isNotEmpty() }
@@ -232,7 +353,9 @@ class SshEngine(
                 profile.sshPassword.takeIf { it.isNotEmpty() }
 
             override fun promptPassword(message: String?): Boolean =
-                profile.sshPassword.isNotEmpty()
+                profile.sshPassword.isNotEmpty() &&
+                    passwordPrompts.incrementAndGet() <=
+                    MAX_AUTH_PROMPTS
 
             override fun promptPassphrase(
                 message: String?,
@@ -249,70 +372,39 @@ class SshEngine(
                 instruction: String?,
                 prompt: Array<out String>?,
                 echo: BooleanArray?,
-            ): Array<String>? =
-                if (profile.sshPassword.isEmpty()) {
-                    null
-                } else {
-                    Array(prompt?.size ?: 1) {
-                        profile.sshPassword
-                    }
-                }
+            ): Array<String>? = keyboardInteractiveAnswers(
+                password = profile.sshPassword,
+                promptCount = prompt?.size ?: 0,
+                echo = echo,
+                attempt = kiAttempts.getAndIncrement(),
+            )
         }
         session.setHostKeyRepository(hostKeyRepository())
         session.setConfig("StrictHostKeyChecking", "yes")
         session.setConfig(
             "PreferredAuthentications",
-            if (profile.sshPrivateKey.isNotBlank()) {
-                "publickey,password,keyboard-interactive"
-            } else {
-                // publickey-first with no identity wastes a
-                // round trip and some Dropbear builds then
-                // refuse password auth entirely.
-                "password,keyboard-interactive"
-            },
+            authMethods(
+                hasPrivateKey = profile.sshPrivateKey.isNotBlank(),
+                hasPassword = profile.sshPassword.isNotEmpty(),
+            ),
         )
-        // Dropbear + OpenSSH compatibility proposals.
+        // Dropbear + OpenSSH compatibility proposals. Strong
+        // algorithms first; legacy ssh-rsa (SHA-1) is offered
+        // LAST for both host key and userauth signature, so
+        // old Dropbear/OpenSSH servers that only speak ssh-rsa
+        // still connect without weakening the default order.
+        session.setConfig("kex", KEX_ALGORITHMS)
+        session.setConfig("server_host_key", HOST_KEY_ALGORITHMS)
         session.setConfig(
-            "kex",
-            "curve25519-sha256,curve25519-sha256@libssh.org," +
-                "ecdh-sha2-nistp256,ecdh-sha2-nistp384," +
-                "ecdh-sha2-nistp521," +
-                "diffie-hellman-group-exchange-sha256," +
-                "diffie-hellman-group16-sha512," +
-                "diffie-hellman-group18-sha512," +
-                "diffie-hellman-group14-sha256," +
-                "diffie-hellman-group14-sha1",
+            "PubkeyAcceptedAlgorithms", PUBKEY_ALGORITHMS,
         )
         session.setConfig(
-            "server_host_key",
-            "ssh-ed25519,ecdsa-sha2-nistp256," +
-                "ecdsa-sha2-nistp384,ecdsa-sha2-nistp521," +
-                "rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+            "PubkeyAcceptedKeyTypes", PUBKEY_ALGORITHMS,
         )
-        session.setConfig(
-            "cipher.s2c",
-            "aes256-gcm@openssh.com," +
-                "aes128-gcm@openssh.com,aes256-ctr,aes192-ctr," +
-                "aes128-ctr,aes256-cbc,aes128-cbc",
-        )
-        session.setConfig(
-            "cipher.c2s",
-            "aes256-gcm@openssh.com," +
-                "aes128-gcm@openssh.com,aes256-ctr,aes192-ctr," +
-                "aes128-ctr,aes256-cbc,aes128-cbc",
-        )
-        session.setConfig(
-            "mac.s2c",
-            "hmac-sha2-256-etm@openssh.com," +
-                "hmac-sha2-512-etm@openssh.com,hmac-sha2-256," +
-                "hmac-sha2-512,hmac-sha1",
-        )
-        session.setConfig(
-            "mac.c2s",
-            "hmac-sha2-256-etm@openssh.com," +
-                "hmac-sha2-512-etm@openssh.com,hmac-sha2-256," +
-                "hmac-sha2-512,hmac-sha1",
-        )
+        session.setConfig("cipher.s2c", CIPHER_ALGORITHMS)
+        session.setConfig("cipher.c2s", CIPHER_ALGORITHMS)
+        session.setConfig("mac.s2c", MAC_ALGORITHMS)
+        session.setConfig("mac.c2s", MAC_ALGORITHMS)
         session.setConfig("max_input_buffer_size", "1048576")
         session.setConfig("compression.s2c", "none")
         session.setConfig("compression.c2s", "none")
@@ -332,7 +424,41 @@ class SshEngine(
             ),
         )
         CrashLog.stage("ssh auth start")
-        session.connect(CONNECT_TIMEOUT_MS)
+        connectingSessions += session
+        try {
+            session.connect(CONNECT_TIMEOUT_MS)
+            // Generation re-check after connect: a stop/switch
+            // during the handshake must not resurrect a
+            // session (or a TUN on top of it).
+            checkActive(gen)
+            // TOFU: the first-seen key was held as a candidate
+            // through kex (parallel sessions must agree with
+            // it); persist it now that auth really succeeded.
+            // Unpersistable pin = fail closed, disconnect.
+            if (!hostKeyPin.confirmPersisted()) {
+                val message = "SSH host key could not be " +
+                    "saved to the profile, so the connection " +
+                    "was blocked. Reconnect to retry."
+                fatalError = message
+                throw IllegalStateException(message)
+            }
+            checkActive(gen)
+        } catch (e: Throwable) {
+            try {
+                session.disconnect()
+            } catch (_: Exception) {
+            }
+            if (sessions.isEmpty()) {
+                // No established session relies on the TOFU
+                // candidate yet; a failed round must not pin
+                // a key from a server we never authed to.
+                hostKeyPin.discardCandidateIfUnpersisted()
+            }
+            fatalError?.let { throw IllegalStateException(it) }
+            throw e
+        } finally {
+            connectingSessions -= session
+        }
         CrashLog.stage("ssh auth ok")
         AppLog.add(
             "ssh",
@@ -345,32 +471,40 @@ class SshEngine(
     private fun hostKeyRepository(): HostKeyRepository =
         object : HostKeyRepository {
             override fun check(host: String?, key: ByteArray?): Int {
-                if (key == null) return HostKeyRepository.OK
-                seenFingerprint =
-                    SshConfig.fingerprintSha256(key)
-                val pinned = profile.sshHostKeyFingerprint
-                if (pinned.isBlank()) {
-                    // Trust on first use: the fingerprint is
-                    // surfaced in Logs/UI so it can be pinned;
-                    // locked profiles should carry a pin.
-                    AppLog.add(
-                        "ssh",
-                        "Host key $seenFingerprint " +
-                            "(not pinned in profile)",
-                    )
-                    return HostKeyRepository.OK
+                if (key == null || key.isEmpty()) {
+                    fatalError = "SSH server presented no host " +
+                        "key; connection blocked."
+                    return HostKeyRepository.CHANGED
                 }
-                return if (
-                    SshConfig.fingerprintMatches(pinned, key)
-                ) {
-                    HostKeyRepository.OK
-                } else {
-                    AppLog.add(
-                        "ssh",
-                        "Host key mismatch: profile pins a " +
-                            "different key than $seenFingerprint",
-                    )
-                    HostKeyRepository.CHANGED
+                val fingerprint = SshConfig.fingerprintSha256(key)
+                if (!profile.locked) {
+                    seenFingerprint = fingerprint
+                }
+                return when (hostKeyPin.check(key)) {
+                    SshHostKeyPin.Result.OK -> {
+                        if (!profile.locked &&
+                            profile.sshHostKeyFingerprint.isBlank()
+                        ) {
+                            AppLog.add(
+                                "ssh",
+                                "Host key $fingerprint (first " +
+                                    "seen; pinning to profile)",
+                            )
+                        }
+                        HostKeyRepository.OK
+                    }
+                    SshHostKeyPin.Result.MISMATCH -> {
+                        fatalError = "SSH host key mismatch: " +
+                            "the server key does not match the " +
+                            "pinned key. Connection blocked — " +
+                            "if the server was rebuilt, clear " +
+                            "the fingerprint in the profile."
+                        AppLog.add(
+                            "ssh",
+                            "Host key mismatch; connection blocked",
+                        )
+                        HostKeyRepository.CHANGED
+                    }
                 }
             }
 
@@ -419,6 +553,11 @@ class SshEngine(
             } else {
                 dialer.dial()
             }
+            transportSockets += dialed!!.socket
+            if (stopped.get() || !running) {
+                closeQuietly(dialed!!.socket)
+                throw IllegalStateException("SSH cancelled")
+            }
             AppLog.add(
                 "ssh",
                 "Transport ${dialed!!.stage} ready in " +
@@ -436,7 +575,10 @@ class SshEngine(
         override fun getSocket(): Socket = dialed!!.socket
 
         override fun close() {
-            dialed?.let { closeQuietly(it.socket) }
+            dialed?.let {
+                transportSockets -= it.socket
+                closeQuietly(it.socket)
+            }
             dialed = null
         }
     }
@@ -448,10 +590,19 @@ class SshEngine(
     private fun dialViaTransportRaw(): SshDialer.Dialed {
         val socket = Socket()
         socket.tcpNoDelay = true
-        socket.connect(
-            InetSocketAddress("127.0.0.1", transportPort),
-            CONNECT_TIMEOUT_MS,
-        )
+        // Registered before connect so stop() can cancel a
+        // stuck SlowDNS dial by closing the socket.
+        transportSockets += socket
+        try {
+            socket.connect(
+                InetSocketAddress("127.0.0.1", transportPort),
+                CONNECT_TIMEOUT_MS,
+            )
+        } catch (e: Throwable) {
+            transportSockets -= socket
+            closeQuietly(socket)
+            throw e
+        }
         socket.soTimeout = 0
         return SshDialer.Dialed(
             socket, socket.inputStream, socket.outputStream,
@@ -591,21 +742,66 @@ class SshEngine(
         }
     }
 
-    /** Open a direct-tcpip channel on the next live session. */
+    /** Live sessions, pruning (and disconnecting) dead ones. */
+    private fun pruneAndLive(): List<Session> {
+        val dead: List<Session>
+        val live: List<Session>
+        synchronized(sessions) {
+            dead = sessions.filter { !it.isConnected }
+            if (dead.isNotEmpty()) sessions.removeAll(dead)
+            live = sessions.toList()
+        }
+        dead.forEach {
+            try {
+                it.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+        return live
+    }
+
+    /** Open a direct-tcpip channel on the next live session,
+     *  failing over across the striping set when a session
+     *  turns out dead. A destination refusal is not retried
+     *  on other sessions (same answer, slower). */
     private fun openChannel(
         host: String,
         port: Int,
     ): ChannelStreams {
-        val live = synchronized(sessions) {
-            sessions.filter { it.isConnected }
-        }
+        val live = pruneAndLive()
         if (live.isEmpty()) {
             throw IllegalStateException("SSH session is down")
         }
-        val session = live[
-            (roundRobin.getAndIncrement() and Int.MAX_VALUE) %
-                live.size
-            ]
+        val first = (roundRobin.getAndIncrement() and
+            Int.MAX_VALUE) % live.size
+        var lastError: Throwable? = null
+        for (offset in live.indices) {
+            val session = live[(first + offset) % live.size]
+            if (!session.isConnected) continue
+            try {
+                return openChannelOn(session, host, port)
+            } catch (e: Throwable) {
+                lastError = e
+                val message = e.message.orEmpty()
+                if (message.contains("refused", ignoreCase = true) ||
+                    message.contains(
+                        "unreachable", ignoreCase = true,
+                    )
+                ) {
+                    throw e
+                }
+                if (!session.isConnected) pruneAndLive()
+            }
+        }
+        throw lastError
+            ?: IllegalStateException("SSH session is down")
+    }
+
+    private fun openChannelOn(
+        session: Session,
+        host: String,
+        port: Int,
+    ): ChannelStreams {
         val channel = session.openChannel("direct-tcpip")
             as ChannelDirectTCPIP
         channel.setHost(host)
@@ -622,7 +818,15 @@ class SshEngine(
         }
         val input = channel.inputStream
         val output = channel.outputStream
-        channel.connect(CHANNEL_TIMEOUT_MS)
+        try {
+            channel.connect(CHANNEL_TIMEOUT_MS)
+        } catch (e: Throwable) {
+            try {
+                channel.disconnect()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
         return ChannelStreams(channel, input, output)
     }
 
@@ -689,62 +893,84 @@ class SshEngine(
     }
 
     private fun startUdpgw() {
-        try {
-            val streams = openChannel(
-                "127.0.0.1", profile.sshUdpgwPort,
-            )
-            val client = UdpgwClient(
-                input = streams.input,
-                output = streams.output,
-                onPacket = { connId, address, port, payload ->
-                    val flow = udpgwFlows.byConnId(connId)
-                    val clientAddress = flow?.clientAddress
-                    val clientPort = flow?.clientPort ?: 0
-                    val udp = udpSocket
-                    if (clientAddress != null && clientPort > 0 &&
-                        udp != null
-                    ) {
-                        val framed = socksUdpFrame(
-                            address, port, payload,
-                        )
-                        try {
-                            udp.send(
-                                DatagramPacket(
-                                    framed, framed.size,
-                                    clientAddress, clientPort,
-                                ),
+        synchronized(udpgwLock) {
+            if (udpgw != null || !running) return
+            lastUdpgwAttemptMs = System.currentTimeMillis()
+            try {
+                val streams = openChannel(
+                    "127.0.0.1", profile.sshUdpgwPort,
+                )
+                lateinit var client: UdpgwClient
+                client = UdpgwClient(
+                    input = streams.input,
+                    output = streams.output,
+                    onPacket = { connId, address, port, payload ->
+                        val flow = udpgwFlows.byConnId(connId)
+                        val clientAddress = flow?.clientAddress
+                        val clientPort = flow?.clientPort ?: 0
+                        val udp = udpSocket
+                        if (clientAddress != null &&
+                            clientPort > 0 && udp != null
+                        ) {
+                            val framed = socksUdpFrame(
+                                address, port, payload,
                             )
-                            bytesDown.addAndGet(
-                                payload.size.toLong(),
-                            )
-                        } catch (_: Exception) {
+                            try {
+                                udp.send(
+                                    DatagramPacket(
+                                        framed, framed.size,
+                                        clientAddress, clientPort,
+                                    ),
+                                )
+                                bytesDown.addAndGet(
+                                    payload.size.toLong(),
+                                )
+                            } catch (_: Exception) {
+                            }
                         }
-                    }
-                },
-                onDead = {
-                    AppLog.add(
-                        "ssh",
-                        "udpgw gateway closed; UDP falls back " +
-                            "to DNS-over-TCP",
-                    )
-                    udpgw = null
-                },
-            )
-            udpgw = client
-            client.start()
-            AppLog.add(
-                "ssh",
-                "udpgw gateway connected " +
-                    "(server loopback:${profile.sshUdpgwPort})",
-            )
-        } catch (e: Exception) {
-            AppLog.add(
-                "ssh",
-                "udpgw unavailable (${e.message}); UDP " +
-                    "falls back to DNS-over-TCP",
-            )
+                    },
+                    onDead = {
+                        // Identity check: a stale gateway dying
+                        // must not clear its replacement.
+                        synchronized(udpgwLock) {
+                            if (udpgw === client) udpgw = null
+                        }
+                        AppLog.add(
+                            "ssh",
+                            "udpgw gateway closed; UDP falls " +
+                                "back to DNS-over-TCP until " +
+                                "recreated",
+                        )
+                    },
+                )
+                udpgw = client
+                client.start()
+                AppLog.add(
+                    "ssh",
+                    "udpgw gateway connected " +
+                        "(server loopback:${profile.sshUdpgwPort})",
+                )
+            } catch (e: Exception) {
+                AppLog.add(
+                    "ssh",
+                    "udpgw unavailable (${e.message}); UDP " +
+                        "falls back to DNS-over-TCP",
+                )
+                udpgw = null
+            }
+        }
+    }
+
+    /** Force-recreate udpgw (its channel session died). */
+    private fun restartUdpgw() {
+        synchronized(udpgwLock) {
+            try {
+                udpgw?.stop()
+            } catch (_: Exception) {
+            }
             udpgw = null
         }
+        startUdpgw()
     }
 
     private fun handleUdpDatagram(
@@ -877,77 +1103,179 @@ class SshEngine(
     }
 
     // ---- monitor / reconnect -----------------------------------------
-    private fun startMonitor() {
-        Thread({
-            while (running) {
-                try {
-                    Thread.sleep(MONITOR_MS)
-                } catch (_: InterruptedException) {
-                    break
-                }
-                if (!running) break
-                val live = synchronized(sessions) {
-                    sessions.count { it.isConnected }
-                }
-                if (live > 0) {
-                    reconnectAttempts = 0
-                    continue
-                }
-                // All sessions dead: reconnect with backoff,
-                // SOCKS/TUN stay up (apps stall, not leak).
-                reconnectAttempts += 1
-                if (reconnectAttempts > MAX_RECONNECTS) {
-                    onStatus(
-                        TunnelStatus(
-                            TunnelState.ERROR,
-                            message = "SSH connection lost and " +
-                                "reconnect kept failing.",
-                        ),
-                    )
-                    break
-                }
-                onStatus(
-                    TunnelStatus(
-                        TunnelState.CONNECTING,
-                        message = "SSH connection lost, " +
-                            "reconnecting " +
-                            "(attempt $reconnectAttempts)…",
-                    ),
-                )
-                try {
-                    Thread.sleep(
-                        minOf(
-                            3_000L shl (reconnectAttempts - 1),
-                            60_000L,
-                        ),
-                    )
-                    if (!running) break
-                    val session = connectSession(0)
-                    synchronized(sessions) {
-                        sessions.clear()
-                        sessions += session
-                    }
-                    if (profile.sshUdpgwPort > 0 && udpgw == null) {
-                        startUdpgw()
-                    }
-                    connectedSinceMs = System.currentTimeMillis()
-                    onStatus(
-                        TunnelStatus(
-                            TunnelState.CONNECTED,
-                            message = connectedMessage(),
-                        ),
-                    )
-                } catch (e: Throwable) {
-                    AppLog.add(
-                        "ssh",
-                        "SSH reconnect failed: ${e.message}",
-                    )
-                }
-            }
-        }, "ssh-monitor").apply {
+    private fun startMonitor(gen: Int) {
+        monitorThread = Thread(
+            { monitorLoop(gen) }, "ssh-monitor",
+        ).apply {
             isDaemon = true
             start()
         }
+    }
+
+    /** Interruptible wait: returns false when stopped/stale. */
+    private fun sleepInterruptible(ms: Long, gen: Int): Boolean {
+        var remaining = ms
+        while (remaining > 0) {
+            if (!isActive(gen)) return false
+            val slice = minOf(remaining, 100L)
+            try {
+                Thread.sleep(slice)
+            } catch (_: InterruptedException) {
+                return isActive(gen)
+            }
+            remaining -= slice
+        }
+        return isActive(gen)
+    }
+
+    /**
+     * Striping heal + reconnect. Prunes dead sessions every
+     * tick, restores the FULL parallel count (not just one),
+     * recreates udpgw, backs off interruptibly, and only
+     * resets the attempt counters after the full count has
+     * been stable for [STABLE_RESET_MS] — a flapping link
+     * cannot reset its way out of exhaustion. Exhaustion
+     * (all sessions down for [MAX_RECONNECTS] rounds, or a
+     * fatal host-key error) reports ERROR; the service then
+     * tears the TUN down instead of leaving a zombie.
+     * Partial loss never tears down a working session: it
+     * keeps healing at capped backoff.
+     */
+    private fun monitorLoop(gen: Int) {
+        while (isActive(gen)) {
+            if (!sleepInterruptible(MONITOR_MS, gen)) break
+            val live = pruneAndLive().size
+            val desired = desiredConnections.coerceAtLeast(1)
+            // udpgw died under live sessions: recreate it
+            // (throttled so a server without udpgw is not
+            // channel-spammed).
+            if (live > 0 && profile.sshUdpgwPort > 0 &&
+                udpgw == null &&
+                System.currentTimeMillis() - lastUdpgwAttemptMs >=
+                UDPGW_RETRY_MS
+            ) {
+                startUdpgw()
+            }
+            if (live >= desired) {
+                val now = System.currentTimeMillis()
+                if (stableSinceMs == 0L) {
+                    stableSinceMs = now
+                } else if (now - stableSinceMs >= STABLE_RESET_MS) {
+                    reconnectAttempts = 0
+                    healFailStreak = 0
+                }
+                continue
+            }
+            stableSinceMs = 0L
+            val wasZero = live == 0
+            if (wasZero) {
+                reconnectAttempts += 1
+                if (reconnectAttempts > MAX_RECONNECTS) {
+                    reportExhausted()
+                    break
+                }
+            }
+            onStatus(
+                TunnelStatus(
+                    TunnelState.CONNECTING,
+                    message = if (wasZero) {
+                        "SSH connection lost, reconnecting " +
+                            "(attempt $reconnectAttempts)…"
+                    } else {
+                        "SSH connection degraded, restoring " +
+                            "parallel connections…"
+                    },
+                ),
+            )
+            if (!sleepInterruptible(
+                    backoffMs(healFailStreak + 1), gen,
+                )
+            ) {
+                break
+            }
+            if (!isActive(gen)) break
+            var healedAny = false
+            var roundError: Throwable? = null
+            while (pruneAndLive().size < desired && isActive(gen)) {
+                try {
+                    val session = connectSession(
+                        pruneAndLive().size, gen,
+                    )
+                    if (!isActive(gen)) {
+                        try {
+                            session.disconnect()
+                        } catch (_: Exception) {
+                        }
+                        break
+                    }
+                    sessions += session
+                    healedAny = true
+                } catch (e: Throwable) {
+                    roundError = e
+                    break
+                }
+            }
+            if (!isActive(gen)) break
+            fatalError?.let { message ->
+                onStatus(
+                    TunnelStatus(TunnelState.ERROR, message = message),
+                )
+                return
+            }
+            if (healedAny) {
+                healFailStreak = 0
+                if (wasZero) {
+                    connectedSinceMs = System.currentTimeMillis()
+                }
+                if (profile.sshUdpgwPort > 0 &&
+                    (wasZero || udpgw == null)
+                ) {
+                    restartUdpgw()
+                }
+                if (pruneAndLive().size >= desired) {
+                    stableSinceMs = System.currentTimeMillis()
+                }
+                onStatus(
+                    TunnelStatus(
+                        TunnelState.CONNECTED,
+                        message = connectedMessage(),
+                    ),
+                )
+                AppLog.add(
+                    "ssh",
+                    "SSH healed: ${pruneAndLive().size}/" +
+                        "$desired connection(s) up",
+                )
+            } else {
+                healFailStreak += 1
+                AppLog.add(
+                    "ssh",
+                    "SSH reconnect failed: ${roundError?.message}",
+                )
+                if (transportPort > 0) {
+                    try {
+                        onTransportDead?.invoke()
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (pruneAndLive().isEmpty() &&
+                    reconnectAttempts >= MAX_RECONNECTS
+                ) {
+                    reportExhausted()
+                    break
+                }
+            }
+        }
+    }
+
+    private fun reportExhausted() {
+        onStatus(
+            TunnelStatus(
+                TunnelState.ERROR,
+                message = "SSH connection lost and reconnect " +
+                    "kept failing.",
+            ),
+        )
     }
 
     private fun readExact(input: InputStream, count: Int): ByteArray {
@@ -979,9 +1307,241 @@ class SshEngine(
         const val MONITOR_MS = 5_000L
         const val MAX_RECONNECTS = 10
 
+        /** Full parallel count must hold this long before the
+         *  reconnect counters reset. */
+        const val STABLE_RESET_MS = 60_000L
+        const val UDPGW_RETRY_MS = 60_000L
+        const val MAX_AUTH_PROMPTS = 3
+
+        // Algorithm proposals: strong first, legacy last.
+        // ssh-rsa (SHA-1) stays available for old
+        // Dropbear/OpenSSH servers, after rsa-sha2, for both
+        // the host key and the userauth signature.
+        const val KEX_ALGORITHMS =
+            "curve25519-sha256,curve25519-sha256@libssh.org," +
+                "ecdh-sha2-nistp256,ecdh-sha2-nistp384," +
+                "ecdh-sha2-nistp521," +
+                "diffie-hellman-group-exchange-sha256," +
+                "diffie-hellman-group16-sha512," +
+                "diffie-hellman-group18-sha512," +
+                "diffie-hellman-group14-sha256," +
+                "diffie-hellman-group14-sha1"
+        const val HOST_KEY_ALGORITHMS =
+            "ssh-ed25519,ecdsa-sha2-nistp256," +
+                "ecdsa-sha2-nistp384,ecdsa-sha2-nistp521," +
+                "rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+        const val PUBKEY_ALGORITHMS = HOST_KEY_ALGORITHMS
+        const val CIPHER_ALGORITHMS =
+            "aes256-gcm@openssh.com," +
+                "aes128-gcm@openssh.com,aes256-ctr,aes192-ctr," +
+                "aes128-ctr,aes256-cbc,aes128-cbc"
+        const val MAC_ALGORITHMS =
+            "hmac-sha2-256-etm@openssh.com," +
+                "hmac-sha2-512-etm@openssh.com,hmac-sha2-256," +
+                "hmac-sha2-512,hmac-sha1"
+
         /** True for modes dialed by SshDialer (not SlowDNS). */
         fun usesDialer(profile: TunnelProfile): Boolean =
             profile.sshMode != SshMode.SLOWDNS
 
+        /** Auth method order. A set-but-unusable key never
+         *  reaches here (preflight blocks it); with a valid
+         *  key and a password both are offered, key first. */
+        fun authMethods(
+            hasPrivateKey: Boolean,
+            hasPassword: Boolean,
+        ): String = when {
+            hasPrivateKey && hasPassword ->
+                "publickey,password,keyboard-interactive"
+            hasPrivateKey -> "publickey"
+            else -> "password,keyboard-interactive"
+        }
+
+        /**
+         * Keyboard-interactive answers. Only a single
+         * non-echo prompt is a password prompt we can answer.
+         * Echo prompts and multi-prompt challenges (OTP etc.)
+         * get null — the password is never sprayed into a
+         * field that is not the password field. Attempts are
+         * capped so a rejecting server cannot loop us.
+         */
+        fun keyboardInteractiveAnswers(
+            password: String,
+            promptCount: Int,
+            echo: BooleanArray?,
+            attempt: Int,
+        ): Array<String>? {
+            if (password.isEmpty() || attempt >= MAX_AUTH_PROMPTS) {
+                return null
+            }
+            if (promptCount != 1) return null
+            if (echo != null && echo.isNotEmpty() && echo[0]) {
+                return null
+            }
+            return arrayOf(password)
+        }
+
+        /** Reconnect backoff: 3s, 6s, 12s, ... capped 60s. */
+        fun backoffMs(attempt: Int): Long {
+            val shift = (attempt - 1).coerceIn(0, 5)
+            return minOf(3_000L shl shift, 60_000L)
+        }
+
+        fun registerCryptoProviders() {
+            // Android has neither Java-15 Ed25519 nor
+            // BouncyCastle; our pure-Kotlin provider fills
+            // both JSch slots.
+            JSch.setConfig(
+                "ssh-ed25519",
+                NitrogenSignatureEd25519::class.java.name,
+            )
+            JSch.setConfig(
+                "keypairgen.eddsa",
+                NitrogenKeyPairGenEd25519::class.java.name,
+            )
+            JSch.setConfig(
+                "keypairgen_fromprivate.eddsa",
+                NitrogenKeyPairGenEd25519::class.java.name,
+            )
+            // mwiede jce.XDH throws "requires Java11+" on
+            // Android; without this curve25519 kex can never
+            // run on-device.
+            JSch.setConfig(
+                "xdh",
+                NitrogenXdh::class.java.name,
+            )
+        }
+
+        /**
+         * Parse (and, when encrypted, decrypt) the private
+         * key before any network I/O. Throws a plain,
+         * actionable error for a corrupt/unsupported key, a
+         * missing passphrase, or a wrong passphrase — the
+         * caller must not fall back to password auth.
+         */
+        fun validatePrivateKey(keyText: String, passphrase: String) {
+            registerCryptoProviders()
+            val keyPair = try {
+                KeyPair.load(
+                    JSch(),
+                    keyText.trim().toByteArray(Charsets.UTF_8),
+                    null,
+                )
+            } catch (e: Throwable) {
+                throw IllegalStateException(
+                    "SSH private key is corrupt or unsupported. " +
+                        "Fix the key — password fallback is " +
+                        "disabled while a key is set.",
+                )
+            }
+            try {
+                if (keyPair.isEncrypted) {
+                    if (passphrase.isEmpty()) {
+                        throw IllegalStateException(
+                            "SSH private key is " +
+                                "passphrase-protected; enter " +
+                                "its passphrase.",
+                        )
+                    }
+                    val ok = try {
+                        keyPair.decrypt(
+                            passphrase.toByteArray(Charsets.UTF_8),
+                        )
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!ok) {
+                        throw IllegalStateException(
+                            "SSH private key passphrase is " +
+                                "wrong. Fix it — password " +
+                                "fallback is disabled while a " +
+                                "key is set.",
+                        )
+                    }
+                }
+            } finally {
+                try {
+                    keyPair.dispose()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Host-key pin state for one engine (all parallel sessions
+ * and reconnects share it).
+ *
+ * - Profile already pins a key: every session must match it.
+ * - No pin yet (TOFU): the first-seen key becomes the
+ *   candidate; every parallel/reconnect session must present
+ *   the SAME key, and [confirmPersisted] must durably store
+ *   it after the first successful auth. No persistence
+ *   callback, or a failed store, fails closed — the key is
+ *   never trusted unpinned across sessions.
+ */
+internal class SshHostKeyPin(
+    pinnedFingerprint: String,
+    private val persist: ((String, ByteArray) -> Boolean)?,
+) {
+    enum class Result { OK, MISMATCH }
+
+    private var pinned: String = pinnedFingerprint.trim()
+    private var candidate: String? = null
+    private var candidateKey: ByteArray? = null
+
+    @Synchronized
+    fun check(key: ByteArray): Result {
+        val pin = pinned
+        if (pin.isNotEmpty()) {
+            return if (SshConfig.fingerprintMatches(pin, key)) {
+                Result.OK
+            } else {
+                Result.MISMATCH
+            }
+        }
+        val fingerprint = SshConfig.fingerprintSha256(key)
+        val seen = candidate
+        if (seen == null) {
+            candidate = fingerprint
+            candidateKey = key.copyOf()
+            return Result.OK
+        }
+        return if (seen == fingerprint) {
+            Result.OK
+        } else {
+            Result.MISMATCH
+        }
+    }
+
+    /**
+     * After a successful auth: persist the TOFU candidate.
+     * True when a pin is in force (pre-existing, or just
+     * stored); false fails the connection closed.
+     */
+    @Synchronized
+    fun confirmPersisted(): Boolean {
+        val seen = candidate ?: return pinned.isNotEmpty()
+        if (pinned == seen) return true
+        if (pinned.isNotEmpty()) return false
+        val key = candidateKey ?: return false
+        val stored = try {
+            persist?.invoke(seen, key.copyOf()) == true
+        } catch (_: Throwable) {
+            false
+        }
+        if (stored) pinned = seen
+        return stored
+    }
+
+    /** A failed round with no established session must not
+     *  keep a candidate from a server we never authed to. */
+    @Synchronized
+    fun discardCandidateIfUnpersisted() {
+        if (pinned.isEmpty()) {
+            candidate = null
+            candidateKey = null
+        }
     }
 }

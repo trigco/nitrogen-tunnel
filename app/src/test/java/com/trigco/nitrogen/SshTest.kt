@@ -4,6 +4,8 @@ import com.trigco.nitrogen.core.Ed25519
 import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.SshConfig
 import com.trigco.nitrogen.core.SshDialer
+import com.trigco.nitrogen.core.SshEngine
+import com.trigco.nitrogen.core.SshHostKeyPin
 import com.trigco.nitrogen.core.UdpgwClient
 import com.trigco.nitrogen.core.WsInputStream
 import com.trigco.nitrogen.core.WsOutputStream
@@ -23,6 +25,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class SshConfigTest {
@@ -693,5 +696,233 @@ class Api26CompatGuardTest {
             "API>26 crash-class tokens in main sources: $hits",
             hits.isEmpty(),
         )
+    }
+}
+
+/**
+ * Engine auth/host-key/reconnect policy: TOFU pin state,
+ * private-key preflight (no silent password fallback),
+ * keyboard-interactive answers, algorithm order, backoff.
+ * Keys below are throwaway unit-test-only keys.
+ */
+class SshEngineTest {
+
+    private val edKey = """
+        -----BEGIN OPENSSH PRIVATE KEY-----
+        b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+        QyNTUxOQAAACAyATUKj1qBKJGR3HR+d4c+IGgV6qgg0FhMPskJFTGdmQAAAKDzX6Ng81+j
+        YAAAAAtzc2gtZWQyNTUxOQAAACAyATUKj1qBKJGR3HR+d4c+IGgV6qgg0FhMPskJFTGdmQ
+        AAAEBPhh7evZ3G6LY5KEZo+4G0i83OA0miiDKoeULHr/Ui4zIBNQqPWoEokZHcdH53hz4g
+        aBXqqCDQWEw+yQkVMZ2ZAAAAF25pdHJvZ2VuLXVuaXQtdGVzdC1vbmx5AQIDBAUG
+        -----END OPENSSH PRIVATE KEY-----
+    """.trimIndent()
+
+    @Test
+    fun tofuFirstSeenPersistsAndParallelMustAgree() {
+        val keyA = byteArrayOf(1, 2, 3, 4)
+        val keyB = byteArrayOf(9, 9, 9, 9)
+        var persisted: String? = null
+        val pin = SshHostKeyPin("") { fingerprint, _ ->
+            persisted = fingerprint
+            true
+        }
+        assertEquals(SshHostKeyPin.Result.OK, pin.check(keyA))
+        // Parallel session presenting a different key blocks.
+        assertEquals(
+            SshHostKeyPin.Result.MISMATCH, pin.check(keyB),
+        )
+        assertEquals(SshHostKeyPin.Result.OK, pin.check(keyA))
+        assertTrue(pin.confirmPersisted())
+        assertEquals(SshConfig.fingerprintSha256(keyA), persisted)
+        // After persisting, the pin is in force.
+        assertEquals(
+            SshHostKeyPin.Result.MISMATCH, pin.check(keyB),
+        )
+        assertEquals(SshHostKeyPin.Result.OK, pin.check(keyA))
+        assertTrue(pin.confirmPersisted())
+    }
+
+    @Test
+    fun tofuWithoutPersistenceFailsClosed() {
+        val key = byteArrayOf(1, 2, 3)
+        // No callback at all.
+        val noCallback = SshHostKeyPin("", null)
+        assertEquals(
+            SshHostKeyPin.Result.OK, noCallback.check(key),
+        )
+        assertFalse(noCallback.confirmPersisted())
+        // Callback reports failure / throws.
+        assertFalse(
+            SshHostKeyPin("") { _, _ -> false }.apply {
+                check(key)
+            }.confirmPersisted(),
+        )
+        assertFalse(
+            SshHostKeyPin("") { _, _ -> error("disk") }.apply {
+                check(key)
+            }.confirmPersisted(),
+        )
+    }
+
+    @Test
+    fun existingPinMustMatchAndNeedsNoPersist() {
+        val key = byteArrayOf(5, 6, 7, 8)
+        val pin = SshHostKeyPin(
+            SshConfig.fingerprintSha256(key), null,
+        )
+        assertEquals(SshHostKeyPin.Result.OK, pin.check(key))
+        assertTrue(pin.confirmPersisted())
+        assertEquals(
+            SshHostKeyPin.Result.MISMATCH,
+            pin.check(byteArrayOf(1)),
+        )
+        // MD5-form pin also matches.
+        val md5Pin = SshHostKeyPin(
+            SshConfig.fingerprintMd5Hex(key), null,
+        )
+        assertEquals(SshHostKeyPin.Result.OK, md5Pin.check(key))
+        assertTrue(md5Pin.confirmPersisted())
+    }
+
+    @Test
+    fun failedRoundDiscardsUnpersistedCandidate() {
+        val pin = SshHostKeyPin("") { _, _ -> true }
+        assertEquals(
+            SshHostKeyPin.Result.OK, pin.check(byteArrayOf(1)),
+        )
+        pin.discardCandidateIfUnpersisted()
+        // A later round may TOFU a different key; within a
+        // round agreement is still enforced above.
+        assertEquals(
+            SshHostKeyPin.Result.OK, pin.check(byteArrayOf(2)),
+        )
+        assertTrue(pin.confirmPersisted())
+        pin.discardCandidateIfUnpersisted()
+        assertEquals(
+            SshHostKeyPin.Result.MISMATCH,
+            pin.check(byteArrayOf(1)),
+        )
+    }
+
+    @Test
+    fun corruptPrivateKeyIsFatalNotPasswordFallback() {
+        val corrupt = "-----BEGIN OPENSSH PRIVATE KEY-----\n" +
+            "aGVsbG8gd29ybGQ=\n" +
+            "-----END OPENSSH PRIVATE KEY-----"
+        try {
+            SshEngine.validatePrivateKey(corrupt, "")
+            fail("corrupt key must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("private key"))
+            assertTrue(
+                e.message!!.contains("password fallback"),
+            )
+        }
+        // Valid key parses.
+        SshEngine.validatePrivateKey(edKey, "")
+    }
+
+    @Test
+    fun encryptedKeyPassphraseChecked() {
+        // Throwaway unit-test-only encrypted EC key,
+        // passphrase "test-pass-123".
+        val encrypted = """
+            -----BEGIN OPENSSH PRIVATE KEY-----
+            b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABAKZsaI1u
+            unpwHgw1LQkBubAAAAGAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlz
+            dHAyNTYAAABBBLlEiGZGGqJ14mFdljJjMOXCkBtuMdKk9UHJN2bVdfOMbIVL2uzh/tm/LJ
+            BCPmWdTG3ilK84R6M2mzb9wyvB4ocAAACwuMp6qK00ZFMWyXvA8bw71ri5AWEtxxP4D5lY
+            amtnK3QcxF05ypXCRynBHGYxzNS4KreWv6bug2E+EKcVH+PE7cSxT5r8nSBAM3SLXd3Bz9
+            1ziw4VeH1fL8XER1oTOHd6gw3qn36c1yP82+AceyUyA5jfLjDNxoLD892NxujONRqLmQKi
+            47omZVMcdmaL6gYqgZq9ylSCtger0HIe0b8i1g86O0+sM5DzT9T2YKlwEG0=
+            -----END OPENSSH PRIVATE KEY-----
+        """.trimIndent()
+        SshEngine.validatePrivateKey(encrypted, "test-pass-123")
+        for (bad in listOf("", "wrong-pass")) {
+            try {
+                SshEngine.validatePrivateKey(encrypted, bad)
+                fail("bad passphrase must throw")
+            } catch (e: IllegalStateException) {
+                assertTrue(e.message!!.contains("passphrase"))
+            }
+        }
+    }
+
+    @Test
+    fun authMethodOrder() {
+        assertEquals(
+            "publickey,password,keyboard-interactive",
+            SshEngine.authMethods(true, true),
+        )
+        assertEquals(
+            "publickey", SshEngine.authMethods(true, false),
+        )
+        assertEquals(
+            "password,keyboard-interactive",
+            SshEngine.authMethods(false, true),
+        )
+    }
+
+    @Test
+    fun keyboardInteractiveOnlyAnswersPasswordPrompt() {
+        assertArrayEquals(
+            arrayOf("secret"),
+            SshEngine.keyboardInteractiveAnswers(
+                "secret", 1, booleanArrayOf(false), 0,
+            ),
+        )
+        // Echo prompt is not a password field.
+        assertNull(
+            SshEngine.keyboardInteractiveAnswers(
+                "secret", 1, booleanArrayOf(true), 0,
+            ),
+        )
+        // Multi-prompt (OTP etc.) never gets the password.
+        assertNull(
+            SshEngine.keyboardInteractiveAnswers(
+                "secret", 2, booleanArrayOf(false, false), 0,
+            ),
+        )
+        assertNull(
+            SshEngine.keyboardInteractiveAnswers(
+                "", 1, booleanArrayOf(false), 0,
+            ),
+        )
+        // Attempt cap.
+        assertNull(
+            SshEngine.keyboardInteractiveAnswers(
+                "secret", 1, booleanArrayOf(false),
+                SshEngine.MAX_AUTH_PROMPTS,
+            ),
+        )
+    }
+
+    @Test
+    fun legacySshRsaOfferedLastNotFirst() {
+        for (algorithms in listOf(
+            SshEngine.HOST_KEY_ALGORITHMS,
+            SshEngine.PUBKEY_ALGORITHMS,
+        )) {
+            val parts = algorithms.split(",")
+            assertEquals("ssh-rsa", parts.last())
+            assertTrue(
+                parts.indexOf("rsa-sha2-256") <
+                    parts.indexOf("ssh-rsa"),
+            )
+            assertEquals("ssh-ed25519", parts.first())
+        }
+        assertTrue(
+            SshEngine.KEX_ALGORITHMS
+                .endsWith("diffie-hellman-group14-sha1"),
+        )
+    }
+
+    @Test
+    fun reconnectBackoffCapsAtSixtySeconds() {
+        assertEquals(3_000L, SshEngine.backoffMs(1))
+        assertEquals(6_000L, SshEngine.backoffMs(2))
+        assertEquals(12_000L, SshEngine.backoffMs(3))
+        assertEquals(60_000L, SshEngine.backoffMs(10))
+        assertEquals(60_000L, SshEngine.backoffMs(100))
     }
 }

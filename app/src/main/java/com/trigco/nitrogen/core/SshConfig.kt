@@ -11,9 +11,11 @@ import java.util.Base64
  * SSH profile validation, payload expansion and import parsing.
  * Pure logic (no Android, no sockets) so unit tests cover it.
  * Payload placeholders match the OpenVPN relay exactly
- * ([host] [port] [host_port] [proxy_host] [proxy_port]
- * [proxy_host_port] [sni] [protocol] [method] [ua] [crlf]
- * [lf] [cr] [split] [instant_split] [delay_split]) plus
+ * (case-insensitive: [host] [port] [host_port] [ssh]
+ * [proxy_host] [proxy_port] [proxy_host_port] [sni]
+ * [protocol] [version] [method] [ua] [uri] [referer]
+ * [auth] [raw] [netData] [crlf] [crlf*2] [lf] [cr] [lfcr]
+ * [split] [instant_split] [delay_split]) plus
  * [ssh_host]/[ssh_port] aliases users bring from DarkTunnel.
  */
 object SshConfig {
@@ -69,38 +71,51 @@ object SshConfig {
             "Connection: Keep-Alive[crlf][crlf]",
     )
 
-    /** Expand [template] for this profile (split markers kept
-     *  as the relay sentinels SshDialer sends in parts). */
+    /** Expand the profile payload (split markers kept as the
+     *  relay sentinels SshDialer sends in parts). Placeholder
+     *  set and case-insensitivity live in
+     *  [OpenVpnConfig.expandPayload]; proxy credentials feed
+     *  [auth] and are never logged. */
     fun expandPayload(profile: TunnelProfile): String {
         val remote = OpenVpnConfig.Remote(
             profile.sshHost.trim(), profile.sshPort, "tcp",
         )
         return OpenVpnConfig.expandPayload(
-            profile.sshPayload
-                .replace("[ssh_host_port]", "[host_port]")
-                .replace("[ssh_host]", "[host]")
-                .replace("[ssh_port]", "[port]"),
+            profile.sshPayload,
             remote,
             profile.sshProxyHost.trim(),
             profile.sshProxyPort,
             profile.sshSni.trim(),
+            profile.sshProxyUsername,
+            profile.sshProxyPassword,
         )
     }
 
-    /** True when an expanded payload opens with an HTTP verb,
-     *  so a proxy response (200/101) should be read. Raw
-     *  payloads splice straight into the SSH banner. */
-    fun payloadLooksHttp(expanded: String): Boolean {
-        val head = expanded.trimStart()
-        return listOf(
-            "CONNECT ", "GET ", "POST ", "HEAD ", "PUT ",
-            "OPTIONS ", "PATCH ",
-        ).any { head.startsWith(it) }
-    }
+    /** True when an expanded payload opens with an HTTP
+     *  request line, so a proxy response (200/101) should be
+     *  read. Raw payloads splice into the SSH banner. */
+    fun payloadLooksHttp(expanded: String): Boolean =
+        OpenVpnConfig.payloadLooksHttp(expanded)
 
     /** Validate a profile before any permission prompt.
      *  Returns a plain error, or null when connectable. */
     fun validate(profile: TunnelProfile): String? {
+        if (profile.configError.isNotEmpty()) {
+            return "This profile uses a mode or transport " +
+                "this version does not know, so it cannot " +
+                "connect. Edit it and pick a known mode."
+        }
+        if (!isValidFingerprint(profile.sshHostKeyFingerprint)) {
+            return "That host key fingerprint is not valid " +
+                "(SHA256:… base64, or MD5 hex)."
+        }
+        if (profile.sshMode == SshMode.SOCKS4_PROXY &&
+            profile.sshSocks4UserId.any {
+                it == '\u0000' || it.isWhitespace()
+            }
+        ) {
+            return "SOCKS4 userid cannot contain spaces."
+        }
         val host = profile.sshHost.trim()
         if (host.isEmpty() || host.any { it.isWhitespace() }) {
             return "Enter the SSH host."
@@ -160,6 +175,30 @@ object SshConfig {
                 }
             }
             else -> Unit
+        }
+        // SNI validated at profile time, not only dial time:
+        // invalid SNI, or empty SNI with only an IP fallback,
+        // can never connect in an SSL mode. Same rule the
+        // dialer enforces (OpenVpnConfig.requireSni), with
+        // the same per-mode fallback host.
+        val sniFallback = when (profile.sshMode) {
+            SshMode.SSL_SNI ->
+                profile.sshProxyHost.ifBlank { host }
+            SshMode.PROXY_SNI -> host
+            SshMode.WS_TLS ->
+                profile.sshWsHost.ifBlank { host }
+            SshMode.WS_PROXY ->
+                if (profile.sshSni.isBlank()) null else host
+            else -> null
+        }
+        if (sniFallback != null) {
+            try {
+                OpenVpnConfig.requireSni(
+                    profile.sshSni, sniFallback,
+                )
+            } catch (e: IllegalStateException) {
+                return e.message
+            }
         }
         if (profile.sshMode == SshMode.HTTP_PROXY_PAYLOAD &&
             profile.sshPayload.isBlank()
@@ -254,22 +293,85 @@ object SshConfig {
         MessageDigest.getInstance("MD5").digest(hostKeyBlob)
             .joinToString(":") { "%02x".format(it) }
 
-    /** Normalize a user/panel fingerprint for comparison:
-     *  strips "SHA256:", padding, colons, case. */
-    fun normalizeFingerprint(raw: String): String =
-        raw.trim()
-            .removePrefix("SHA256:")
-            .removePrefix("sha256:")
-            .replace(":", "")
-            .trimEnd('=')
-            .lowercase()
+    /**
+     * Normalize a user/panel fingerprint to a canonical
+     * comparable form. SHA256 base64 is CASE-SENSITIVE and
+     * is preserved exactly (lowercasing it, as before,
+     * could make a different key compare equal in the
+     * folded space and rejected the real spelling's
+     * identity); only the "SHA256:" prefix case and
+     * padding are canonicalised. MD5 hex is case-insensitive
+     * and canonicalises to lowercase without colons. A bare
+     * 43-char base64 body is read as SHA256; 32 hex chars
+     * (colon pairs or not) as MD5. Anything else is
+     * returned trimmed-but-unmatched (never equal to a real
+     * fingerprint) and [isValidFingerprint] rejects it.
+     */
+    fun normalizeFingerprint(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        val body = when {
+            t.startsWith("SHA256:", ignoreCase = true) ->
+                t.substring(7).trim()
+            else -> null
+        }
+        if (body != null) {
+            return "SHA256:" + body.trimEnd('=')
+        }
+        val noColons = t.replace(":", "")
+        if (noColons.length == 32 &&
+            noColons.all {
+                it in '0'..'9' || it in 'a'..'f' ||
+                    it in 'A'..'F'
+            }
+        ) {
+            return noColons.lowercase()
+        }
+        val bare = t.trimEnd('=')
+        if (bare.length == 43 && isBase64(bare)) {
+            return "SHA256:$bare"
+        }
+        return t
+    }
+
+    private fun isBase64(s: String): Boolean = s.all {
+        it in 'A'..'Z' || it in 'a'..'z' ||
+            it in '0'..'9' || it == '+' || it == '/'
+    }
+
+    /**
+     * True for "" (unpinned) or a well-formed pin: SHA256
+     * base64 decoding to exactly 32 bytes (43 chars, or 44
+     * with one "=" pad), or MD5 32-hex / colon pairs.
+     */
+    fun isValidFingerprint(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty()) return true
+        val canonical = normalizeFingerprint(t)
+        if (canonical.startsWith("SHA256:")) {
+            val body = canonical.substring(7)
+            if (body.length != 43 || !isBase64(body)) {
+                return false
+            }
+            return try {
+                Base64.getDecoder().decode("$body=").size == 32
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return canonical.length == 32 && canonical.all {
+            it in '0'..'9' || it in 'a'..'f'
+        }
+    }
 
     /** True when [pinned] (any accepted spelling) matches the
-     *  presented host key. Empty pin = not pinned. */
+     *  presented host key. Empty pin = not pinned. SHA256
+     *  comparison is case-sensitive. */
     fun fingerprintMatches(
         pinned: String,
         hostKeyBlob: ByteArray,
     ): Boolean {
+        if (!isValidFingerprint(pinned)) return false
         val want = normalizeFingerprint(pinned)
         if (want.isEmpty()) return false
         return want == normalizeFingerprint(
@@ -277,6 +379,31 @@ object SshConfig {
         ) || want == normalizeFingerprint(
             fingerprintMd5Hex(hostKeyBlob),
         )
+    }
+
+    /**
+     * Hostnames that may be resolved before the tunnel is
+     * up, by mode — resolving anything else leaks the real
+     * endpoint to the system resolver for no benefit:
+     * SlowDNS resolves nothing (the provider NS domain is
+     * reached through the DNS tunnel itself; the SSH host
+     * is never dialed directly), proxy modes resolve only
+     * the proxy (the target is resolved by the proxy), and
+     * direct/SSL/WS resolve only the actual TCP target
+     * (the front/proxy host when one is set, else the SSH
+     * host — never both, never the SNI/WS-Host header).
+     */
+    fun preResolveHosts(profile: TunnelProfile): List<String> {
+        val host = profile.sshHost.trim()
+        val proxy = profile.sshProxyHost.trim()
+        val target = when (profile.sshMode) {
+            SshMode.SLOWDNS -> return emptyList()
+            in proxyModes -> proxy
+            SshMode.SSL_SNI, SshMode.WS, SshMode.WS_TLS ->
+                proxy.ifEmpty { host }
+            else -> host
+        }
+        return listOf(target).filter { it.isNotEmpty() }
     }
 
     // ---- import parsing ---------------------------------------------
@@ -385,16 +512,20 @@ object SshConfig {
         when (raw.trim().lowercase().replace('_', '-')) {
             "direct" -> SshMode.DIRECT
             "direct-payload", "payload" -> SshMode.DIRECT_PAYLOAD
-            "http-proxy", "proxy" -> SshMode.HTTP_PROXY
-            "proxy-payload" -> SshMode.HTTP_PROXY_PAYLOAD
-            "socks5" -> SshMode.SOCKS5_PROXY
-            "socks4" -> SshMode.SOCKS4_PROXY
+            "http-proxy", "proxy", "http" -> SshMode.HTTP_PROXY
+            "proxy-payload", "http-proxy-payload" ->
+                SshMode.HTTP_PROXY_PAYLOAD
+            "socks5", "socks5-proxy" -> SshMode.SOCKS5_PROXY
+            "socks4", "socks4-proxy", "socks4a" ->
+                SshMode.SOCKS4_PROXY
             "ssl", "ssl-sni", "sni", "tls" -> SshMode.SSL_SNI
-            "proxy-ssl", "proxy-sni" -> SshMode.PROXY_SNI
+            "proxy-ssl", "proxy-sni", "ssl-proxy" ->
+                SshMode.PROXY_SNI
             "ws", "websocket" -> SshMode.WS
             "ws-tls", "wss" -> SshMode.WS_TLS
-            "ws-proxy" -> SshMode.WS_PROXY
-            "slowdns", "dns" -> SshMode.SLOWDNS
+            "ws-proxy", "websocket-proxy" -> SshMode.WS_PROXY
+            "slowdns", "slow-dns", "dns", "dnstt" ->
+                SshMode.SLOWDNS
             else -> SshMode.entries.firstOrNull {
                 it.name.equals(raw.trim(), ignoreCase = true)
             }
@@ -413,4 +544,127 @@ object SshConfig {
             4 -> 4
             else -> 1
         }
+}
+
+/**
+ * Error/message sanitiser for SSH surfaces (status, logs,
+ * crash trail, notification). Locked profiles: class +
+ * stage ONLY — the raw message may embed the hidden host,
+ * proxy, SNI, username, password or payload and must never
+ * reach any surface. Unlocked profiles: the message is
+ * kept useful but every profile secret/endpoint value and
+ * any IP:port / host:port shape is stripped, because
+ * exception text from sockets/proxies routinely embeds
+ * them and logs get shared for support.
+ */
+object Redact {
+
+    private fun safeStage(stage: String): String {
+        val cleaned = stage.trim().lowercase()
+            .filter { it.isLetterOrDigit() || it == ' ' ||
+                it == '-' }
+            .trim()
+        return cleaned.ifEmpty { "connect" }
+            .take(40)
+    }
+
+    private fun safeClass(error: Throwable?): String {
+        val name = error?.javaClass?.simpleName.orEmpty()
+            .filter { it.isLetterOrDigit() || it == '_' }
+        return name.ifEmpty { "Error" }
+    }
+
+    /** Locked: "SSH failed (stage, ClassName)" and nothing
+     *  else. Unlocked: sanitised message (see [safeMessage]). */
+    fun safeError(
+        profile: TunnelProfile,
+        error: Throwable?,
+        stage: String,
+    ): String {
+        val st = safeStage(stage)
+        if (profile.locked) {
+            return "SSH failed ($st, ${safeClass(error)}). " +
+                "Locked profile details are hidden."
+        }
+        val message = error?.message?.takeIf {
+            it.isNotBlank()
+        } ?: return "SSH failed ($st, ${safeClass(error)})."
+        return safeMessage(profile, message, stage)
+    }
+
+    /** Sanitise a free-form SSH message for display/log. */
+    fun safeMessage(
+        profile: TunnelProfile,
+        message: String?,
+        stage: String,
+    ): String {
+        val st = safeStage(stage)
+        if (profile.locked) {
+            return "SSH failed ($st). " +
+                "Locked profile details are hidden."
+        }
+        var out = message?.trim().orEmpty()
+        if (out.isEmpty()) return "SSH failed ($st)."
+        // Exact profile values first, longest first so a
+        // host:port or payload fragment cannot survive via
+        // a shorter overlapping value. Case-insensitive:
+        // resolvers/proxies echo hosts in either case.
+        val secrets = buildList {
+            add(profile.sshHost)
+            add(profile.sshProxyHost)
+            add(profile.sshSni)
+            add(profile.sshWsHost)
+            add(profile.sshUsername)
+            add(profile.sshPassword)
+            add(profile.sshProxyUsername)
+            add(profile.sshProxyPassword)
+            add(profile.sshSocks4UserId)
+            add(profile.sshKeyPassphrase)
+            add(profile.sshHostKeyFingerprint)
+            add(profile.sshDnsDomain)
+            add(profile.sshDnsPublicKey)
+            add(profile.sshPayload)
+            add(profile.sshPrivateKey)
+            // Payload as actually sent (expanded) and its
+            // line fragments, in case a proxy echoes it back.
+            runCatching { add(SshConfig.expandPayload(profile)) }
+            profile.sshPayload
+                .split(Regex("\\[[a-z_]+]"))
+                .forEach { add(it) }
+            profile.sshPrivateKey.lines().forEach { add(it) }
+        }.map { it.trim() }
+            .filter { it.length >= 3 }
+            .distinct()
+            .sortedByDescending { it.length }
+        for (secret in secrets) {
+            out = out.replace(secret, "[hidden]", ignoreCase = true)
+        }
+        // Endpoint shapes that are not literal profile values
+        // (resolved IPs, front hosts): [v6]:port, ipv4:port,
+        // ipv4, hostname:port, user:pass@ authority.
+        out = out.replace(
+            Regex("\\[[0-9A-Fa-f:]+](:\\d{1,5})?"), "[hidden]",
+        )
+        out = out.replace(
+            Regex(
+                "\\b(?:\\d{1,3}\\.){3}\\d{1,3}" +
+                    "(?::\\d{1,5})?\\b",
+            ),
+            "[hidden]",
+        )
+        out = out.replace(
+            Regex(
+                "\\b[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+:\\d{1,5}\\b",
+            ),
+            "[hidden]",
+        )
+        out = out.replace(
+            Regex("[^\\s/@:]+:[^\\s/@]+@"), "[hidden]@",
+        )
+        out = out.replace(Regex("\\s+"), " ").trim()
+        if (out.isEmpty() || out == "[hidden]") {
+            return "SSH failed ($st)."
+        }
+        return out.take(300)
+    }
 }

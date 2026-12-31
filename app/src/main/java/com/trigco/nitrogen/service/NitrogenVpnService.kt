@@ -32,6 +32,7 @@ import com.trigco.nitrogen.core.OpenVpnClient
 import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.OpenVpnEngineManager
 import com.trigco.nitrogen.core.OpenVpnRelay
+import com.trigco.nitrogen.core.Redact
 import com.trigco.nitrogen.core.SshConfig
 import com.trigco.nitrogen.core.SshEngine
 import com.trigco.nitrogen.core.TunnelState
@@ -134,6 +135,30 @@ class NitrogenVpnService : VpnService() {
     /** SlowDNS: Go DNS core runs under SSH as transport. */
     @Volatile
     private var slowDnsActive = false
+
+    // SlowDNS transport watchdog state: a dead dnstt core
+    // under a live SSH session is restarted (debounced,
+    // capped, stable-period reset) instead of leaving SSH
+    // reconnecting into a dead raw port forever.
+    @Volatile
+    private var slowDnsProfile: TunnelProfile? = null
+
+    @Volatile
+    private var slowDnsEstablished = false
+
+    @Volatile
+    private var slowDnsLatch:
+        java.util.concurrent.CountDownLatch? = null
+
+    @Volatile
+    private var slowDnsRestartAttempts = 0
+
+    @Volatile
+    private var slowDnsStableSinceMs = 0L
+
+    private val slowDnsRestartInFlight =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    private var pendingSlowDnsRestart: Runnable? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -451,6 +476,10 @@ class NitrogenVpnService : VpnService() {
     private fun cancelWatchdog() {
         pendingRestart?.let { watchdogHandler.removeCallbacks(it) }
         pendingRestart = null
+        pendingSlowDnsRestart?.let {
+            watchdogHandler.removeCallbacks(it)
+        }
+        pendingSlowDnsRestart = null
     }
 
     /**
@@ -836,6 +865,16 @@ class NitrogenVpnService : VpnService() {
 
     private fun stopSshSession() {
         sshGeneration += 1
+        // Wake a thread parked on the SlowDNS transport latch
+        // now, not at its 90 s timeout.
+        slowDnsLatch?.countDown()
+        slowDnsEstablished = false
+        slowDnsRestartAttempts = 0
+        slowDnsStableSinceMs = 0L
+        pendingSlowDnsRestart?.let {
+            watchdogHandler.removeCallbacks(it)
+        }
+        pendingSlowDnsRestart = null
         try { sshEngine?.stop() } catch (_: Exception) {}
         sshEngine = null
         sshProfile = null
@@ -854,6 +893,8 @@ class NitrogenVpnService : VpnService() {
         cancelWatchdog()
         try { Mobile.stopTun() } catch (_: Exception) {}
         try { Mobile.stop() } catch (_: Exception) {}
+        slowDnsActive = false
+        slowDnsProfile = null
         tun?.close()
         tun = null
         stopOpenVpnSession()
@@ -910,12 +951,45 @@ class NitrogenVpnService : VpnService() {
                     onStatus = { status ->
                         handleSshStatus(generation, status)
                     },
+                    onHostKeyPin = { fingerprint, key ->
+                        persistSshHostKeyPin(
+                            profile, fingerprint, key,
+                        )
+                    },
+                    onTransportDead = {
+                        scheduleSlowDnsRestart(
+                            generation,
+                            "SSH reconnect failed over SlowDNS",
+                        )
+                    },
                 )
                 sshEngine = engine
                 activeSshEngine = engine
+                if (generation != sshGeneration || userStopped) {
+                    // Stop/switch raced engine creation: never
+                    // start a session nobody owns.
+                    engine.stop()
+                    if (sshEngine === engine) sshEngine = null
+                    if (activeSshEngine === engine) {
+                        activeSshEngine = null
+                    }
+                    return@Thread
+                }
                 CrashLog.init(applicationContext)
                 CrashLog.stage("ssh dial start")
-                engine.preResolve()
+                // Mode-aware pre-resolve ONLY (SshConfig.
+                // preResolveHosts): SlowDNS resolves nothing,
+                // proxy modes only the proxy, direct/SSL/WS
+                // only the TCP target. engine.preResolve()
+                // resolves host+proxy for every mode and
+                // leaks the hidden endpoint to the system
+                // resolver, so it is deliberately not called.
+                for (host in SshConfig.preResolveHosts(profile)) {
+                    try {
+                        java.net.InetAddress.getAllByName(host)
+                    } catch (_: Exception) {
+                    }
+                }
                 engine.start()
                 CrashLog.stage("ssh engine up, establishing TUN")
                 if (generation != sshGeneration || userStopped) {
@@ -941,7 +1015,19 @@ class NitrogenVpnService : VpnService() {
                     ?: throw IllegalStateException(
                         "VPN permission not granted",
                     )
+                if (generation != sshGeneration || userStopped) {
+                    // Stopped while establishing: no zombie TUN.
+                    try { established.close() } catch (_: Exception) {}
+                    engine.stop()
+                    return@Thread
+                }
+                tun = established
                 Mobile.startTun(established.detachFd().toLong())
+                if (generation != sshGeneration || userStopped) {
+                    try { Mobile.stopTun() } catch (_: Exception) {}
+                    engine.stop()
+                    return@Thread
+                }
                 CrashLog.stage("ssh TUN up")
                 clearAutoRestartGuard()
                 sessionEstablished = true
@@ -960,16 +1046,17 @@ class NitrogenVpnService : VpnService() {
                 // Error too: an SSH failure must show as an
                 // error state, never kill the process
                 // (v0.8.64 video: crash to launcher, no log).
-                CrashLog.record(
-                    "ssh start failed: ${e.javaClass.name}: " +
-                        "${e.message}",
+                val safe = Redact.safeError(
+                    profile, e, "ssh start",
                 )
+                CrashLog.record("ssh start failed: $safe")
                 if (generation == sshGeneration && !userStopped) {
-                    Log.e(TAG, "SSH start failed", e)
+                    // No throwable: logcat must not carry the
+                    // raw (possibly locked) endpoint message.
+                    Log.e(TAG, "SSH start failed: $safe")
                     _status.value = TunnelStatus(
                         TunnelState.ERROR,
-                        message = e.message
-                            ?: "SSH failed to connect.",
+                        message = safe,
                     )
                     watchdogHandler.post {
                         val message = _status.value.message
@@ -996,15 +1083,54 @@ class NitrogenVpnService : VpnService() {
         profile: TunnelProfile,
         generation: Int,
     ): Int {
+        _status.value = TunnelStatus(
+            TunnelState.CONNECTING,
+            message = if (profile.locked) {
+                "Connecting locked profile…"
+            } else {
+                "Connecting SlowDNS transport…"
+            },
+        )
+        slowDnsProfile = profile
+        slowDnsActive = true
+        slowDnsEstablished = false
+        slowDnsRestartAttempts = 0
+        try {
+            startSlowDnsCore(profile, generation)
+        } catch (e: Throwable) {
+            if (generation == sshGeneration && !userStopped) {
+                slowDnsActive = false
+                slowDnsProfile = null
+                try { Mobile.stop() } catch (_: Exception) {}
+            }
+            throw e
+        }
+        slowDnsEstablished = true
+        slowDnsStableSinceMs = System.currentTimeMillis()
+        return SLOWDNS_TRANSPORT_PORT
+    }
+
+    /**
+     * Start the Go dnstt core and wait for it, interruptibly:
+     * the latch is awaited in slices and counted down by
+     * stopSshSession, so Disconnect cancels in ~250 ms, not
+     * at the 90 s timeout. Throws on error/timeout/cancel.
+     */
+    private fun startSlowDnsCore(
+        profile: TunnelProfile,
+        generation: Int,
+    ) {
         val cfg = SshConfig.slowDnsTransport(profile)
-        if (!profile.locked) {
-            com.trigco.nitrogen.core.AppLog.add(
-                "slowdns",
+        com.trigco.nitrogen.core.AppLog.add(
+            "slowdns",
+            Redact.safeMessage(
+                profile,
                 "stage=start transport=${cfg.transport} " +
                     "resolver=${cfg.resolver} records=txt " +
                     "dnsttCompat=true",
-            )
-        }
+                "slowdns start",
+            ),
+        )
         val json = JSONObject().apply {
             put("domain", cfg.domain)
             put("publicKey", cfg.publicKey)
@@ -1023,51 +1149,266 @@ class NitrogenVpnService : VpnService() {
             put("connectTimeoutSeconds", cfg.connectTimeoutSeconds)
         }.toString()
         val latch = java.util.concurrent.CountDownLatch(1)
-        val transportError = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val transportError =
+            java.util.concurrent.atomic.AtomicReference<String?>(null)
+        slowDnsLatch = latch
         val transportCallback = object : Callback {
             override fun onState(
                 state: String, message: String, recordType: String,
             ) {
-                if (!profile.locked) {
-                    com.trigco.nitrogen.core.AppLog.add(
-                        "slowdns", "stage=$state $message",
-                    )
-                }
+                if (generation != sshGeneration) return
+                com.trigco.nitrogen.core.AppLog.add(
+                    "slowdns",
+                    Redact.safeMessage(
+                        profile, "stage=$state $message",
+                        "slowdns",
+                    ),
+                )
                 when (state) {
                     Mobile.StateConnected -> latch.countDown()
                     Mobile.StateError -> {
                         transportError.set(message)
                         latch.countDown()
+                        // Established transport died under SSH:
+                        // watchdog-restart it; SSH heal rides
+                        // the same raw port once it is back.
+                        if (slowDnsEstablished && !userStopped &&
+                            slowDnsLatch === latch
+                        ) {
+                            scheduleSlowDnsRestart(
+                                generation, message,
+                            )
+                        }
                     }
                     else -> Unit
                 }
             }
         }
+        if (generation != sshGeneration || userStopped) {
+            throw IllegalStateException("SlowDNS cancelled")
+        }
+        Mobile.start(json, transportCallback)
+        val deadlineMs = System.currentTimeMillis() + 90_000L
+        var ready = false
+        while (System.currentTimeMillis() < deadlineMs) {
+            if (generation != sshGeneration || userStopped) {
+                throw IllegalStateException("SlowDNS cancelled")
+            }
+            if (latch.await(
+                    250, java.util.concurrent.TimeUnit.MILLISECONDS,
+                )
+            ) {
+                ready = true
+                break
+            }
+        }
+        if (generation != sshGeneration || userStopped) {
+            throw IllegalStateException("SlowDNS cancelled")
+        }
+        if (!ready || transportError.get() != null) {
+            throw IllegalStateException(
+                Redact.safeMessage(
+                    profile,
+                    "SlowDNS transport failed" +
+                        (transportError.get()
+                            ?.let { ": $it" } ?: " (timeout)"),
+                    "slowdns transport",
+                ),
+            )
+        }
+    }
+
+    /**
+     * SlowDNS transport-dead watchdog: restart the Go dnstt
+     * core with backoff (3s, 6s, ... capped 60s), debounced
+     * so the engine hook and the core error callback cannot
+     * double-restart. Attempts reset only after the transport
+     * has been stable 60 s. Exhaustion tears the tunnel down
+     * with an error instead of a zombie TUN.
+     */
+    private fun scheduleSlowDnsRestart(
+        generation: Int,
+        reason: String,
+    ) {
+        if (!slowDnsActive || userStopped ||
+            generation != sshGeneration
+        ) {
+            return
+        }
+        val profile = slowDnsProfile ?: return
+        if (!slowDnsRestartInFlight.compareAndSet(false, true)) {
+            return
+        }
+        if (slowDnsStableSinceMs > 0 &&
+            System.currentTimeMillis() - slowDnsStableSinceMs >=
+            60_000L
+        ) {
+            slowDnsRestartAttempts = 0
+        }
+        slowDnsRestartAttempts += 1
+        if (slowDnsRestartAttempts > MAX_SLOWDNS_RESTARTS) {
+            slowDnsRestartInFlight.set(false)
+            Log.e(
+                TAG,
+                "SlowDNS watchdog giving up: " +
+                    Redact.safeMessage(
+                        profile, reason, "slowdns watchdog",
+                    ),
+            )
+            watchdogHandler.post {
+                if (generation == sshGeneration && !userStopped) {
+                    val message = "SlowDNS transport keeps " +
+                        "failing. Reconnect to retry."
+                    stopTunnel()
+                    _status.value = TunnelStatus(
+                        TunnelState.ERROR, message = message,
+                    )
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+            return
+        }
+        val delayMs = SshEngine.backoffMs(slowDnsRestartAttempts)
+        Log.w(
+            TAG,
+            "SlowDNS restart #$slowDnsRestartAttempts " +
+                "in ${delayMs}ms: " +
+                Redact.safeMessage(
+                    profile, reason, "slowdns restart",
+                ),
+        )
         _status.value = TunnelStatus(
             TunnelState.CONNECTING,
             message = if (profile.locked) {
                 "Connecting locked profile…"
             } else {
-                "Connecting SlowDNS transport…"
+                "SlowDNS transport lost, restarting " +
+                    "(attempt $slowDnsRestartAttempts)…"
             },
         )
-        slowDnsActive = true
-        Mobile.start(json, transportCallback)
-        val ready = latch.await(
-            90, java.util.concurrent.TimeUnit.SECONDS,
-        )
-        if (generation != sshGeneration || userStopped) {
-            throw IllegalStateException("SlowDNS cancelled")
+        watchdogHandler.post { updateNotification() }
+        val restart = Runnable {
+            pendingSlowDnsRestart = null
+            Thread({
+                var rescheduled = false
+                try {
+                    if (generation != sshGeneration || userStopped ||
+                        !slowDnsActive
+                    ) {
+                        return@Thread
+                    }
+                    slowDnsEstablished = false
+                    try { Mobile.stop() } catch (_: Exception) {}
+                    startSlowDnsCore(profile, generation)
+                    slowDnsEstablished = true
+                    slowDnsStableSinceMs =
+                        System.currentTimeMillis()
+                    Log.i(TAG, "SlowDNS transport restarted")
+                } catch (e: Throwable) {
+                    if (generation == sshGeneration &&
+                        !userStopped && slowDnsActive
+                    ) {
+                        slowDnsRestartInFlight.set(false)
+                        scheduleSlowDnsRestart(
+                            generation,
+                            e.message ?: "restart failed",
+                        )
+                        rescheduled = true
+                    }
+                } finally {
+                    if (!rescheduled) {
+                        slowDnsRestartInFlight.set(false)
+                    }
+                }
+            }, "slowdns-restart").apply { isDaemon = true }.start()
         }
-        if (!ready || transportError.get() != null) {
-            slowDnsActive = false
-            try { Mobile.stop() } catch (_: Exception) {}
-            throw IllegalStateException(
-                "SlowDNS transport failed" +
-                    (transportError.get()?.let { ": $it" } ?: " (timeout)"),
-            )
+        pendingSlowDnsRestart = restart
+        watchdogHandler.postDelayed(restart, delayMs)
+    }
+
+    /**
+     * TOFU host-key pin persistence: merge ONLY the fingerprint
+     * into the stored profile (by id, else a unique identity
+     * match; locked/default profiles included — internal
+     * merge, no UI edit, no other field touched, so a stale
+     * in-memory profile cannot overwrite newer edits).
+     * Returns false when no stored profile matches or a
+     * different pin is already stored; the engine then fails
+     * closed. Runs on the engine connect thread.
+     */
+    private fun persistSshHostKeyPin(
+        profile: TunnelProfile,
+        fingerprint: String,
+        key: ByteArray,
+    ): Boolean = try {
+        runBlocking {
+            val store = ProfileStore(applicationContext)
+            val library = store.loadLibrary()
+            fun identityMatches(entry: TunnelProfile): Boolean =
+                entry.profileType == profile.profileType &&
+                    entry.sshHost.trim() == profile.sshHost.trim() &&
+                    entry.sshPort == profile.sshPort &&
+                    entry.sshUsername.trim() ==
+                    profile.sshUsername.trim() &&
+                    entry.sshMode == profile.sshMode
+            // Id match must still be the same server identity:
+            // a slot/profile edited or replaced mid-connect
+            // must not receive this server's pin.
+            val entry = library.profiles.firstOrNull {
+                profile.id.isNotBlank() && it.id == profile.id &&
+                    identityMatches(it)
+            } ?: library.active?.takeIf { identityMatches(it) }
+                ?: library.profiles.filter { identityMatches(it) }
+                    .singleOrNull()
+            when {
+                entry != null -> {
+                    when {
+                        entry.sshHostKeyFingerprint.isBlank() -> {
+                            store.saveLibrary(
+                                library.update(
+                                    entry.id,
+                                    entry.copy(
+                                        sshHostKeyFingerprint =
+                                            fingerprint,
+                                    ),
+                                ),
+                            )
+                            true
+                        }
+                        else -> SshConfig.fingerprintMatches(
+                            entry.sshHostKeyFingerprint, key,
+                        )
+                    }
+                }
+                library.profiles.isEmpty() -> {
+                    val single = store.load()
+                    if (single != null && identityMatches(single)) {
+                        if (single.sshHostKeyFingerprint.isBlank()) {
+                            store.save(
+                                single.copy(
+                                    sshHostKeyFingerprint =
+                                        fingerprint,
+                                ),
+                            )
+                            true
+                        } else {
+                            SshConfig.fingerprintMatches(
+                                single.sshHostKeyFingerprint, key,
+                            )
+                        }
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
         }
-        return SLOWDNS_TRANSPORT_PORT
+    } catch (e: Throwable) {
+        // No throwable: raw text stays out of logcat.
+        Log.e(TAG, "SSH host-key pin persist failed: " +
+            e.javaClass.simpleName)
+        false
     }
 
     private fun handleSshStatus(
@@ -1088,10 +1429,43 @@ class NitrogenVpnService : VpnService() {
             }
             TunnelState.CONNECTING -> Unit
         }
-        _status.value = status
+        // Engine error text may embed endpoint/proxy/
+        // payload: locked gets stage-only, unlocked gets
+        // secrets/IP:port stripped (Redact).
+        val sshProf = sshProfile
+        val safeStatus = if (
+            sshProf != null &&
+            (status.state == TunnelState.ERROR ||
+                status.state == TunnelState.DISCONNECTED) &&
+            status.message.isNotBlank()
+        ) {
+            status.copy(
+                message = Redact.safeMessage(
+                    sshProf, status.message, "ssh",
+                ),
+            )
+        } else {
+            status
+        }
+        _status.value = safeStatus
         watchdogHandler.post {
             updateNotification()
             refreshSurfaces()
+            // Monitor exhaustion / fatal host-key error: tear
+            // the TUN + transport down (error message kept)
+            // instead of leaving a zombie VPN capturing
+            // traffic into a dead SSH engine.
+            if (status.state == TunnelState.ERROR &&
+                generation == sshGeneration && !userStopped
+            ) {
+                val message = safeStatus.message
+                stopTunnel()
+                _status.value = TunnelStatus(
+                    TunnelState.ERROR, message = message,
+                )
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
     }
 
@@ -1219,6 +1593,7 @@ class NitrogenVpnService : VpnService() {
             if (slowDnsActive) {
                 try { Mobile.stop() } catch (_: Exception) {}
                 slowDnsActive = false
+                slowDnsProfile = null
             }
         } else if (wasOpenVpn) {
             stopOpenVpnSession()
@@ -1630,6 +2005,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_OVPN_PROFILE = "ovpnProfile"
         private const val NOTIFICATION_ID = 1
         private const val SLOWDNS_TRANSPORT_PORT = 1081
+        private const val MAX_SLOWDNS_RESTARTS = 5
         private const val PREFS = "nitrogen_vpn_service"
         private const val KEY_AUTO_RESTART_AT = "auto_restart_at"
         private const val KEY_AUTO_RESTART_COUNT =

@@ -56,7 +56,6 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.data.DefaultDnsProfile
@@ -1242,7 +1241,7 @@ private fun ConnectSheet(
                         onValueChange = { proxyHost = it },
                         label = { Text(if (mode == OvpnMode.SSL_SNI) "SSL proxy host" else "Proxy host") },
                         singleLine = true,
-                        modifier = Modifier.weight(2f),
+                        modifier = Modifier.weight(2f).height(64.dp),
                     )
                     OutlinedTextField(
                         value = proxyPort,
@@ -1254,7 +1253,7 @@ private fun ConnectSheet(
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(64.dp),
                     )
                 }
                 if (mode != OvpnMode.SSL_SNI) Row(
@@ -1265,15 +1264,15 @@ private fun ConnectSheet(
                         onValueChange = { proxyUser = it },
                         label = { Text("Proxy username") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(64.dp),
                     )
-                    OutlinedTextField(
+                    SecretTextField(
                         value = proxyPass,
                         onValueChange = { proxyPass = it },
-                        label = { Text("Proxy password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.weight(1f),
+                        label = "Proxy password",
+                        secretName = "proxy password",
+                        identityKey = server.id + "|" + autoPoolSize,
+                        modifier = Modifier.weight(1f).height(64.dp),
                     )
                 }
             }

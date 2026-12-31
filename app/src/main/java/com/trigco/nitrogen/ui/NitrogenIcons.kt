@@ -550,6 +550,43 @@ object NitrogenIcons {
         }
     }
 
+    /** Eye: thick almond outline, duotone iris, solid pupil.
+     *  Password show toggle (visible state). */
+    val Eye: ImageVector by lazy {
+        icon("NitrogenEye") {
+            stroke(width = 2.6f) {
+                moveTo(2.8f, 12f)
+                curveTo(5.4f, 6.9f, 8.5f, 4.9f, 12f, 4.9f)
+                curveTo(15.5f, 4.9f, 18.6f, 6.9f, 21.2f, 12f)
+                curveTo(18.6f, 17.1f, 15.5f, 19.1f, 12f, 19.1f)
+                curveTo(8.5f, 19.1f, 5.4f, 17.1f, 2.8f, 12f)
+                close()
+            }
+            fill(0.35f) { circ(12f, 12f, 3.4f) }
+            fill { circ(12f, 12f, 1.7f) }
+        }
+    }
+
+    /** Eye-off: same almond + iris, cut by a thick slash.
+     *  Password show toggle (hidden state). */
+    val EyeOff: ImageVector by lazy {
+        icon("NitrogenEyeOff") {
+            stroke(width = 2.6f, alpha = 0.75f) {
+                moveTo(2.8f, 12f)
+                curveTo(5.4f, 6.9f, 8.5f, 4.9f, 12f, 4.9f)
+                curveTo(15.5f, 4.9f, 18.6f, 6.9f, 21.2f, 12f)
+                curveTo(18.6f, 17.1f, 15.5f, 19.1f, 12f, 19.1f)
+                curveTo(8.5f, 19.1f, 5.4f, 17.1f, 2.8f, 12f)
+                close()
+            }
+            fill(0.35f) { circ(12f, 12f, 3.1f) }
+            stroke(width = 3f) {
+                moveTo(4.2f, 19.8f)
+                lineTo(19.8f, 4.2f)
+            }
+        }
+    }
+
     /** Globe: thick ring, meridian, equator. */
     val Globe: ImageVector by lazy {
         icon("NitrogenGlobe") {

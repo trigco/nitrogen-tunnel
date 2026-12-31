@@ -20,6 +20,8 @@ import com.trigco.nitrogen.model.ProfileLibrary
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.model.isValidPublicKey
 import com.trigco.nitrogen.model.isValidTunnelDomain
+import com.trigco.nitrogen.model.mergeLockedEdit
+import com.trigco.nitrogen.model.withoutStaleEngineFields
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -122,6 +124,54 @@ class MainViewModel(
         }
     }
 
+    /**
+     * Fresh-profile whitelist: a NEW profile is built from
+     * TunnelProfile() defaults plus only these explicitly
+     * whitelisted carry-overs (the user's resolver library,
+     * and for DNS profiles their DNS transport settings) —
+     * never `base.copy(...)` with a blacklist of clears,
+     * which kept inheriting stale secrets/fields (SSH
+     * credentials on a DNS profile, a locked profile's
+     * resolver/icon, expiry/HWID) whenever a field was
+     * added. A locked base contributes nothing.
+     */
+    private fun resolverWhitelist(): TunnelProfile {
+        val base = _profile.value
+        return if (base.locked) {
+            TunnelProfile()
+        } else {
+            TunnelProfile(
+                resolver = base.resolver,
+                resolvers = base.resolvers,
+                selectedResolvers = base.selectedResolvers,
+            )
+        }
+    }
+
+    private fun dnsSettingsWhitelist(): TunnelProfile {
+        val base = _profile.value
+        val withResolvers = resolverWhitelist()
+        return if (base.locked || base.profileType != ProfileType.DNS) {
+            withResolvers
+        } else {
+            withResolvers.copy(
+                transport = base.transport,
+                mode = base.mode,
+                recordTypes = base.recordTypes,
+                favoriteRecordTypes = base.favoriteRecordTypes,
+                mtu = base.mtu,
+                bufferSizeKb = base.bufferSizeKb,
+                dnsWorkers = base.dnsWorkers,
+            )
+        }
+    }
+
+    /** Clear other engines' fields after a type edit so no
+     *  stale secret rides along into storage/export. */
+    private fun clearStaleEngineFields(
+        profile: TunnelProfile,
+    ): TunnelProfile = profile.withoutStaleEngineFields()
+
     /** Switch active profile. Caller disconnects first if connected. */
     fun switchProfile(id: String) {
         if (id == _library.value.activeId) return
@@ -163,42 +213,41 @@ class MainViewModel(
     fun editProfile(id: String, edited: TunnelProfile): Boolean {
         val current = _library.value.profiles
             .firstOrNull { it.id == id } ?: return false
+        // Locked: fingerprint is frozen, a blank/garbage form
+        // value must not block the locked merge.
+        if (!current.locked && edited.isSsh &&
+            !com.trigco.nitrogen.core.SshConfig
+                .isValidFingerprint(edited.sshHostKeyFingerprint)
+        ) {
+            return false
+        }
         val next = if (current.locked) {
-            current.copy(
-                name = edited.name.trim().ifEmpty { current.name },
-                mtu = edited.mtu,
-                ovpnMode = edited.ovpnMode,
-                ovpnProxyHost = edited.ovpnProxyHost.trim(),
-                ovpnProxyPort = edited.ovpnProxyPort,
-                ovpnProxyUsername = edited.ovpnProxyUsername,
-                ovpnProxyPassword = edited.ovpnProxyPassword,
-                ovpnPayload = edited.ovpnPayload,
-                ovpnSni = edited.ovpnSni.trim(),
-                ovpnDnsOverride = edited.ovpnDnsOverride.trim(),
-                ovpnMtu = edited.ovpnMtu,
-                sshMode = edited.sshMode,
-                sshProxyHost = edited.sshProxyHost.trim(),
-                sshProxyPort = edited.sshProxyPort,
-                sshProxyUsername = edited.sshProxyUsername,
-                sshProxyPassword = edited.sshProxyPassword,
-                sshPayload = edited.sshPayload,
-                sshSni = edited.sshSni.trim(),
-                sshWsHost = edited.sshWsHost.trim(),
-                sshWsPath = edited.sshWsPath.trim(),
-                sshUdpgwPort = edited.sshUdpgwPort,
-                sshConnections = edited.sshConnections,
-            )
+            // One locked-merge rule everywhere: blank form
+            // fields never wipe stored secrets/options.
+            current.mergeLockedEdit(edited)
         } else {
-            edited.copy(
-                id = current.id,
-                profileSet = true,
-                profileCustomized = true,
-                locked = false,
-                serverProfileId = current.serverProfileId,
-                note = current.note,
-                expiresAtEpochMs = current.expiresAtEpochMs,
-                boundHwid = current.boundHwid,
-                icon = current.icon,
+            clearStaleEngineFields(
+                edited.copy(
+                    id = current.id,
+                    name = edited.name.trim()
+                        .ifEmpty { current.name },
+                    profileSet = true,
+                    profileCustomized = true,
+                    locked = false,
+                    serverProfileId = current.serverProfileId,
+                    note = current.note,
+                    expiresAtEpochMs = current.expiresAtEpochMs,
+                    boundHwid = current.boundHwid,
+                    icon = current.icon,
+                    // Explicit edit with a known mode repairs
+                    // an unknown-mode profile.
+                    configError = "",
+                    sshHostKeyFingerprint =
+                        com.trigco.nitrogen.core.SshConfig
+                            .normalizeFingerprint(
+                                edited.sshHostKeyFingerprint,
+                            ),
+                ),
             )
         }
         if (!next.hasUsableCredentials) return false
@@ -458,7 +507,10 @@ class MainViewModel(
         ) {
             return false
         }
-        val base = _profile.value
+        // Fresh whitelist construction: only resolver/DNS
+        // settings carry over (never from a locked base);
+        // every other field is a TunnelProfile() default.
+        val base = dnsSettingsWhitelist()
         val withResolver = if (resolver.isNullOrBlank()) {
             base
         } else {
@@ -478,35 +530,12 @@ class MainViewModel(
             )
         }
         val next = withResolver.copy(
-            id = "",
             domain = cleanDomain,
             publicKey = cleanKey,
             profileSet = true,
             profileCustomized = true,
-            locked = false,
-            serverProfileId = "",
-            note = "",
-            expiresAtEpochMs = 0,
-            boundHwid = "",
             recordTypes = recordTypes?.takeIf { it.isNotEmpty() }
                 ?: base.recordTypes,
-            // Engine is chosen in the wizard, never silently
-            // inherited from the previous profile.
-            profileType = ProfileType.DNS,
-            ovpnConfig = "",
-            ovpnMode = OvpnMode.DIRECT,
-            ovpnProxyHost = "",
-            ovpnProxyPort = 0,
-            ovpnProxyUsername = "",
-            ovpnProxyPassword = "",
-            ovpnPayload = "",
-            ovpnSni = "",
-            ovpnUsername = "",
-            ovpnPassword = "",
-            ovpnAltUsername = "",
-            ovpnAltPassword = "",
-            ovpnDnsOverride = "",
-            ovpnMtu = 0,
             smartTransport = smartTransport,
             quicTransport = quicTransport,
             smartRecord = RecordTypes.normalizeSmartRecord(smartRecord),
@@ -585,21 +614,10 @@ class MainViewModel(
         mtu: Int,
     ): Boolean {
         if (config.isBlank()) return false
-        val base = _profile.value
-        val next = base.copy(
-            id = "",
+        val next = resolverWhitelist().copy(
             name = name.trim().ifEmpty { "OpenVPN profile" },
-            domain = "",
-            publicKey = "",
             profileSet = true,
             profileCustomized = true,
-            locked = false,
-            serverProfileId = "",
-            note = "",
-            expiresAtEpochMs = 0,
-            boundHwid = "",
-            smartTransport = false,
-            quicTransport = false,
             profileType = ProfileType.OPENVPN,
             ovpnConfig = config,
             ovpnMode = mode,
@@ -611,8 +629,6 @@ class MainViewModel(
             ovpnSni = sni.trim(),
             ovpnUsername = username,
             ovpnPassword = password,
-            ovpnAltUsername = "",
-            ovpnAltPassword = "",
             ovpnDnsOverride = dnsOverride.trim(),
             ovpnMtu = if (mtu == 0 || mtu in 576..1500) mtu else 0,
         )
@@ -633,18 +649,17 @@ class MainViewModel(
      * Caller validated with SshConfig.validate already.
      */
     fun createSshProfile(template: TunnelProfile): Boolean {
-        val next = _profile.value.copy(
-            id = "",
+        if (!com.trigco.nitrogen.core.SshConfig
+                .isValidFingerprint(template.sshHostKeyFingerprint)
+        ) {
+            return false
+        }
+        // Fresh whitelist: template SSH fields + resolver
+        // library only; no stale DNS/OpenVPN/locked fields.
+        val next = resolverWhitelist().copy(
             name = template.name.trim().ifEmpty { "SSH profile" },
-            domain = "", publicKey = "",
             profileSet = true, profileCustomized = true,
-            locked = false, serverProfileId = "",
-            note = "", expiresAtEpochMs = 0, boundHwid = "",
-            smartTransport = false, quicTransport = false,
             profileType = ProfileType.SSH,
-            ovpnConfig = "", ovpnUsername = "",
-            ovpnPassword = "", ovpnAltUsername = "",
-            ovpnAltPassword = "", ovpnPayload = "",
             sshMode = template.sshMode,
             sshHost = template.sshHost.trim(),
             sshPort = template.sshPort.coerceIn(1, 65535),
@@ -653,11 +668,15 @@ class MainViewModel(
             sshPrivateKey = template.sshPrivateKey,
             sshKeyPassphrase = template.sshKeyPassphrase,
             sshHostKeyFingerprint =
-                template.sshHostKeyFingerprint.trim(),
+                com.trigco.nitrogen.core.SshConfig
+                    .normalizeFingerprint(
+                        template.sshHostKeyFingerprint,
+                    ),
             sshProxyHost = template.sshProxyHost.trim(),
             sshProxyPort = template.sshProxyPort.coerceIn(0, 65535),
             sshProxyUsername = template.sshProxyUsername,
             sshProxyPassword = template.sshProxyPassword,
+            sshSocks4UserId = template.sshSocks4UserId,
             sshPayload = template.sshPayload,
             sshSni = template.sshSni.trim(),
             sshWsHost = template.sshWsHost.trim(),
@@ -669,7 +688,12 @@ class MainViewModel(
             sshUdpgwPort = template.sshUdpgwPort.coerceIn(0, 65535),
             sshConnections = template.sshConnections,
         )
-        if (!next.hasUsableCredentials) return false
+        if (!next.hasUsableCredentials ||
+            com.trigco.nitrogen.core.SshConfig
+                .validate(next) != null
+        ) {
+            return false
+        }
         if (_library.value.profiles.isEmpty()) {
             applyLibrary(ProfileLibrary.fromSingle(next))
         } else {
@@ -686,53 +710,56 @@ class MainViewModel(
     fun updateSshProfile(template: TunnelProfile): Boolean {
         val current = _profile.value
         if (!current.isSsh) return false
+        if (!current.locked &&
+            !com.trigco.nitrogen.core.SshConfig
+                .isValidFingerprint(template.sshHostKeyFingerprint)
+        ) {
+            return false
+        }
         val next = if (current.locked) {
-            current.copy(
-                sshMode = template.sshMode,
-                sshProxyHost = template.sshProxyHost.trim(),
-                sshProxyPort =
-                    template.sshProxyPort.coerceIn(0, 65535),
-                sshProxyUsername = template.sshProxyUsername,
-                sshProxyPassword = template.sshProxyPassword,
-                sshPayload = template.sshPayload,
-                sshSni = template.sshSni.trim(),
-                sshWsHost = template.sshWsHost.trim(),
-                sshWsPath = template.sshWsPath.trim(),
-                sshDnsTransport = template.sshDnsTransport,
-                sshUdpgwPort =
-                    template.sshUdpgwPort.coerceIn(0, 65535),
-                sshConnections = template.sshConnections,
-            )
+            // Same locked merge as library edit: blank hidden
+            // fields keep stored values, sshDnsTransport
+            // included, validation runs on the merged
+            // profile (real secrets present), never on the
+            // blank form.
+            current.mergeLockedEdit(template)
         } else {
-            current.copy(
-                name = template.name.trim()
-                    .ifEmpty { current.name },
-                sshMode = template.sshMode,
-                sshHost = template.sshHost.trim(),
-                sshPort = template.sshPort.coerceIn(1, 65535),
-                sshUsername = template.sshUsername.trim(),
-                sshPassword = template.sshPassword,
-                sshPrivateKey = template.sshPrivateKey,
-                sshKeyPassphrase = template.sshKeyPassphrase,
-                sshHostKeyFingerprint =
-                    template.sshHostKeyFingerprint.trim(),
-                sshProxyHost = template.sshProxyHost.trim(),
-                sshProxyPort =
-                    template.sshProxyPort.coerceIn(0, 65535),
-                sshProxyUsername = template.sshProxyUsername,
-                sshProxyPassword = template.sshProxyPassword,
-                sshPayload = template.sshPayload,
-                sshSni = template.sshSni.trim(),
-                sshWsHost = template.sshWsHost.trim(),
-                sshWsPath = template.sshWsPath.trim(),
-                sshDnsDomain = template.sshDnsDomain.trim(),
-                sshDnsPublicKey = template.sshDnsPublicKey.trim(),
-                sshDnsResolver = template.sshDnsResolver.trim(),
-                sshDnsTransport = template.sshDnsTransport,
-                sshUdpgwPort =
-                    template.sshUdpgwPort.coerceIn(0, 65535),
-                sshConnections = template.sshConnections,
-                profileCustomized = true,
+            clearStaleEngineFields(
+                current.copy(
+                    name = template.name.trim()
+                        .ifEmpty { current.name },
+                    sshMode = template.sshMode,
+                    sshHost = template.sshHost.trim(),
+                    sshPort = template.sshPort.coerceIn(1, 65535),
+                    sshUsername = template.sshUsername.trim(),
+                    sshPassword = template.sshPassword,
+                    sshPrivateKey = template.sshPrivateKey,
+                    sshKeyPassphrase = template.sshKeyPassphrase,
+                    sshHostKeyFingerprint =
+                        com.trigco.nitrogen.core.SshConfig
+                            .normalizeFingerprint(
+                                template.sshHostKeyFingerprint,
+                            ),
+                    sshProxyHost = template.sshProxyHost.trim(),
+                    sshProxyPort =
+                        template.sshProxyPort.coerceIn(0, 65535),
+                    sshProxyUsername = template.sshProxyUsername,
+                    sshProxyPassword = template.sshProxyPassword,
+                    sshSocks4UserId = template.sshSocks4UserId,
+                    sshPayload = template.sshPayload,
+                    sshSni = template.sshSni.trim(),
+                    sshWsHost = template.sshWsHost.trim(),
+                    sshWsPath = template.sshWsPath.trim(),
+                    sshDnsDomain = template.sshDnsDomain.trim(),
+                    sshDnsPublicKey = template.sshDnsPublicKey.trim(),
+                    sshDnsResolver = template.sshDnsResolver.trim(),
+                    sshDnsTransport = template.sshDnsTransport,
+                    sshUdpgwPort =
+                        template.sshUdpgwPort.coerceIn(0, 65535),
+                    sshConnections = template.sshConnections,
+                    profileCustomized = true,
+                    configError = "",
+                ),
             )
         }
         val checked = next.copy(
@@ -751,20 +778,21 @@ class MainViewModel(
     fun createDefaultSshProfile(
         ssh: com.trigco.nitrogen.data.DefaultSshProfile,
     ): Boolean {
-        val mode = SshMode.entries.firstOrNull {
-            it.name.equals(ssh.mode.trim(), ignoreCase = true)
-        } ?: return false // unknown panel mode: reject
-        val next = _profile.value.copy(
-            id = "", name = ssh.name,
-            domain = "", publicKey = "",
+        // Panel aliases (ssl, ws-tls, socks4, slowdns, …)
+        // via modeFromName; unknown/blank refuses, never
+        // downgrades to DIRECT.
+        val mode = com.trigco.nitrogen.core.SshConfig
+            .modeFromName(ssh.mode) ?: return false
+        if (!com.trigco.nitrogen.core.SshConfig
+                .isValidFingerprint(ssh.hostKeyFingerprint)
+        ) {
+            return false
+        }
+        val next = resolverWhitelist().copy(
+            name = ssh.name,
             profileSet = true, profileCustomized = true,
             locked = true, serverProfileId = "default-ssh",
-            note = "", expiresAtEpochMs = 0, boundHwid = "",
-            smartTransport = false, quicTransport = false,
             profileType = ProfileType.SSH,
-            ovpnConfig = "", ovpnUsername = "",
-            ovpnPassword = "", ovpnAltUsername = "",
-            ovpnAltPassword = "", ovpnPayload = "",
             sshMode = mode,
             sshHost = ssh.host.trim(),
             sshPort = ssh.port.coerceIn(1, 65535),
@@ -772,11 +800,14 @@ class MainViewModel(
             sshPassword = ssh.password,
             sshPrivateKey = ssh.privateKey,
             sshKeyPassphrase = ssh.keyPassphrase,
-            sshHostKeyFingerprint = ssh.hostKeyFingerprint.trim(),
+            sshHostKeyFingerprint =
+                com.trigco.nitrogen.core.SshConfig
+                    .normalizeFingerprint(ssh.hostKeyFingerprint),
             sshProxyHost = ssh.proxyHost.trim(),
             sshProxyPort = ssh.proxyPort.coerceIn(0, 65535),
             sshProxyUsername = ssh.proxyUsername,
             sshProxyPassword = ssh.proxyPassword,
+            sshSocks4UserId = ssh.socks4UserId,
             sshPayload = ssh.payload,
             sshSni = ssh.sni.trim(),
             sshWsHost = ssh.wsHost.trim(),
@@ -792,7 +823,12 @@ class MainViewModel(
             icon = com.trigco.nitrogen.model.ProfileIcons
                 .sanitize(ssh.icon),
         )
-        if (!next.hasUsableCredentials) return false
+        if (!next.hasUsableCredentials ||
+            com.trigco.nitrogen.core.SshConfig
+                .validate(next) != null
+        ) {
+            return false
+        }
         applyLibrary(_library.value.replaceEphemeral(next))
         return true
     }
@@ -852,12 +888,12 @@ class MainViewModel(
         }
         val altPair = listOfNotNull(inlinePair, sharedPair, secondShared)
             .firstOrNull { it != primaryPair }
-        val next = _profile.value.copy(
-            id = "", name = name, domain = "", publicKey = "",
+        // Fresh whitelist: no stale SSH/DNS fields, icon,
+        // note, expiry or HWID from the previous profile.
+        val next = resolverWhitelist().copy(
+            name = name,
             profileSet = true, profileCustomized = true,
             locked = true, serverProfileId = "default-ovpn",
-            note = "", expiresAtEpochMs = 0, boundHwid = "",
-            smartTransport = false, quicTransport = false,
             profileType = ProfileType.OPENVPN,
             ovpnConfig = config, ovpnMode = mode,
             ovpnProxyHost = proxyHost.trim(),
@@ -869,7 +905,6 @@ class MainViewModel(
             ovpnPassword = primaryPair.second,
             ovpnAltUsername = altPair?.first ?: "",
             ovpnAltPassword = altPair?.second ?: "",
-            ovpnDnsOverride = "", ovpnMtu = 0,
         )
         if (!next.hasUsableCredentials) return false
         applyLibrary(_library.value.replaceEphemeral(next))
@@ -890,28 +925,25 @@ class MainViewModel(
         ) {
             return false
         }
-        val base = _profile.value
+        val base = dnsSettingsWhitelist()
         val resolver = dns.resolver.trim()
         val knownRecords = RecordTypes.all.map { it.name }.toSet()
         val records = dns.recordTypes
             .map { it.trim().uppercase() }
             .filter { it in knownRecords }
             .toSet()
+        // Fresh whitelist + panel icon (previously the
+        // previous profile's icon/SSH/OpenVPN fields rode
+        // along); records default to recommended, never to
+        // a locked base's selection.
         val next = base.copy(
-            id = "", name = dns.name,
+            name = dns.name,
             domain = domain, publicKey = key,
             profileSet = true, profileCustomized = true,
             locked = true, serverProfileId = "default-dns",
-            note = "", expiresAtEpochMs = 0, boundHwid = "",
-            smartTransport = false, quicTransport = false,
             profileType = ProfileType.DNS,
-            ovpnConfig = "", ovpnMode = OvpnMode.DIRECT,
-            ovpnProxyHost = "", ovpnProxyPort = 0,
-            ovpnProxyUsername = "", ovpnProxyPassword = "",
-            ovpnPayload = "", ovpnSni = "",
-            ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "",
-            ovpnDnsOverride = "", ovpnMtu = 0,
+            icon = com.trigco.nitrogen.model.ProfileIcons
+                .sanitize(dns.icon),
             resolver = resolver.ifEmpty { base.resolver },
             selectedResolvers = if (resolver.isEmpty()) {
                 base.selectedResolvers

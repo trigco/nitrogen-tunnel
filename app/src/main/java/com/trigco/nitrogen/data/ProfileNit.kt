@@ -9,6 +9,7 @@ import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelMode
 import com.trigco.nitrogen.model.ProfileIcons
 import com.trigco.nitrogen.model.TunnelProfile
+import com.trigco.nitrogen.model.withoutStaleEngineFields
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -175,6 +176,94 @@ object ProfileNit {
         }
     }
 
+
+    /**
+     * Export clamp shared by BOTH encode paths: an
+     * ephemeral default-server profile is never exportable,
+     * a profile with an unknown mode (configError) cannot
+     * be exported as its fallback mode, and re-exporting a
+     * locked profile can only shorten (never extend or
+     * remove) its expiry and can never strip or rebind its
+     * HWID. Returns (effectiveExpiry, effectiveBoundHwid).
+     */
+    private fun exportClamp(
+        profile: TunnelProfile,
+        requestedExpiry: Long,
+        requestedBound: String,
+    ): Pair<Long, String> {
+        if (profile.isDefaultEphemeral) {
+            throw NitException(
+                "Default server profiles cannot be exported.",
+            )
+        }
+        if (profile.configError.isNotEmpty()) {
+            throw NitException(
+                "This profile uses a mode or transport " +
+                    "this version does not know and cannot " +
+                    "be exported.",
+            )
+        }
+        val lockedLike = profile.locked ||
+            profile.serverProfileId.isNotEmpty()
+        val expiry = if (lockedLike &&
+            profile.expiresAtEpochMs > 0
+        ) {
+            if (requestedExpiry > 0) {
+                minOf(requestedExpiry, profile.expiresAtEpochMs)
+            } else {
+                profile.expiresAtEpochMs
+            }
+        } else {
+            requestedExpiry
+        }
+        val bound = if (lockedLike &&
+            profile.boundHwid.isNotEmpty()
+        ) {
+            // Invalid stored bind refuses export; normalizing
+            // it to "" would silently strip the binding.
+            Hwid.normalize(profile.boundHwid)
+                ?.takeIf { it.isNotEmpty() }
+                ?: throw NitException(
+                    "This profile's HWID binding is invalid " +
+                        "and it cannot be exported.",
+                )
+        } else {
+            requestedBound
+        }
+        return expiry to bound
+    }
+
+
+    /**
+     * Header/payload merge on decode, clamped the same way
+     * as export: a header that omits expiry/HWID (or names
+     * a later expiry) must not strip or extend the payload
+     * profile's own expiry/HWID. Earliest positive expiry
+     * and any bound HWID win.
+     */
+    private fun clampedMerge(
+        decoded: TunnelProfile,
+        note: String,
+        headerExpiry: Long,
+        headerBound: String,
+    ): TunnelProfile {
+        val expiry = when {
+            headerExpiry > 0 && decoded.expiresAtEpochMs > 0 ->
+                minOf(headerExpiry, decoded.expiresAtEpochMs)
+            headerExpiry > 0 -> headerExpiry
+            else -> decoded.expiresAtEpochMs
+        }
+        return decoded.copy(
+            note = note.ifEmpty { decoded.note },
+            expiresAtEpochMs = expiry,
+            // Payload bind wins: the header is readable/
+            // tamperable, so a header naming a different
+            // HWID must never rebind the profile; it only
+            // fills a bind the payload does not carry.
+            boundHwid = decoded.boundHwid.ifEmpty { headerBound },
+        )
+    }
+
     /**
      * Encodes [profile]. [locked]=false writes a plain readable file
      * and is refused for an already-locked profile (a locked profile
@@ -190,10 +279,14 @@ object ProfileNit {
         expiresAtEpochMs: Long = profile.expiresAtEpochMs,
         boundHwid: String = profile.boundHwid,
     ): ByteArray {
-        val bound = Hwid.normalize(boundHwid)
+        val requestedBound = Hwid.normalize(boundHwid)
             ?: throw NitException("That HWID is not valid. Paste the full HWID from Settings.")
+        val (clampedExpiry, bound) = exportClamp(
+            profile, expiresAtEpochMs, requestedBound,
+        )
         val effective = profile.copy(
-            note = note, expiresAtEpochMs = expiresAtEpochMs, boundHwid = bound,
+            note = note, expiresAtEpochMs = clampedExpiry,
+            boundHwid = bound,
         )
         if (!locked && profile.locked) {
             throw NitException(
@@ -212,7 +305,7 @@ object ProfileNit {
                     },
                     "kind" to KIND_PLAIN,
                     "note" to note,
-                    "expiresAtEpochMs" to expiresAtEpochMs,
+                    "expiresAtEpochMs" to clampedExpiry,
                     "boundHwid" to bound,
                     "profile" to payload,
                 ),
@@ -224,7 +317,7 @@ object ProfileNit {
         return if (password.isNullOrEmpty()) {
             writeBinary(
                 BIN_KIND_APPKEY, appKey(salt, PBKDF2_ITERATIONS), salt,
-                note, expiresAtEpochMs, bound, "", plainBytes,
+                note, clampedExpiry, bound, "", plainBytes,
                 version = when {
                     effective.isSsh -> FORMAT_VERSION_SSH
                     effective.isOpenVpn -> FORMAT_VERSION_OVPN
@@ -235,7 +328,7 @@ object ProfileNit {
             writeBinary(
                 BIN_KIND_PASSWORD,
                 passwordKey(password, salt, PBKDF2_ITERATIONS), salt,
-                note, expiresAtEpochMs, bound, "", plainBytes,
+                note, clampedExpiry, bound, "", plainBytes,
                 version = when {
                     effective.isSsh -> FORMAT_VERSION_SSH
                     effective.isOpenVpn -> FORMAT_VERSION_OVPN
@@ -301,11 +394,7 @@ object ProfileNit {
                 header.str("profileId").orEmpty(), note, expiry, bound)
             else -> throw NitException("Unknown .nit profile kind.")
         }
-        val result = decoded.copy(
-            note = note.ifEmpty { decoded.note },
-            expiresAtEpochMs = if (expiry > 0) expiry else decoded.expiresAtEpochMs,
-            boundHwid = bound.ifEmpty { decoded.boundHwid },
-        )
+        val result = clampedMerge(decoded, note, expiry, bound)
         if (!Hwid.matches(result.boundHwid, deviceHwid)) {
             throw HwidMismatchException()
         }
@@ -338,10 +427,13 @@ object ProfileNit {
             if (b.kind == Kind.LOCKED_PASSWORD) throw WrongPasswordException()
             throw NitException("Locked profile is damaged or was tampered with.")
         }
-        val result = lockedProfile(plain).copy(
-            note = b.note, expiresAtEpochMs = b.expiresAtEpochMs,
-            boundHwid = b.boundHwid,
+        val result = clampedMerge(
+            lockedProfile(plain), b.note,
+            b.expiresAtEpochMs, b.boundHwid,
         )
+        if (!Hwid.matches(result.boundHwid, deviceHwid)) {
+            throw HwidMismatchException()
+        }
         if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
         return result
     }
@@ -358,16 +450,20 @@ object ProfileNit {
         boundHwid: String = profile.boundHwid,
     ): ByteArray {
         require(key.size == 32) { "server key must be 32 bytes" }
-        val bound = Hwid.normalize(boundHwid)
+        val requestedBound = Hwid.normalize(boundHwid)
             ?: throw NitException("That HWID is not valid. Paste the full HWID from Settings.")
+        val (clampedExpiry, bound) = exportClamp(
+            profile, expiresAtEpochMs, requestedBound,
+        )
         val effective = profile.copy(
-            note = note, expiresAtEpochMs = expiresAtEpochMs, boundHwid = bound,
+            note = note, expiresAtEpochMs = clampedExpiry,
+            boundHwid = bound,
         )
         val plainBytes = NitJson.write(profileToJson(effective)).toByteArray(Charsets.UTF_8)
         val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
         return writeBinary(
             BIN_KIND_SERVER, SecretKeySpec(key, "AES"), salt,
-            note, expiresAtEpochMs, bound, profileId, plainBytes,
+            note, clampedExpiry, bound, profileId, plainBytes,
             version = when {
                 effective.isSsh -> FORMAT_VERSION_SSH
                 effective.isOpenVpn -> FORMAT_VERSION_OVPN
@@ -394,9 +490,13 @@ object ProfileNit {
             } catch (_: AEADBadTagException) {
                 throw NitException("Server key does not match this profile file.")
             }
-            val result = lockedProfile(plain).copy(
-                note = b.note, expiresAtEpochMs = b.expiresAtEpochMs,
-                serverProfileId = b.profileId, boundHwid = b.boundHwid)
+            val result = clampedMerge(
+                lockedProfile(plain), b.note,
+                b.expiresAtEpochMs, b.boundHwid,
+            ).copy(serverProfileId = b.profileId)
+            if (!Hwid.matches(result.boundHwid, deviceHwid)) {
+                throw HwidMismatchException()
+            }
             if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
             return result
         }
@@ -418,9 +518,12 @@ object ProfileNit {
         } catch (_: AEADBadTagException) {
             throw NitException("Server key does not match this profile file.")
         }
-        val result = lockedProfile(plain).copy(
-            note = note, expiresAtEpochMs = expiry,
-            serverProfileId = profileId, boundHwid = bound)
+        val result = clampedMerge(
+            lockedProfile(plain), note, expiry, bound,
+        ).copy(serverProfileId = profileId)
+        if (!Hwid.matches(result.boundHwid, deviceHwid)) {
+            throw HwidMismatchException()
+        }
         if (result.isExpired()) throw ExpiredException(result.note, result.expiresAtEpochMs)
         return result
     }
@@ -782,8 +885,11 @@ object ProfileNit {
 
     // ---- profile <-> JSON ---------------------------------------------
 
-    private fun profileToJson(profile: TunnelProfile): Map<String, Any?> =
-        linkedMapOf(
+    private fun profileToJson(raw: TunnelProfile): Map<String, Any?> {
+        // Never export another engine's stale fields/secrets
+        // that an old stored profile may still carry.
+        val profile = raw.withoutStaleEngineFields()
+        return linkedMapOf(
             "name" to profile.name,
             "domain" to profile.domain,
             "publicKey" to profile.publicKey,
@@ -836,6 +942,7 @@ object ProfileNit {
             "sshProxyPort" to profile.sshProxyPort,
             "sshProxyUsername" to profile.sshProxyUsername,
             "sshProxyPassword" to profile.sshProxyPassword,
+            "sshSocks4UserId" to profile.sshSocks4UserId,
             "sshPayload" to profile.sshPayload,
             "sshSni" to profile.sshSni,
             "sshWsHost" to profile.sshWsHost,
@@ -847,6 +954,20 @@ object ProfileNit {
             "sshUdpgwPort" to profile.sshUdpgwPort,
             "sshConnections" to profile.sshConnections,
         )
+    }
+
+    /** Payload HWID bind: "" = unbound; a present but
+     *  invalid value refuses the file instead of silently
+     *  stripping the binding via normalize().orEmpty(). */
+    private fun strictBound(raw: String): String =
+        if (raw.isBlank()) {
+            ""
+        } else {
+            Hwid.normalize(raw)?.takeIf { it.isNotEmpty() }
+                ?: throw NitException(
+                    "Profile file has an invalid HWID binding.",
+                )
+        }
 
     private fun profileFromJson(obj: Map<*, *>): TunnelProfile {
         fun str(key: String): String = (obj[key] as? String)?.trim().orEmpty()
@@ -866,11 +987,13 @@ object ProfileNit {
             return TunnelProfile(
                 name = str("name").ifEmpty { "SSH profile" },
                 profileType = ProfileType.SSH,
-                sshMode = SshMode.entries.firstOrNull {
-                    it.name.equals(str("sshMode"), ignoreCase = true)
-                } ?: throw NitException(
-                    "Unknown SSH mode in profile file.",
-                ),
+                // Enum name or panel alias (ssl, ws-tls, …);
+                // unknown/blank refuses, never DIRECT.
+                sshMode = com.trigco.nitrogen.core.SshConfig
+                    .modeFromName(str("sshMode"))
+                    ?: throw NitException(
+                        "Unknown SSH mode in profile file.",
+                    ),
                 sshHost = host,
                 sshPort = ((obj["sshPort"] as? Number)?.toInt() ?: 22)
                     .coerceIn(1, 65535),
@@ -878,12 +1001,28 @@ object ProfileNit {
                 sshPassword = raw("sshPassword"),
                 sshPrivateKey = raw("sshPrivateKey"),
                 sshKeyPassphrase = raw("sshKeyPassphrase"),
-                sshHostKeyFingerprint = str("sshHostKeyFingerprint"),
+                sshHostKeyFingerprint =
+                    com.trigco.nitrogen.core.SshConfig
+                        .normalizeFingerprint(
+                            str("sshHostKeyFingerprint"),
+                        ).also {
+                            if (!com.trigco.nitrogen.core
+                                    .SshConfig
+                                    .isValidFingerprint(it)
+                            ) {
+                                throw NitException(
+                                    "Invalid host key " +
+                                        "fingerprint in " +
+                                        "profile file.",
+                                )
+                            }
+                        },
                 sshProxyHost = str("sshProxyHost"),
                 sshProxyPort = ((obj["sshProxyPort"] as? Number)
                     ?.toInt() ?: 0).coerceIn(0, 65535),
                 sshProxyUsername = raw("sshProxyUsername"),
                 sshProxyPassword = raw("sshProxyPassword"),
+                sshSocks4UserId = raw("sshSocks4UserId"),
                 sshPayload = raw("sshPayload"),
                 sshSni = str("sshSni"),
                 sshWsHost = str("sshWsHost"),
@@ -903,7 +1042,7 @@ object ProfileNit {
                 note = str("note"),
                 expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)
                     ?.toLong() ?: 0L,
-                boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+                boundHwid = strictBound(str("boundHwid")),
                 icon = ProfileIcons.sanitize(str("icon")),
                 profileSet = true,
                 profileCustomized = true,
@@ -918,9 +1057,17 @@ object ProfileNit {
                 name = str("name").ifEmpty { "OpenVPN profile" },
                 profileType = ProfileType.OPENVPN,
                 ovpnConfig = config,
-                ovpnMode = OvpnMode.entries.firstOrNull {
-                    it.name.equals(str("ovpnMode"), ignoreCase = true)
-                } ?: OvpnMode.DIRECT,
+                ovpnMode = if (str("ovpnMode").isEmpty()) {
+                    OvpnMode.DIRECT
+                } else {
+                    OvpnMode.entries.firstOrNull {
+                        it.name.equals(
+                            str("ovpnMode"), ignoreCase = true,
+                        )
+                    } ?: throw NitException(
+                        "Unknown OpenVPN mode in profile file.",
+                    )
+                },
                 ovpnProxyHost = str("ovpnProxyHost"),
                 ovpnProxyPort = ((obj["ovpnProxyPort"] as? Number)
                     ?.toInt() ?: 0).coerceIn(0, 65535),
@@ -936,10 +1083,17 @@ object ProfileNit {
                 note = str("note"),
                 expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)
                     ?.toLong() ?: 0L,
-                boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+                boundHwid = strictBound(str("boundHwid")),
                 icon = ProfileIcons.sanitize(str("icon")),
                 profileSet = true,
                 profileCustomized = true,
+            )
+        }
+        if (str("profileType").isNotEmpty() &&
+            !str("profileType").equals("DNS", ignoreCase = true)
+        ) {
+            throw NitException(
+                "Unknown profile type in profile file.",
             )
         }
         val domain = str("domain")
@@ -984,9 +1138,15 @@ object ProfileNit {
         val transport = Transport.entries.firstOrNull {
             it.name.equals(str("transport"), ignoreCase = true)
         } ?: throw NitException("Profile has an unknown transport.")
-        val mode = TunnelMode.entries.firstOrNull {
-            it.name.equals(str("mode"), ignoreCase = true)
-        } ?: TunnelMode.VPN
+        val mode = if (str("mode").isEmpty()) {
+            TunnelMode.VPN
+        } else {
+            TunnelMode.entries.firstOrNull {
+                it.name.equals(str("mode"), ignoreCase = true)
+            } ?: throw NitException(
+                "Profile has an unknown tunnel mode.",
+            )
+        }
         val mtu = (obj["mtu"] as? Number)?.toInt() ?: 0
         return TunnelProfile(
             name = str("name").ifEmpty { "Imported profile" },
@@ -1019,7 +1179,7 @@ object ProfileNit {
                 .takeIf { it in listOf(0, 100, 200, 300, 500) } ?: 0,
             note = str("note"),
             expiresAtEpochMs = (obj["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L,
-            boundHwid = Hwid.normalize(str("boundHwid")).orEmpty(),
+            boundHwid = strictBound(str("boundHwid")),
             icon = ProfileIcons.sanitize(str("icon")),
             // Imported profiles are real profiles by definition.
             profileSet = true,

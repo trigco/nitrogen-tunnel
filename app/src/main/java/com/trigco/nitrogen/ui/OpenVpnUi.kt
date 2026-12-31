@@ -36,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.OpenVpnEngineManager
@@ -234,6 +233,7 @@ fun OvpnFormFields(
     form: OvpnForm,
     showName: Boolean = true,
     showConfig: Boolean = true,
+    identityKey: Any? = form,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -248,17 +248,19 @@ fun OvpnFormFields(
             )
         }
         if (showConfig) {
-            OutlinedTextField(
+            SecretMultilineField(
                 value = form.config,
                 onValueChange = { form.config = it },
-                label = { Text(".ovpn config") },
+                label = ".ovpn config",
+                secretName = "OpenVPN config",
+                summaryNoun = "Config saved",
+                identityKey = identityKey,
                 placeholder = {
                     Text("client\nremote server.example.com 1194\n…")
                 },
                 supportingText = { Text(form.configInfo()) },
                 isError = form.config.isNotBlank() &&
                     !form.isConfigValid(),
-                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 120.dp, max = 220.dp),
@@ -358,13 +360,12 @@ fun OvpnFormFields(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.weight(1f).height(64.dp),
                 )
-                OutlinedTextField(
+                SecretTextField(
                     value = form.proxyPassword,
                     onValueChange = { form.proxyPassword = it },
-                    label = { Text("Proxy password") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    shape = MaterialTheme.shapes.medium,
+                    label = "Proxy password",
+                    secretName = "proxy password",
+                    identityKey = identityKey,
                     modifier = Modifier.weight(1f).height(64.dp),
                 )
             }
@@ -420,13 +421,12 @@ fun OvpnFormFields(
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.weight(1f).height(64.dp),
             )
-            OutlinedTextField(
+            SecretTextField(
                 value = form.password,
                 onValueChange = { form.password = it },
-                label = { Text("Password") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                shape = MaterialTheme.shapes.medium,
+                label = "Password",
+                secretName = "password",
+                identityKey = identityKey,
                 modifier = Modifier.weight(1f).height(64.dp),
             )
         }
@@ -799,7 +799,10 @@ fun OpenVpnSettingsSection(
                 Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                OvpnFormFields(form)
+                OvpnFormFields(
+                    form,
+                    identityKey = profile.id.ifEmpty { form },
+                )
                 if (saved) {
                     Text(
                         "Saved. Changes apply on next connect.",

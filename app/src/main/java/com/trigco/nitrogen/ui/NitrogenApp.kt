@@ -196,7 +196,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -3632,21 +3631,19 @@ private fun ImportProfileSheet(
                                     replaceCurrent = replaceCurrent,
                                     onChange = { replaceCurrent = it },
                                 )
-                                OutlinedTextField(
+                                SecretTextField(
                                     value = password,
                                     onValueChange = {
                                         password = it
                                         passwordError = null
                                     },
-                                    label = { Text("Password") },
-                                    singleLine = true,
+                                    label = "Password",
+                                    secretName = "profile password",
+                                    identityKey = event.id,
                                     isError = passwordError != null,
                                     supportingText = passwordError?.let {
                                         { Text(it) }
                                     },
-                                    visualTransformation =
-                                        PasswordVisualTransformation(),
-                                    shape = MaterialTheme.shapes.medium,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
@@ -4780,7 +4777,14 @@ private fun HomeScreen(
         item {
             if (locked) {
                 LockedNotice(
-                    if (profile.isOpenVpn) {
+                    if (profile.isSsh) {
+                        "Locked SSH profile: host, username, " +
+                            "password and private key are " +
+                            "hidden. Connection mode, proxy, " +
+                            "payload, SNI, SlowDNS resolver / " +
+                            "transport and the other transport " +
+                            "options below stay editable."
+                    } else if (profile.isOpenVpn) {
                         "This is a locked OpenVPN profile. Config, " +
                             "server and credentials are hidden and " +
                             "cannot be changed. You can still " +
@@ -7726,6 +7730,14 @@ private fun SettingsScreen(
                     },
                 )
             }
+            if (profile.isSsh) {
+                item {
+                    SshSettingsSection(
+                        profile = profile,
+                        viewModel = viewModel,
+                    )
+                }
+            }
             item {
                 ProfileFileCard(
                     activeProfile = profile,
@@ -10095,10 +10107,13 @@ handleImportBytes(bytes)
                         }
                     }
                     if (exportLocked && !exportServer) {
-                        OutlinedTextField(
+                        SecretTextField(
                             value = exportPassword,
                             onValueChange = { exportPassword = it },
-                            label = { Text("Password (optional, advanced)") },
+                            label = "Password (optional, advanced)",
+                            secretName = "export password",
+                            identityKey = profile.id
+                                .ifEmpty { profile.name },
                             supportingText = {
                                 Text(
                                     "Leave empty to import without a " +
@@ -10107,9 +10122,6 @@ handleImportBytes(bytes)
                                         "is rejected.",
                                 )
                             },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(
@@ -10161,16 +10173,16 @@ handleImportBytes(bytes)
                         }
                     }
                     if (exportServer) {
-                        OutlinedTextField(
+                        SecretTextField(
                             value = exportAdminToken,
                             onValueChange = { exportAdminToken = it },
-                            label = { Text("Owner admin token") },
+                            label = "Owner admin token",
+                            secretName = "admin token",
+                            identityKey = profile.id
+                                .ifEmpty { profile.name },
                             supportingText = { Text(
                                 "From the server token file. Stored encrypted " +
                                     "on this phone only, never in the profile.") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth())
                     }
                     OutlinedTextField(

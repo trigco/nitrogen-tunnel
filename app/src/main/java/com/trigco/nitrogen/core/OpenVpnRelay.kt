@@ -11,7 +11,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Collections
@@ -84,7 +83,8 @@ class OpenVpnRelay(
         // Resolve before the TUN exists (see class doc). Failures
         // are not fatal here; connect will surface the real error.
         for (host in listOf(
-            profile.ovpnProxyHost.trim(), remote.host,
+            OpenVpnConfig.bareHost(profile.ovpnProxyHost),
+            OpenVpnConfig.bareHost(remote.host),
         )) {
             if (host.isNotEmpty()) {
                 try {
@@ -211,6 +211,8 @@ class OpenVpnRelay(
                         val payload = OpenVpnConfig.expandPayload(
                             profile.ovpnPayload, remote, host, port,
                             profile.ovpnSni.trim(),
+                            profile.ovpnProxyUsername,
+                            profile.ovpnProxyPassword,
                         )
                         sendPayload(tls.outputStream, payload)
                     }
@@ -235,17 +237,19 @@ class OpenVpnRelay(
     }
 
     private fun protectedSocket(host: String, port: Int): Socket {
+        val bare = OpenVpnConfig.bareHost(host)
         val socket = Socket()
         socket.tcpNoDelay = true
         // Protect BEFORE connect so the socket bypasses our own TUN.
+        // No host in the log: it may be a locked profile's.
         if (!vpnService.protect(socket)) {
-            Log.w(TAG, "protect() returned false for $host:$port")
+            Log.w(TAG, "protect() returned false")
         }
-        val address = resolved[host]
+        val address = resolved[bare]
         val target = if (address != null) {
             InetSocketAddress(address, port)
         } else {
-            InetSocketAddress(host, port)
+            InetSocketAddress(bare, port)
         }
         socket.connect(target, 20_000)
         return socket
@@ -278,7 +282,8 @@ class OpenVpnRelay(
         }
     }
 
-    /** Returns bytes read past the proxy response (OpenVPN data). */
+    /** Returns bytes read past the proxy response (OpenVPN
+     *  data). Payload is never logged (it can carry [auth]). */
     private fun httpHandshake(
         socket: Socket,
         proxyHost: String,
@@ -287,20 +292,14 @@ class OpenVpnRelay(
         val out = socket.outputStream
         val payload = profile.ovpnPayload
         if (payload.isBlank()) {
-            val auth = if (profile.ovpnProxyUsername.isNotEmpty()) {
-                val token = Base64.encodeToString(
-                    ("${profile.ovpnProxyUsername}:" +
-                        profile.ovpnProxyPassword)
-                        .toByteArray(Charsets.UTF_8),
-                    Base64.NO_WRAP,
-                )
-                "Proxy-Authorization: Basic $token\r\n"
-            } else {
-                ""
-            }
-            val request = "CONNECT ${remote.host}:${remote.port} " +
-                "HTTP/1.1\r\nHost: ${remote.host}:${remote.port}\r\n" +
-                auth + "Proxy-Connection: Keep-Alive\r\n\r\n"
+            val authority = OpenVpnConfig.hostPort(
+                remote.host, remote.port,
+            )
+            val auth = proxyAuthHeaderLine()
+            val request = "CONNECT $authority HTTP/1.1\r\n" +
+                "Host: $authority\r\n" +
+                (if (auth.isEmpty()) "" else auth + "\r\n") +
+                "Proxy-Connection: Keep-Alive\r\n\r\n"
             out.write(request.toByteArray(Charsets.ISO_8859_1))
             out.flush()
             return readHttpResponse(socket, expectHttp = true)
@@ -308,38 +307,25 @@ class OpenVpnRelay(
         var expanded = OpenVpnConfig.expandPayload(
             payload, remote, proxyHost, proxyPort,
             profile.ovpnSni.trim(),
+            profile.ovpnProxyUsername,
+            profile.ovpnProxyPassword,
         )
-        val looksHttpEarly = expanded.trimStart().let {
-            it.startsWith("CONNECT ") || it.startsWith("GET ") ||
-                it.startsWith("POST ") || it.startsWith("HEAD ")
-        }
-        if (looksHttpEarly) {
+        val looksHttp = OpenVpnConfig.payloadLooksHttp(expanded)
+        if (looksHttp) {
             if (profile.ovpnProxyUsername.isNotEmpty() &&
-                !expanded.contains("Proxy-Authorization", true)
+                !OpenVpnConfig.payloadHasAuthPlaceholder(payload)
             ) {
-                val token = Base64.encodeToString(
-                    ("${profile.ovpnProxyUsername}:" +
-                        profile.ovpnProxyPassword)
-                        .toByteArray(Charsets.UTF_8),
-                    Base64.NO_WRAP,
-                )
-                expanded = expanded.replaceFirst(
-                    "\r\n", "\r\nProxy-Authorization: Basic $token",
+                expanded = OpenVpnConfig.insertProxyAuth(
+                    expanded, proxyAuthHeaderLine(),
                 )
             }
-            if (!expanded.contains("\r\n\r\n") &&
-                !expanded.contains("\n\n")
-            ) {
-                expanded += "\r\n\r\n"
-            }
+            expanded = OpenVpnConfig.ensureHttpTerminated(expanded)
         }
         sendPayload(out, expanded)
-        val looksHttp = expanded.trimStart().let {
-            it.startsWith("CONNECT ") || it.startsWith("GET ") ||
-                it.startsWith("POST ") || it.startsWith("HEAD ") ||
-                it.startsWith("PUT ") || it.startsWith("OPTIONS ")
-        }
-        // Raw payload: splice immediately, server speaks OpenVPN next.
+        // Raw payload: splice immediately, server speaks
+        // OpenVPN next. HTTP payload: read the splice answer
+        // (200/101, 100 consumed, 407 plain, LF/mixed headers,
+        // no-blank-line splice, over-read kept as pending).
         return if (looksHttp) {
             readHttpResponse(socket, expectHttp = false)
         } else {
@@ -347,93 +333,26 @@ class OpenVpnRelay(
         }
     }
 
-    /**
-     * Read response headers to the blank line. Accepts 200/101;
-     * anything else is surfaced with the status line. When
-     * [expectHttp] is false (custom payload), a server that sends
-     * no HTTP response — or sends OpenVPN bytes directly — is
-     * spliced instead of failing: those bytes are returned as
-     * pending downstream data.
-     */
+    /** Proxy-Authorization line, no trailing CRLF ("" = none). */
+    private fun proxyAuthHeaderLine(): String {
+        if (profile.ovpnProxyUsername.isEmpty()) return ""
+        val token = Base64.encodeToString(
+            ("${profile.ovpnProxyUsername}:" +
+                profile.ovpnProxyPassword)
+                .toByteArray(Charsets.UTF_8),
+            Base64.NO_WRAP,
+        )
+        return "Proxy-Authorization: Basic $token"
+    }
+
     private fun readHttpResponse(
         socket: Socket,
         expectHttp: Boolean,
-    ): ByteArray {
-        socket.soTimeout = if (expectHttp) 20_000 else 8_000
-        val input = socket.inputStream
-        val buffer = ByteArray(8192)
-        var total = 0
-        var headerEnd = -1
-        try {
-            while (headerEnd < 0) {
-                if (total >= buffer.size) {
-                    throw IllegalStateException(
-                        "Proxy response headers too large.",
-                    )
-                }
-                val read = input.read(
-                    buffer, total, buffer.size - total,
-                )
-                if (read < 0) {
-                    throw IllegalStateException(
-                        "Proxy closed the connection without answering.",
-                    )
-                }
-                total += read
-                if (!expectHttp && total >= 5 &&
-                    !String(
-                        buffer, 0, 5, Charsets.ISO_8859_1,
-                    ).startsWith("HTTP/")
-                ) {
-                    // Not an HTTP response: OpenVPN data already.
-                    socket.soTimeout = 0
-                    return buffer.copyOfRange(0, total)
-                }
-                headerEnd = indexOfHeaderEnd(buffer, total)
-            }
-        } catch (_: SocketTimeoutException) {
-            socket.soTimeout = 0
-            if (!expectHttp && total == 0) {
-                // Payload-only server: splice and let OpenVPN speak.
-                return ByteArray(0)
-            }
-            throw IllegalStateException(
-                "Proxy did not answer in time.",
-            )
-        }
-        val headers = String(
-            buffer, 0, headerEnd, Charsets.ISO_8859_1,
-        )
-        val statusLine = headers.lineSequence().firstOrNull().orEmpty()
-        val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
-        if (code != 200 && code != 101) {
-            throw IllegalStateException(
-                "Proxy refused: $statusLine",
-            )
-        }
-        socket.soTimeout = 0
-        return buffer.copyOfRange(headerEnd, total)
-    }
-
-    private fun indexOfHeaderEnd(buffer: ByteArray, total: Int): Int {
-        for (i in 0 until total - 3) {
-            if (buffer[i] == '\r'.code.toByte() &&
-                buffer[i + 1] == '\n'.code.toByte() &&
-                buffer[i + 2] == '\r'.code.toByte() &&
-                buffer[i + 3] == '\n'.code.toByte()
-            ) {
-                return i + 4
-            }
-        }
-        for (i in 0 until total - 1) {
-            if (buffer[i] == '\n'.code.toByte() &&
-                buffer[i + 1] == '\n'.code.toByte()
-            ) {
-                return i + 2
-            }
-        }
-        return -1
-    }
+    ): ByteArray = HttpSplice.read(
+        socket,
+        expectHttp = expectHttp,
+        timeoutMs = if (expectHttp) 20_000 else 8_000,
+    ).pending
 
     private fun socksHandshake(socket: Socket) {
         socket.soTimeout = 20_000
@@ -478,24 +397,39 @@ class OpenVpnRelay(
                 "SOCKS5 proxy refused authentication method.",
             )
         }
-        val ipParts = remote.host.split(".")
-            .map { it.toIntOrNull() }
-        if (ipParts.size == 4 && ipParts.all { it != null && it in 0..255 }) {
-            out.write(byteArrayOf(0x05, 0x01, 0x00, 0x01))
-            ipParts.forEach { out.write(it!!) }
-        } else {
-            val hostBytes = remote.host.toByteArray(Charsets.UTF_8)
-            if (hostBytes.size > 255) {
-                throw IllegalStateException("OpenVPN server name too long.")
+        val bare = OpenVpnConfig.bareHost(remote.host)
+        val ipv4 = OpenVpnConfig.parseIpv4(bare)
+        val ipv6 = OpenVpnConfig.parseIpv6(bare)
+        when {
+            ipv4 != null -> {
+                out.write(byteArrayOf(0x05, 0x01, 0x00, 0x01))
+                out.write(ipv4)
             }
-            out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03))
-            out.write(hostBytes.size)
-            out.write(hostBytes)
+            ipv6 != null -> {
+                out.write(byteArrayOf(0x05, 0x01, 0x00, 0x04))
+                out.write(ipv6)
+            }
+            else -> {
+                val hostBytes = bare.toByteArray(Charsets.UTF_8)
+                if (hostBytes.isEmpty() || hostBytes.size > 255) {
+                    throw IllegalStateException(
+                        "OpenVPN server name too long.",
+                    )
+                }
+                out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03))
+                out.write(hostBytes.size)
+                out.write(hostBytes)
+            }
         }
         out.write((remote.port ushr 8) and 0xFF)
         out.write(remote.port and 0xFF)
         out.flush()
         val reply = readExact(input, 4)
+        if (reply[0] != 0x05.toByte()) {
+            throw IllegalStateException(
+                "SOCKS5 proxy did not answer.",
+            )
+        }
         if (reply[1] != 0x00.toByte()) {
             throw IllegalStateException(
                 "SOCKS5 connect failed (code ${reply[1].toInt() and 0xFF}).",
@@ -553,15 +487,16 @@ class OpenVpnRelay(
             override fun getAcceptedIssuers(): Array<X509Certificate> =
                 emptyArray()
         }
+        // Invalid SNI, or empty SNI with only an IP target,
+        // fails plainly before the handshake.
+        val effectiveSni = OpenVpnConfig.requireSni(sni, host)
         val context = SSLContext.getInstance("TLS")
         context.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
         val tls = context.socketFactory.createSocket(
-            plain, host, plain.port, true,
+            plain, OpenVpnConfig.bareHost(host), plain.port, true,
         ) as SSLSocket
         val params = tls.sslParameters
-        if (sni.isNotEmpty()) {
-            params.serverNames = listOf(SNIHostName(sni))
-        }
+        params.serverNames = listOf(SNIHostName(effectiveSni))
         tls.sslParameters = params
         tls.soTimeout = 20_000
         tls.startHandshake()

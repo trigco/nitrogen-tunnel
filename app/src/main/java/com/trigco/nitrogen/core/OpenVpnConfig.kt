@@ -452,28 +452,332 @@ object OpenVpnConfig {
     const val SPLIT_MARKER = "\u0001"
     const val DELAY_SPLIT_MARKER = "\u0002"
 
-    /** Expand payload placeholders for [remote] via [proxyHost]. */
+    // ---- payload / HTTP splice helpers (shared SSH + OpenVPN) ------
+    // Pure logic, no logging: an expanded payload can carry proxy
+    // credentials ([auth]) and locked hosts, so it must never be
+    // logged or echoed in an error message.
+
+    /** Host without IPv6 brackets / zone, for dialing and SNI. */
+    fun bareHost(host: String): String {
+        var h = host.trim()
+        if (h.startsWith("[") && h.endsWith("]") && h.length > 2) {
+            h = h.substring(1, h.length - 1)
+        }
+        return h.substringBefore('%')
+    }
+
+    /** True for an IPv4/IPv6 literal (no DNS lookup). */
+    fun isIpLiteral(host: String): Boolean =
+        parseIpv4(host) != null || parseIpv6(host) != null
+
+    /** Host as it must appear in a Host:/CONNECT/URI authority:
+     *  IPv6 literals bracketed, everything else bare. */
+    fun authorityHost(host: String): String {
+        val bare = bareHost(host)
+        return if (parseIpv6(bare) != null) "[$bare]" else bare
+    }
+
+    /** "host:port" authority with IPv6 brackets when needed. */
+    fun hostPort(host: String, port: Int): String =
+        "${authorityHost(host)}:$port"
+
+    /** Dotted-quad bytes, or null when not an IPv4 literal. */
+    fun parseIpv4(host: String): ByteArray? {
+        val parts = bareHost(host).split(".")
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for ((i, part) in parts.withIndex()) {
+            if (part.isEmpty() || part.length > 3 ||
+                !part.all { it.isDigit() }
+            ) {
+                return null
+            }
+            // Leading zeros are octal in some parsers; refuse
+            // the ambiguity instead of dialing a different host.
+            if (part.length > 1 && part[0] == '0') return null
+            val value = part.toInt()
+            if (value > 255) return null
+            out[i] = value.toByte()
+        }
+        return out
+    }
+
+    /** 16 address bytes for an IPv6 literal, or null. Handles
+     *  "::" compression and an embedded dotted-quad tail. */
+    fun parseIpv6(host: String): ByteArray? {
+        var text = bareHost(host)
+        if (!text.contains(':')) return null
+        // Embedded IPv4 tail: ::ffff:1.2.3.4 -> two groups.
+        if (text.contains('.')) {
+            val colon = text.lastIndexOf(':')
+            if (colon < 0) return null
+            val v4 = parseIpv4(text.substring(colon + 1))
+                ?: return null
+            val hi = ((v4[0].toInt() and 0xFF) shl 8) or
+                (v4[1].toInt() and 0xFF)
+            val lo = ((v4[2].toInt() and 0xFF) shl 8) or
+                (v4[3].toInt() and 0xFF)
+            text = text.substring(0, colon + 1) +
+                hi.toString(16) + ":" + lo.toString(16)
+        }
+        val halves = text.split("::")
+        if (halves.size > 2) return null
+        fun groups(part: String): List<Int>? {
+            if (part.isEmpty()) return emptyList()
+            val out = mutableListOf<Int>()
+            for (piece in part.split(":")) {
+                if (piece.isEmpty() || piece.length > 4 ||
+                    !piece.all {
+                        it.isDigit() ||
+                            it.lowercaseChar() in 'a'..'f'
+                    }
+                ) {
+                    return null
+                }
+                out += piece.toInt(16)
+            }
+            return out
+        }
+        val left = groups(halves[0]) ?: return null
+        val right = if (halves.size == 2) {
+            groups(halves[1]) ?: return null
+        } else {
+            emptyList()
+        }
+        val all = when {
+            halves.size == 2 -> {
+                val missing = 8 - left.size - right.size
+                if (missing < 1) return null
+                left + List(missing) { 0 } + right
+            }
+            left.size == 8 -> left
+            else -> return null
+        }
+        val out = ByteArray(16)
+        for ((i, group) in all.withIndex()) {
+            out[i * 2] = (group ushr 8).toByte()
+            out[i * 2 + 1] = group.toByte()
+        }
+        return out
+    }
+
+    /**
+     * Effective SNI for an SSL mode, validated before dialing.
+     * Empty [sni] falls back to [fallbackHost] when that is a
+     * DNS hostname; an IP literal can never be SNI, and an
+     * invalid/empty-with-SSL value fails with a plain message
+     * (never echoing the value: it may be a locked profile's).
+     */
+    fun requireSni(sni: String, fallbackHost: String): String {
+        val wanted = bareHost(sni).ifEmpty { bareHost(fallbackHost) }
+        if (wanted.isEmpty()) {
+            throw IllegalStateException(
+                "SNI hostname is required for SSL mode: " +
+                    "set the SNI field in the profile.",
+            )
+        }
+        if (isIpLiteral(wanted)) {
+            throw IllegalStateException(
+                "SNI must be a hostname, not an IP address: " +
+                    "set the SNI field in the profile.",
+            )
+        }
+        val ascii = try {
+            java.net.IDN.toASCII(wanted)
+        } catch (_: Exception) {
+            throw IllegalStateException(
+                "SNI hostname is not valid: check the SNI " +
+                    "field in the profile.",
+            )
+        }.trimEnd('.')
+        val label = Regex("[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?")
+        if (ascii.isEmpty() || ascii.length > 253 ||
+            ascii.contains('_') ||
+            ascii.split(".").any {
+                it.isEmpty() || it.length > 63 ||
+                    !label.matches(it)
+            }
+        ) {
+            throw IllegalStateException(
+                "SNI hostname is not valid: check the SNI " +
+                    "field in the profile.",
+            )
+        }
+        return ascii
+    }
+
+    /**
+     * True when an expanded payload opens with an HTTP request
+     * line, so a proxy response (200/101) should be read. Raw
+     * payloads splice straight into the tunnel banner.
+     * Case-insensitive verb, tab separators, leading split
+     * markers / blank lines tolerated; a bare verb followed by
+     * prose ("GET ready") is not an HTTP request line.
+     */
+    fun payloadLooksHttp(expanded: String): Boolean {
+        val head = expanded
+            .trimStart('\u0001', '\u0002', '\r', '\n', ' ', '\t', '\uFEFF')
+        val line = head.lineSequence().firstOrNull()
+            ?.trimEnd('\r')?.trim().orEmpty()
+        val match = Regex(
+            "(?i)^(CONNECT|GET|POST|HEAD|PUT|OPTIONS|PATCH|" +
+                "DELETE|TRACE)[ \\t]+(\\S+)" +
+                "(?:[ \\t]+HTTP/[0-9]+\\.[0-9]+)?[ \\t]*$",
+        ).find(line) ?: return false
+        val target = match.groupValues[2]
+        val hasVersion = line.contains(
+            Regex("(?i)[ \\t]HTTP/[0-9]+\\.[0-9]+[ \\t]*$"),
+        )
+        if (hasVersion) return true
+        // Version-less injector lines: CONNECT host:port,
+        // GET /path, GET http://host/ — not "GET ready".
+        return target == "*" || target.startsWith("/") ||
+            target.contains("://") ||
+            Regex("^\\[[0-9A-Fa-f:]+\\]:[0-9]+$").matches(target) ||
+            Regex("^[A-Za-z0-9._-]+:[0-9]+$").matches(target)
+    }
+
+    /** True when the template itself places proxy auth. */
+    fun payloadHasAuthPlaceholder(template: String): Boolean =
+        Regex("(?i)\\[auth\\]").containsMatchIn(template)
+
+    /**
+     * Insert a Proxy-Authorization header line after the
+     * request line, keeping the payload's own line ending
+     * (CRLF or LF). The old replaceFirst("\r\n", ...) glued
+     * the next header onto the auth line and never fired at
+     * all on LF-only payloads.
+     */
+    fun insertProxyAuth(
+        expanded: String,
+        authHeaderLine: String,
+    ): String {
+        if (authHeaderLine.isEmpty() ||
+            expanded.contains("Proxy-Authorization", true)
+        ) {
+            return expanded
+        }
+        val crlf = expanded.indexOf("\r\n")
+        val lf = expanded.indexOf('\n')
+        return when {
+            crlf >= 0 && (lf < 0 || crlf < lf) ->
+                expanded.substring(0, crlf + 2) +
+                    authHeaderLine + "\r\n" +
+                    expanded.substring(crlf + 2)
+            lf >= 0 ->
+                expanded.substring(0, lf + 1) +
+                    authHeaderLine + "\n" +
+                    expanded.substring(lf + 1)
+            expanded.isEmpty() -> authHeaderLine + "\r\n"
+            else -> expanded + "\r\n" + authHeaderLine + "\r\n"
+        }
+    }
+
+    /** Terminate an HTTP payload with a blank line, respecting
+     *  an existing CRLF/LF/mixed terminator and split markers
+     *  trailing the headers. */
+    fun ensureHttpTerminated(expanded: String): String {
+        val core = expanded.trimEnd('\u0001', '\u0002')
+        val markers = expanded.substring(core.length)
+        val terminated = core.endsWith("\r\n\r\n") ||
+            core.endsWith("\n\n") || core.endsWith("\r\n\n") ||
+            core.endsWith("\n\r\n")
+        if (terminated) return expanded
+        val ending = when {
+            core.endsWith("\r\n") -> "\r\n"
+            core.endsWith("\n") -> "\n"
+            core.isEmpty() -> ""
+            else -> "\r\n\r\n"
+        }
+        return core + ending + markers
+    }
+
+    /**
+     * Expand payload placeholders for [remote] via [proxyHost].
+     * Single case-insensitive pass ([CRLF], [Host], [NETDATA]
+     * all work); unknown [tokens] are left untouched, and a
+     * substituted value is never re-scanned, so a host or
+     * credential containing "[crlf]" cannot inject headers.
+     * Injector keywords: [raw] = full CONNECT request,
+     * [netData] = CONNECT request line, [ssh] = host:port,
+     * [uri]/[referer] = http://host/, [version] = HTTP/1.1,
+     * [auth] = "Basic <base64 proxy credentials>" (empty when
+     * no proxy credentials are set), [lfcr] = LF+CR,
+     * [crlf*2] = double CRLF.
+     */
     fun expandPayload(
         template: String,
         remote: Remote,
         proxyHost: String,
         proxyPort: Int,
         sni: String = "",
-    ): String = template
-        .replace("[host_port]", "${remote.host}:${remote.port}")
-        .replace("[proxy_host_port]", "$proxyHost:$proxyPort")
-        .replace("[host]", remote.host)
-        .replace("[port]", remote.port.toString())
-        .replace("[proxy_host]", proxyHost)
-        .replace("[proxy_port]", proxyPort.toString())
-        .replace("[sni]", sni.ifEmpty { remote.host })
-        .replace("[crlf]", "\r\n")
-        .replace("[lf]", "\n")
-        .replace("[cr]", "\r")
-        .replace("[protocol]", "HTTP/1.1")
-        .replace("[method]", "CONNECT")
-        .replace("[ua]", "Mozilla/5.0")
-        .replace("[delay_split]", DELAY_SPLIT_MARKER)
-        .replace("[instant_split]", SPLIT_MARKER)
-        .replace("[split]", SPLIT_MARKER)
+        proxyUsername: String = "",
+        proxyPassword: String = "",
+    ): String {
+        val host = authorityHost(remote.host)
+        val hostPort = hostPort(remote.host, remote.port)
+        val proxyAuthority = authorityHost(proxyHost)
+        val auth = if (proxyUsername.isEmpty()) {
+            ""
+        } else {
+            "Basic " + java.util.Base64.getEncoder()
+                .encodeToString(
+                    "$proxyUsername:$proxyPassword"
+                        .toByteArray(Charsets.UTF_8),
+                )
+        }
+        val values = mapOf(
+            "host" to host,
+            "port" to remote.port.toString(),
+            "host_port" to hostPort,
+            "ssh" to hostPort,
+            "ssh_host" to host,
+            "ssh_port" to remote.port.toString(),
+            "ssh_host_port" to hostPort,
+            "proxy_host" to proxyAuthority,
+            "proxy_port" to proxyPort.toString(),
+            "proxy_host_port" to
+                if (proxyHost.isBlank()) {
+                    ""
+                } else {
+                    hostPort(proxyHost, proxyPort)
+                },
+            "sni" to bareHost(sni).ifEmpty { bareHost(remote.host) },
+            "protocol" to "HTTP/1.1",
+            "version" to "HTTP/1.1",
+            "method" to "CONNECT",
+            "ua" to "Mozilla/5.0",
+            "uri" to "http://$host/",
+            "referer" to "http://$host/",
+            "referrer" to "http://$host/",
+            "auth" to auth,
+            "raw" to "CONNECT $hostPort HTTP/1.1\r\n\r\n",
+            "real_raw" to "CONNECT $hostPort HTTP/1.1\r\n\r\n",
+            "netdata" to "CONNECT $hostPort HTTP/1.1",
+            "realdata" to "CONNECT $hostPort HTTP/1.1",
+            "crlf" to "\r\n",
+            "lf" to "\n",
+            "cr" to "\r",
+            "lfcr" to "\n\r",
+            "delay_split" to DELAY_SPLIT_MARKER,
+            "split_delay" to DELAY_SPLIT_MARKER,
+            "instant_split" to SPLIT_MARKER,
+            "split_instant" to SPLIT_MARKER,
+            "split" to SPLIT_MARKER,
+        )
+        return Regex("\\[([A-Za-z0-9_*]+)\\]")
+            .replace(template) { match ->
+                val key = match.groupValues[1].lowercase()
+                val repeated = Regex("crlf\\*([0-9]+)")
+                    .matchEntire(key)
+                when {
+                    repeated != null -> {
+                        val count = repeated.groupValues[1]
+                            .toIntOrNull()?.coerceIn(1, 8) ?: 1
+                        "\r\n".repeat(count)
+                    }
+                    else -> values[key] ?: match.value
+                }
+            }
+    }
 }
