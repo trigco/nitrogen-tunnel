@@ -99,6 +99,9 @@ class SshForm(profile: TunnelProfile = TunnelProfile()) {
         port = parsed.port.toString()
         username = parsed.username
         if (parsed.password.isNotEmpty()) password = parsed.password
+        if (parsed.sni.isNotEmpty()) sni = parsed.sni
+        parsed.mode?.let { mode = it }
+        if (parsed.name.isNotEmpty()) name = parsed.name
         return true
     }
 
@@ -142,6 +145,39 @@ fun SshFormFields(
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!locked) {
+            var link by androidx.compose.runtime.remember {
+                mutableStateOf("")
+            }
+            var linkOk by androidx.compose.runtime.remember {
+                mutableStateOf(false)
+            }
+            OutlinedTextField(
+                value = link,
+                onValueChange = {
+                    link = it
+                    linkOk = it.isNotBlank() && form.applyLink(it)
+                },
+                label = { Text("Paste ssh:// link", maxLines = 1) },
+                placeholder = {
+                    Text("ssh://user:pass@host:443?sni=…&mode=ssl")
+                },
+                supportingText = {
+                    Text(
+                        if (linkOk) {
+                            "Link applied — host, port and " +
+                                "login filled below."
+                        } else {
+                            "ssh://user:pass@host:port fills " +
+                                "the form automatically."
+                        },
+                    )
+                },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (showName && !locked) {
             Field(form.name, { form.name = it }, "Profile name")
         }
@@ -269,8 +305,8 @@ fun SshFormFields(
                         form.proxyPort =
                             it.filter { c -> c.isDigit() }
                     },
-                    "Proxy port",
-                    Modifier.weight(0.45f),
+                    "Port",
+                    Modifier.weight(0.42f),
                     KeyboardType.Number,
                 )
             }
@@ -450,7 +486,7 @@ private fun Field(
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
-        label = { Text(label) },
+        label = { Text(label, maxLines = 1, softWrap = false) },
         singleLine = true,
         visualTransformation = if (password) {
             PasswordVisualTransformation()
@@ -593,5 +629,20 @@ fun SshSettingsSection(
                 )
             }
         }
+    }
+}
+
+/** ssh:// deep link parked by MainActivity; NitrogenApp opens
+ *  the Add wizard on the SSH step with the form prefilled. */
+object PendingSshLink {
+    var link by mutableStateOf<String?>(null)
+        private set
+
+    fun post(value: String) {
+        link = value
+    }
+
+    fun consume() {
+        link = null
     }
 }

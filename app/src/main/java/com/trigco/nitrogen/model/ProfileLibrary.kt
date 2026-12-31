@@ -111,6 +111,12 @@ data class ProfileLibrary(
         return ProfileLibrary(next, activeId)
     }
 
+    /** Edit one entry in place, keeping id and active slot. */
+    fun update(id: String, profile: TunnelProfile): ProfileLibrary =
+        copy(profiles = profiles.map {
+            if (it.id == id) profile.copy(id = id) else it
+        })
+
     /** Update the active entry (settings edits). */
     fun updateActive(profile: TunnelProfile): ProfileLibrary {
         val current = active ?: return this

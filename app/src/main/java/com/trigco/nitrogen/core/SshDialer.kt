@@ -131,17 +131,7 @@ class SshDialer(
                     val tls = wrapTls(
                         raw, targetHost, profile.sshSni.trim(),
                     )
-                    var pending = ByteArray(0)
-                    if (profile.sshPayload.isNotBlank()) {
-                        sendPayload(
-                            tls.outputStream,
-                            SshConfig.expandPayload(profile),
-                        )
-                        pending = readHttpResponse(
-                            tls, expectHttp = false,
-                        )
-                    }
-                    plain(tls, pending, "ssl-sni")
+                    plain(tls, sslSplice(tls), "ssl-sni")
                 } catch (e: Exception) {
                     closeQuietly(raw); throw e
                 }
@@ -160,7 +150,7 @@ class SshDialer(
                     val tls = wrapTls(
                         base, host, profile.sshSni.trim(),
                     )
-                    plain(tls, ByteArray(0), "proxy+ssl-sni")
+                    plain(tls, sslSplice(tls), "proxy+ssl-sni")
                 } catch (e: Exception) {
                     closeQuietly(socket); throw e
                 }
@@ -214,6 +204,55 @@ class SshDialer(
                     "not the direct dialer.",
             )
         }
+    }
+
+
+    /**
+     * Inside-TLS splice for SSL/SNI fronts. Two server kinds:
+     * stunnel straight to sshd (banner arrives first) and
+     * ssh-ws fronts that wait for an HTTP payload, answer
+     * 101, then splice raw SSH (Md's dnx host, 2026-12-31:
+     * blank payload deadlocked until the server closed —
+     * "connection is closed by foreign host"). With a user
+     * payload, send it as before. Blank: peek briefly for
+     * the banner; silence means the front wants a payload,
+     * so send the 101 preset and read its answer.
+     */
+    private fun sslSplice(tls: Socket): ByteArray {
+        if (profile.sshPayload.isNotBlank()) {
+            sendPayload(
+                tls.outputStream,
+                SshConfig.expandPayload(profile),
+            )
+            return readHttpResponse(tls, expectHttp = false)
+        }
+        tls.soTimeout = BANNER_PEEK_MS
+        val buffer = ByteArray(8192)
+        val read = try {
+            tls.inputStream.read(buffer)
+        } catch (_: SocketTimeoutException) {
+            0
+        }
+        tls.soTimeout = 0
+        if (read < 0) {
+            throw IllegalStateException(
+                "SSL server closed the connection " +
+                    "without an SSH banner. Check the " +
+                    "SNI hostname and port.",
+            )
+        }
+        if (read > 0) return buffer.copyOfRange(0, read)
+        val hostHeader = profile.sshSni.trim()
+            .ifEmpty { profile.sshHost.trim() }
+        val payload = "GET / HTTP/1.1\r\n" +
+            "Host: $hostHeader\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n\r\n"
+        tls.outputStream.write(
+            payload.toByteArray(Charsets.ISO_8859_1),
+        )
+        tls.outputStream.flush()
+        return readHttpResponse(tls, expectHttp = false)
     }
 
     private fun wsHost(): String =
@@ -652,11 +691,29 @@ class SshDialer(
             request.toByteArray(Charsets.ISO_8859_1),
         )
         socket.outputStream.flush()
-        val pending = readHttpResponse(socket, expectHttp = true)
+        var pending = readHttpResponse(socket, expectHttp = true)
         socket.soTimeout = 0
-        // readHttpResponse already accepted 200/101. A real WS
-        // front answers 101 + frames; pending bytes are the
-        // first frame bytes and feed the frame parser.
+        // Many ssh-ws fronts answer 101 then splice RAW SSH
+        // (no WS frames) — feeding that banner to the frame
+        // parser kills the handshake. Detect it: pending or
+        // the first peeked chunk starting with the SSH banner
+        // splices plain; anything else is framed WS.
+        if (pending.isEmpty()) {
+            socket.soTimeout = BANNER_PEEK_MS
+            val buffer = ByteArray(8192)
+            val read = try {
+                socket.inputStream.read(buffer)
+            } catch (_: SocketTimeoutException) {
+                0
+            }
+            socket.soTimeout = 0
+            if (read > 0) pending = buffer.copyOfRange(0, read)
+        }
+        if (pending.size >= 4 &&
+            String(pending, 0, 4, Charsets.ISO_8859_1) == "SSH-"
+        ) {
+            return plain(socket, pending, "$stage (101 raw)")
+        }
         val wsIn = WsInputStream(socket, pending)
         val wsOut = WsOutputStream(socket.outputStream)
         return Dialed(socket, wsIn, wsOut, stage)
@@ -672,6 +729,7 @@ class SshDialer(
     companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
         const val PAYLOAD_WAIT_MS = 8_000
+        const val BANNER_PEEK_MS = 2_000
 
         /** Sec-WebSocket-Accept value for [key] (RFC 6455). */
         fun wsAccept(key: String): String {

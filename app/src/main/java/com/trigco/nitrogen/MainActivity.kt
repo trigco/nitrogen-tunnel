@@ -23,6 +23,7 @@ import com.trigco.nitrogen.core.Updater
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.ui.NitrogenApp
 import com.trigco.nitrogen.ui.PendingNitImport
+import com.trigco.nitrogen.ui.PendingSshLink
 import com.trigco.nitrogen.ui.NoteWebViewPool
 import android.net.Uri
 import android.os.Build
@@ -37,8 +38,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleSshLinkIntent(intent)
         handleNitIntent(intent)
         handleAppActionIntent(intent)
+    }
+
+    /** ssh:// deep link: park it for the Add wizard. */
+    private fun handleSshLinkIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme.equals("ssh", ignoreCase = true)) {
+            intent.data = null
+            PendingSshLink.post(uri.toString())
+        }
     }
 
     /**
@@ -193,6 +204,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Leftover update APKs (~7MB each) must not pile up in cache.
         Thread { Updater.cleanupUpdateCache(applicationContext) }.start()
+        handleSshLinkIntent(intent)
         handleNitIntent(intent)
         handleAppActionIntent(intent)
         val splashScreen = installSplashScreen()

@@ -1810,6 +1810,13 @@ fun NitrogenApp(
     // .nit import (v0.8.19): sheet over Home, immediately — skip
     // the launch animation and any open overlay so a cold-start
     // file tap loads smoothly on the first screen.
+    val pendingSshLink = PendingSshLink.link
+    LaunchedEffect(pendingSshLink) {
+        if (pendingSshLink != null) {
+            showLaunch = false
+            showAddProfile = true
+        }
+    }
     val pendingImportEvent = PendingNitImport.event
     LaunchedEffect(pendingImportEvent?.id) {
         if (pendingImportEvent != null) {
@@ -2165,6 +2172,7 @@ fun NitrogenApp(
         AddProfileWizard(
             profile = profile,
             viewModel = viewModel,
+            initialSshLink = pendingSshLink,
             onDisconnect = ::disconnectIfConnected,
             onClose = { showAddProfile = false },
             onDone = {
@@ -8988,6 +8996,7 @@ private fun ProfileLibraryCard(
 ) {
     val colors = MaterialTheme.colorScheme
     var renameTarget by remember { mutableStateOf<TunnelProfile?>(null) }
+    var editTarget by remember { mutableStateOf<TunnelProfile?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<TunnelProfile?>(null) }
 
@@ -9131,6 +9140,14 @@ private fun ProfileLibraryCard(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(
+                        text = "Edit",
+                        icon = NitrogenIcons.Tune,
+                        kind = PillKind.Outlined,
+                        height = 56.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { editTarget = entry },
+                    )
+                    PillButton(
                         text = "Rename",
                         icon = NitrogenIcons.Tune,
                         kind = PillKind.Outlined,
@@ -9176,6 +9193,15 @@ private fun ProfileLibraryCard(
         }
     }
 
+    editTarget?.let { target ->
+        EditProfileSheet(
+            entry = target,
+            isActive = target.id == activeProfileId,
+            viewModel = viewModel,
+            onDisconnect = onDisconnect,
+            onDismiss = { editTarget = null },
+        )
+    }
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
@@ -9245,6 +9271,283 @@ private fun ProfileLibraryCard(
                 )
             },
         )
+    }
+}
+
+
+/**
+ * Edit any saved profile in place (DNS / OpenVPN / SSH) —
+ * same form as Add, prefilled, saved over the same library
+ * entry. Locked profiles show only non-secret transport
+ * options; secrets stay frozen and hidden.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditProfileSheet(
+    entry: TunnelProfile,
+    isActive: Boolean,
+    viewModel: MainViewModel,
+    onDisconnect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var error by remember(entry.id) { mutableStateOf<String?>(null) }
+    val sshForm = remember(entry.id) { SshForm(entry) }
+    val ovpnForm = remember(entry.id) {
+        OvpnForm.fromProfile(entry)
+    }
+    var dnsName by remember(entry.id) { mutableStateOf(entry.name) }
+    var dnsDomain by remember(entry.id) {
+        mutableStateOf(entry.domain)
+    }
+    var dnsKey by remember(entry.id) {
+        mutableStateOf(entry.publicKey)
+    }
+    var dnsResolver by remember(entry.id) {
+        mutableStateOf(entry.resolver)
+    }
+    var dnsMtu by remember(entry.id) {
+        mutableStateOf(
+            if (entry.mtu > 0) entry.mtu.toString() else "",
+        )
+    }
+    val sheetMaxHeight =
+        (LocalConfiguration.current.screenHeightDp * 0.92f).dp
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+        ),
+        shape = RoundedCornerShape(
+            topStart = LocalPresetPersonality.current.cardRadius(32.dp),
+            topEnd = LocalPresetPersonality.current.cardRadius(32.dp),
+        ),
+        containerColor = colors.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = sheetMaxHeight)
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                "Edit profile",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                when {
+                    entry.locked ->
+                        "Locked profile — secrets stay hidden; " +
+                            "transport options are editable."
+                    entry.isSsh -> "SSH · changes apply on " +
+                        "next connect."
+                    entry.isOpenVpn -> "OpenVPN · changes " +
+                        "apply on next connect."
+                    else -> "DNS tunnel · changes apply on " +
+                        "next connect."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when {
+                    entry.isSsh -> SshFormFields(
+                        sshForm, locked = entry.locked,
+                    )
+                    entry.isOpenVpn -> OvpnFormFields(
+                        ovpnForm,
+                        showName = true,
+                        showConfig = !entry.locked,
+                    )
+                    else -> {
+                        OutlinedTextField(
+                            value = dnsName,
+                            onValueChange = { dnsName = it },
+                            label = {
+                                Text(
+                                    "Profile name",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (!entry.locked) {
+                            OutlinedTextField(
+                                value = dnsDomain,
+                                onValueChange = { dnsDomain = it },
+                                label = {
+                                    Text(
+                                        "Tunnel domain",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = dnsKey,
+                                onValueChange = { dnsKey = it },
+                                label = {
+                                    Text(
+                                        "Public key",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = dnsResolver,
+                                onValueChange = {
+                                    dnsResolver = it
+                                },
+                                label = {
+                                    Text(
+                                        "Resolver",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = dnsMtu,
+                            onValueChange = {
+                                dnsMtu = it.filter { c ->
+                                    c.isDigit()
+                                }
+                            },
+                            label = {
+                                Text(
+                                    "MTU (blank = auto)",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+            error?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillButton(
+                    text = "Cancel",
+                    kind = PillKind.Outlined,
+                    height = 52.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss,
+                )
+                PillButton(
+                    text = "Save changes",
+                    icon = NitrogenIcons.Check,
+                    height = 52.dp,
+                    modifier = Modifier.weight(1.4f),
+                    onClick = {
+                        val edited: TunnelProfile? = when {
+                            entry.isSsh -> {
+                                val built = sshForm.build()
+                                val validation = if (entry.locked) {
+                                    null
+                                } else {
+                                    com.trigco.nitrogen.core
+                                        .SshConfig.validate(built)
+                                }
+                                if (validation != null) {
+                                    error = validation
+                                    null
+                                } else {
+                                    built
+                                }
+                            }
+                            entry.isOpenVpn -> {
+                                val built = ovpnForm.build(entry.name)
+                                if (built == null) {
+                                    error = ovpnForm.error
+                                }
+                                built
+                            }
+                            else -> {
+                                val mtuValue =
+                                    dnsMtu.toIntOrNull() ?: 0
+                                when {
+                                    !entry.locked &&
+                                        dnsDomain.isBlank() -> {
+                                        error =
+                                            "Enter the tunnel domain."
+                                        null
+                                    }
+                                    !entry.locked &&
+                                        !isValidPublicKey(
+                                            dnsKey.trim(),
+                                        ) -> {
+                                        error = "Public key must " +
+                                            "be 64 hex characters."
+                                        null
+                                    }
+                                    dnsMtu.isNotBlank() &&
+                                        mtuValue !in 512..1500 -> {
+                                        error = "MTU must be blank " +
+                                            "(auto) or 512–1500."
+                                        null
+                                    }
+                                    else -> entry.copy(
+                                        name = dnsName.trim()
+                                            .ifEmpty { entry.name },
+                                        domain = dnsDomain.trim(),
+                                        publicKey = dnsKey.trim(),
+                                        resolver = dnsResolver
+                                            .trim()
+                                            .ifEmpty { entry.resolver },
+                                        mtu = mtuValue,
+                                    )
+                                }
+                            }
+                        }
+                        if (edited != null) {
+                            if (isActive) onDisconnect()
+                            if (viewModel.editProfile(
+                                    entry.id, edited,
+                                )
+                            ) {
+                                onDismiss()
+                            } else {
+                                error = "Could not save — check " +
+                                    "the fields and try again."
+                            }
+                        }
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -10814,6 +11117,7 @@ private enum class WizardStep { Welcome, Manual, QuickPick, Summary, Success, Op
 private fun AddProfileWizard(
     profile: TunnelProfile,
     viewModel: MainViewModel,
+    initialSshLink: String? = null,
     onDisconnect: () -> Unit,
     onClose: () -> Unit,
     onDone: () -> Unit,
@@ -10837,6 +11141,15 @@ private fun AddProfileWizard(
     var profileType by remember { mutableStateOf(ProfileType.DNS) }
     val ovpnForm = remember { OvpnForm() }
     val sshForm = remember { SshForm() }
+    LaunchedEffect(initialSshLink) {
+        if (!initialSshLink.isNullOrBlank() &&
+            sshForm.applyLink(initialSshLink)
+        ) {
+            profileType = ProfileType.SSH
+            step = WizardStep.Ssh
+            PendingSshLink.consume()
+        }
+    }
 
     fun succeed(name: String?) {
         importedName = name
@@ -11317,7 +11630,7 @@ private fun WizardWelcome(
         FilterChip(
             selected = profileType == ProfileType.DNS,
             onClick = { onProfileType(ProfileType.DNS) },
-            label = { Text("DNS Tunnel") },
+            label = { Text("DNS", maxLines = 1, softWrap = false) },
             leadingIcon = {
                 Icon(
                     NitrogenIcons.Globe,
@@ -11330,7 +11643,7 @@ private fun WizardWelcome(
         FilterChip(
             selected = profileType == ProfileType.OPENVPN,
             onClick = { onProfileType(ProfileType.OPENVPN) },
-            label = { Text("OpenVPN") },
+            label = { Text("OpenVPN", maxLines = 1, softWrap = false) },
             leadingIcon = {
                 Icon(
                     NitrogenIcons.Shield,
@@ -11343,7 +11656,7 @@ private fun WizardWelcome(
         FilterChip(
             selected = profileType == ProfileType.SSH,
             onClick = { onProfileType(ProfileType.SSH) },
-            label = { Text("SSH") },
+            label = { Text("SSH", maxLines = 1, softWrap = false) },
             leadingIcon = {
                 Icon(
                     NitrogenIcons.Lock,

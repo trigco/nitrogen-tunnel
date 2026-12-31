@@ -233,6 +233,10 @@ object SshConfig {
         val port: Int,
         val username: String,
         val password: String,
+        /** ?sni= / ?mode=ssl / ?name= query extras. */
+        val sni: String = "",
+        val mode: SshMode? = null,
+        val name: String = "",
     )
 
     /**
@@ -245,6 +249,27 @@ object SshConfig {
         if (t.isEmpty() || t.any { it.isWhitespace() }) return null
         val hadScheme = t.startsWith("ssh://", ignoreCase = true)
         if (hadScheme) t = t.substring(6)
+        // Query extras: ?sni=www.youtube.com&mode=ssl&name=BD
+        var querySni = ""
+        var queryMode: SshMode? = null
+        var queryName = ""
+        val q = t.indexOf('?')
+        if (q >= 0) {
+            val query = t.substring(q + 1)
+            t = t.substring(0, q)
+            for (pair in query.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq <= 0) continue
+                val key = pair.substring(0, eq).lowercase()
+                val value = urlDecode(pair.substring(eq + 1))
+                when (key) {
+                    "sni" -> querySni = value
+                    "name" -> queryName = value
+                    "mode" -> queryMode = modeFromName(value)
+                }
+            }
+        }
+        t = t.removeSuffix("/")
         // Injector order host:port@user:pass has no scheme and
         // the @ part carries no dot-less username ambiguity we
         // can resolve safely; only accept it when the left side
@@ -282,6 +307,7 @@ object SshConfig {
                 } else {
                     ParsedLink(
                         rightHp!!.first, rightHp.second, user, pass,
+                        querySni, queryMode, queryName,
                     )
                 }
             }
@@ -294,12 +320,33 @@ object SshConfig {
                 } else {
                     ParsedLink(
                         leftHp.first, leftHp.second, user, pass,
+                        querySni, queryMode, queryName,
                     )
                 }
             }
             else -> null
         }
     }
+
+    /** Mode from a link/panel spelling (ssl, ws-tls, …). */
+    fun modeFromName(raw: String): SshMode? =
+        when (raw.trim().lowercase().replace('_', '-')) {
+            "direct" -> SshMode.DIRECT
+            "direct-payload", "payload" -> SshMode.DIRECT_PAYLOAD
+            "http-proxy", "proxy" -> SshMode.HTTP_PROXY
+            "proxy-payload" -> SshMode.HTTP_PROXY_PAYLOAD
+            "socks5" -> SshMode.SOCKS5_PROXY
+            "socks4" -> SshMode.SOCKS4_PROXY
+            "ssl", "ssl-sni", "sni", "tls" -> SshMode.SSL_SNI
+            "proxy-ssl", "proxy-sni" -> SshMode.PROXY_SNI
+            "ws", "websocket" -> SshMode.WS
+            "ws-tls", "wss" -> SshMode.WS_TLS
+            "ws-proxy" -> SshMode.WS_PROXY
+            "slowdns", "dns" -> SshMode.SLOWDNS
+            else -> SshMode.entries.firstOrNull {
+                it.name.equals(raw.trim(), ignoreCase = true)
+            }
+        }
 
     private fun urlDecode(s: String): String = try {
         java.net.URLDecoder.decode(s, "UTF-8")

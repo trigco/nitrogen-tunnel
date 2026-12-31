@@ -178,6 +178,15 @@ class SshConfigTest {
         assertEquals("ssh.example.com", c?.host)
         assertEquals(443, c?.port)
         assertEquals("user1", c?.username)
+        val d = SshConfig.parseLink(
+            "ssh://user1:pass@ssh.example.com:443" +
+                "?sni=www.youtube.com&mode=ssl&name=BD",
+        )
+        assertEquals("www.youtube.com", d?.sni)
+        assertEquals(
+            com.trigco.nitrogen.model.SshMode.SSL_SNI, d?.mode,
+        )
+        assertEquals("BD", d?.name)
         assertNull(SshConfig.parseLink("not a link"))
         assertNull(SshConfig.parseLink(""))
     }

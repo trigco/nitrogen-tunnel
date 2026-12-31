@@ -151,6 +151,61 @@ class MainViewModel(
         applyLibrary(_library.value.duplicate(id))
     }
 
+    /**
+     * Edit any library profile in place (DNS / OpenVPN / SSH),
+     * no recreate: same id, same slot, active stays active.
+     * Locked profiles keep secrets frozen — only non-secret
+     * transport options merge (mode/proxy/payload/SNI/MTU/
+     * DNS override/udpgw/connections) plus the name.
+     * Returns false when the profile is gone or the edit
+     * leaves it without usable credentials.
+     */
+    fun editProfile(id: String, edited: TunnelProfile): Boolean {
+        val current = _library.value.profiles
+            .firstOrNull { it.id == id } ?: return false
+        val next = if (current.locked) {
+            current.copy(
+                name = edited.name.trim().ifEmpty { current.name },
+                mtu = edited.mtu,
+                ovpnMode = edited.ovpnMode,
+                ovpnProxyHost = edited.ovpnProxyHost.trim(),
+                ovpnProxyPort = edited.ovpnProxyPort,
+                ovpnProxyUsername = edited.ovpnProxyUsername,
+                ovpnProxyPassword = edited.ovpnProxyPassword,
+                ovpnPayload = edited.ovpnPayload,
+                ovpnSni = edited.ovpnSni.trim(),
+                ovpnDnsOverride = edited.ovpnDnsOverride.trim(),
+                ovpnMtu = edited.ovpnMtu,
+                sshMode = edited.sshMode,
+                sshProxyHost = edited.sshProxyHost.trim(),
+                sshProxyPort = edited.sshProxyPort,
+                sshProxyUsername = edited.sshProxyUsername,
+                sshProxyPassword = edited.sshProxyPassword,
+                sshPayload = edited.sshPayload,
+                sshSni = edited.sshSni.trim(),
+                sshWsHost = edited.sshWsHost.trim(),
+                sshWsPath = edited.sshWsPath.trim(),
+                sshUdpgwPort = edited.sshUdpgwPort,
+                sshConnections = edited.sshConnections,
+            )
+        } else {
+            edited.copy(
+                id = current.id,
+                profileSet = true,
+                profileCustomized = true,
+                locked = false,
+                serverProfileId = current.serverProfileId,
+                note = current.note,
+                expiresAtEpochMs = current.expiresAtEpochMs,
+                boundHwid = current.boundHwid,
+                icon = current.icon,
+            )
+        }
+        if (!next.hasUsableCredentials) return false
+        applyLibrary(_library.value.update(id, next))
+        return true
+    }
+
     private fun update(transform: (TunnelProfile) -> TunnelProfile) {
         // Locked (.nit) profiles are not editable at all: every
         // mutator funnels through here, so this one guard freezes

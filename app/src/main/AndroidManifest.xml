@@ -33,6 +33,14 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+            <!-- ssh://user:pass@host:port deep link: opens the
+                 Add wizard on the SSH step, form prefilled. -->
+            <intent-filter android:label="Nitrogen SSH profile">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ssh" />
+            </intent-filter>
             <!-- .nit profile open-with (v0.8.19): SEPARATE filters,
                  as broad as safely possible. Senders disagree wildly:
                  Telegram/WhatsApp hand over content:// URIs whose
