@@ -326,3 +326,124 @@ class NitrogenKeyPairGenEd25519 : KeyPairGenEdDSA {
     override fun getPub(): ByteArray = public.copyOf()
     override fun getPrv(): ByteArray = seed.copyOf()
 }
+
+/**
+ * Pure-Kotlin X25519 (RFC 7748) for JSch on Android.
+ *
+ * mwiede JSch's jce.XDH is a stub that throws
+ * UnsupportedOperationException("XDH requires Java11+")
+ * outside a multi-release jar — Android dex ignores
+ * META-INF/versions, so curve25519-sha256 (the first kex
+ * we proposed) could never actually run on-device.
+ * Registered as JSch config "xdh" in place of it.
+ * Montgomery ladder over BigInteger; one kex per
+ * connection. Pinned by RFC 7748 vectors in SshTest.
+ */
+object X25519 {
+    private val P: BigInteger =
+        BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
+    private val A24: BigInteger = BigInteger.valueOf(121665)
+
+    private fun leInt(bytes: ByteArray): BigInteger {
+        var value = BigInteger.ZERO
+        for (i in bytes.indices.reversed()) {
+            value = value.shiftLeft(8)
+                .add(BigInteger.valueOf(bytes[i].toLong() and 0xFF))
+        }
+        return value
+    }
+
+    private fun leBytes(v: BigInteger): ByteArray {
+        val out = ByteArray(32)
+        var value = v.mod(P)
+        for (i in 0 until 32) {
+            out[i] = value.and(BigInteger.valueOf(0xFF)).toByte()
+            value = value.shiftRight(8)
+        }
+        return out
+    }
+
+    /** X25519(scalar, u) per RFC 7748 section 5. */
+    fun compute(scalar: ByteArray, u: ByteArray): ByteArray {
+        require(scalar.size == 32 && u.size == 32) {
+            "X25519 inputs must be 32 bytes"
+        }
+        val k = scalar.copyOf()
+        k[0] = (k[0].toInt() and 248).toByte()
+        k[31] = (k[31].toInt() and 127).toByte()
+        k[31] = (k[31].toInt() or 64).toByte()
+        val n = leInt(k)
+        val maskedU = u.copyOf()
+        maskedU[31] = (maskedU[31].toInt() and 127).toByte()
+        val x1 = leInt(maskedU).mod(P)
+        var x2 = BigInteger.ONE
+        var z2 = BigInteger.ZERO
+        var x3 = x1
+        var z3 = BigInteger.ONE
+        var swap = 0
+        for (t in 254 downTo 0) {
+            val bit = if (n.testBit(t)) 1 else 0
+            swap = swap xor bit
+            if (swap == 1) {
+                val tx = x2; x2 = x3; x3 = tx
+                val tz = z2; z2 = z3; z3 = tz
+            }
+            swap = bit
+            val a = x2.add(z2).mod(P)
+            val aa = a.multiply(a).mod(P)
+            val b = x2.subtract(z2).mod(P)
+            val bb = b.multiply(b).mod(P)
+            val e = aa.subtract(bb).mod(P)
+            val c = x3.add(z3).mod(P)
+            val d = x3.subtract(z3).mod(P)
+            val da = d.multiply(a).mod(P)
+            val cb = c.multiply(b).mod(P)
+            x3 = da.add(cb).mod(P).let { it.multiply(it).mod(P) }
+            z3 = x1.multiply(
+                da.subtract(cb).mod(P).let {
+                    it.multiply(it).mod(P)
+                },
+            ).mod(P)
+            x2 = aa.multiply(bb).mod(P)
+            z2 = e.multiply(
+                aa.add(A24.multiply(e)).mod(P),
+            ).mod(P)
+        }
+        if (swap == 1) {
+            val tx = x2; x2 = x3; x3 = tx
+            val tz = z2; z2 = z3; z3 = tz
+        }
+        return leBytes(x2.multiply(z2.modInverse(P)).mod(P))
+    }
+
+    /** Public key for a 32-byte private scalar. */
+    fun publicKey(private: ByteArray): ByteArray {
+        val base = ByteArray(32)
+        base[0] = 9
+        return compute(private, base)
+    }
+}
+
+/** JSch XDH backed by [X25519]; registered for "xdh". */
+class NitrogenXdh : com.jcraft.jsch.XDH {
+    private var private: ByteArray = ByteArray(32)
+    private var public: ByteArray = ByteArray(32)
+
+    override fun init(name: String, keyLen: Int) {
+        SecureRandom().nextBytes(private)
+        public = X25519.publicKey(private)
+    }
+
+    override fun getQ(): ByteArray = public.copyOf()
+
+    override fun getSecret(peer: ByteArray): ByteArray =
+        X25519.compute(private, peer)
+
+    override fun validate(peer: ByteArray): Boolean {
+        if (peer.size != 32) return false
+        // Reject all-zero / small-order results: the shared
+        // secret must not be the identity encoding.
+        val secret = X25519.compute(private, peer)
+        return secret.any { it != 0.toByte() }
+    }
+}

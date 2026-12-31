@@ -13,4 +13,5 @@
 -keep class com.jcraft.jsch.** { *; }
 -keep class com.trigco.nitrogen.core.NitrogenSignatureEd25519 { *; }
 -keep class com.trigco.nitrogen.core.NitrogenKeyPairGenEd25519 { *; }
+-keep class com.trigco.nitrogen.core.NitrogenXdh { *; }
 -dontwarn com.jcraft.jsch.**

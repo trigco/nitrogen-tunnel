@@ -100,9 +100,13 @@ class SshEngine(
         for (i in 0 until count) {
             try {
                 sessions += connectSession(i)
-            } catch (e: Exception) {
-                lastError = e
-                if (sessions.isEmpty()) throw e
+            } catch (e: Throwable) {
+                lastError = e as? Exception
+                    ?: IllegalStateException(
+                        "SSH failed: ${e.javaClass.simpleName}" +
+                            (e.message?.let { ": $it" } ?: ""),
+                    )
+                if (sessions.isEmpty()) throw lastError
                 AppLog.add(
                     "ssh",
                     "SSH connection ${i + 1}/$count failed, " +
@@ -189,6 +193,13 @@ class SshEngine(
         JSch.setConfig(
             "keypairgen_fromprivate.eddsa",
             NitrogenKeyPairGenEd25519::class.java.name,
+        )
+        // mwiede jce.XDH throws "requires Java11+" on
+        // Android; without this curve25519 kex can never
+        // run on-device.
+        JSch.setConfig(
+            "xdh",
+            NitrogenXdh::class.java.name,
         )
     }
 
@@ -280,13 +291,13 @@ class SshEngine(
         )
         session.setConfig(
             "cipher.s2c",
-            "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com," +
+            "aes256-gcm@openssh.com," +
                 "aes128-gcm@openssh.com,aes256-ctr,aes192-ctr," +
                 "aes128-ctr,aes256-cbc,aes128-cbc",
         )
         session.setConfig(
             "cipher.c2s",
-            "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com," +
+            "aes256-gcm@openssh.com," +
                 "aes128-gcm@openssh.com,aes256-ctr,aes192-ctr," +
                 "aes128-ctr,aes256-cbc,aes128-cbc",
         )
@@ -320,7 +331,9 @@ class SshEngine(
                 },
             ),
         )
+        CrashLog.stage("ssh auth start")
         session.connect(CONNECT_TIMEOUT_MS)
+        CrashLog.stage("ssh auth ok")
         AppLog.add(
             "ssh",
             "SSH auth OK in " +
@@ -490,7 +503,7 @@ class SshEngine(
             while (running) {
                 val client = try {
                     server.accept()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     break
                 }
                 clientSockets += client
@@ -551,7 +564,7 @@ class SshEngine(
             }
             @Suppress("UNUSED_EXPRESSION")
             address
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Per-connection failure; tunnel stays up.
         } finally {
             clientSockets -= client
@@ -659,7 +672,7 @@ class SshEngine(
                     streams.output.flush()
                     bytesUp.addAndGet(read.toLong())
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 streams.close()
                 closeQuietly(client)
@@ -676,7 +689,7 @@ class SshEngine(
                 out.flush()
                 bytesDown.addAndGet(read.toLong())
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
             streams.close()
             closeQuietly(client)
@@ -698,7 +711,7 @@ class SshEngine(
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     udp.receive(packet)
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     break
                 }
                 handleUdpDatagram(udp, packet)
@@ -958,7 +971,7 @@ class SshEngine(
                             message = connectedMessage(),
                         ),
                     )
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     AppLog.add(
                         "ssh",
                         "SSH reconnect failed: ${e.message}",

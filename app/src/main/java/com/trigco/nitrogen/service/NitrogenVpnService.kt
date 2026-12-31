@@ -25,6 +25,7 @@ import android.widget.RemoteViews
 import androidx.compose.ui.graphics.toArgb
 import com.trigco.nitrogen.R
 import com.trigco.nitrogen.core.AppActions
+import com.trigco.nitrogen.core.CrashLog
 import com.trigco.nitrogen.core.AppShortcuts
 import com.trigco.nitrogen.core.EngineDiagnostics
 import com.trigco.nitrogen.core.OpenVpnClient
@@ -548,6 +549,24 @@ class NitrogenVpnService : VpnService() {
             (lastSavedType() == "openvpn" ||
                 lastSavedType() == "ssh")
         ) {
+            // Crash-loop guard (v0.8.64 video: process died
+            // on SSH connect, START_STICKY recreated the
+            // service, same connect crashed again on the
+            // splash, twice). Auto-reconnect at most twice
+            // in 5 minutes; then stop with an error state.
+            if (!autoRestartAllowed()) {
+                CrashLog.init(applicationContext)
+                CrashLog.record("auto-restart guard tripped")
+                _status.value = TunnelStatus(
+                    TunnelState.ERROR,
+                    message = "Connection kept crashing; " +
+                        "auto-reconnect stopped. Tap Connect " +
+                        "to try again.",
+                )
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
             // System recreated the service: reload the active
             // profile from the store (credentials never sit in
             // service prefs) and reconnect if it is still OpenVPN.
@@ -894,8 +913,11 @@ class NitrogenVpnService : VpnService() {
                 )
                 sshEngine = engine
                 activeSshEngine = engine
+                CrashLog.init(applicationContext)
+                CrashLog.stage("ssh dial start")
                 engine.preResolve()
                 engine.start()
+                CrashLog.stage("ssh engine up, establishing TUN")
                 if (generation != sshGeneration || userStopped) {
                     engine.stop()
                     return@Thread
@@ -920,6 +942,8 @@ class NitrogenVpnService : VpnService() {
                         "VPN permission not granted",
                     )
                 Mobile.startTun(established.detachFd().toLong())
+                CrashLog.stage("ssh TUN up")
+                clearAutoRestartGuard()
                 sessionEstablished = true
                 if (connectedSinceMs == 0L) {
                     connectedSinceMs =
@@ -932,7 +956,14 @@ class NitrogenVpnService : VpnService() {
                     updateNotification()
                     refreshSurfaces()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Error too: an SSH failure must show as an
+                // error state, never kill the process
+                // (v0.8.64 video: crash to launcher, no log).
+                CrashLog.record(
+                    "ssh start failed: ${e.javaClass.name}: " +
+                        "${e.message}",
+                )
                 if (generation == sshGeneration && !userStopped) {
                     Log.e(TAG, "SSH start failed", e)
                     _status.value = TunnelStatus(
@@ -1097,6 +1128,37 @@ class NitrogenVpnService : VpnService() {
         watchdogHandler.post {
             updateNotification()
             refreshSurfaces()
+        }
+    }
+
+    private fun autoRestartAllowed(): Boolean {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val windowStart = prefs.getLong(KEY_AUTO_RESTART_AT, 0L)
+        val count = prefs.getInt(KEY_AUTO_RESTART_COUNT, 0)
+        return if (now - windowStart > 5 * 60_000L) {
+            prefs.edit()
+                .putLong(KEY_AUTO_RESTART_AT, now)
+                .putInt(KEY_AUTO_RESTART_COUNT, 1)
+                .apply()
+            true
+        } else if (count < 2) {
+            prefs.edit()
+                .putInt(KEY_AUTO_RESTART_COUNT, count + 1)
+                .apply()
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun clearAutoRestartGuard() {
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .remove(KEY_AUTO_RESTART_AT)
+                .remove(KEY_AUTO_RESTART_COUNT)
+                .apply()
+        } catch (_: Throwable) {
         }
     }
 
@@ -1561,6 +1623,9 @@ class NitrogenVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1
         private const val SLOWDNS_SOCKS_PORT = 1081
         private const val PREFS = "nitrogen_vpn_service"
+        private const val KEY_AUTO_RESTART_AT = "auto_restart_at"
+        private const val KEY_AUTO_RESTART_COUNT =
+            "auto_restart_count"
         private const val KEY_LAST_CONFIG = "last_config"
         private const val KEY_LAST_TYPE = "last_type"
 

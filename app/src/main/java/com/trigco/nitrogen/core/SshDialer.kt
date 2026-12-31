@@ -310,8 +310,11 @@ class SshDialer(
         var lastError: Exception? = null
         try {
             return raceAttempts(openTls, primary, copies = 4)
-        } catch (e: Exception) {
-            lastError = e
+        } catch (e: Throwable) {
+            lastError = e as? Exception
+                ?: IllegalStateException(
+                    e.message ?: e.javaClass.simpleName,
+                )
         }
         val fallbacks = mutableListOf<TlsAttempt>()
         if (userPayload != null) {
@@ -333,14 +336,20 @@ class SshDialer(
         for (attempt in fallbacks) {
             val tls = try {
                 openTls(attempt.firstWrite)
-            } catch (e: Exception) {
-                lastError = e
+            } catch (e: Throwable) {
+                lastError = e as? Exception
+                    ?: IllegalStateException(
+                        e.message ?: e.javaClass.simpleName,
+                    )
                 continue
             }
             try {
                 return attempt.run(tls)
-            } catch (e: Exception) {
-                lastError = e
+            } catch (e: Throwable) {
+                lastError = e as? Exception
+                    ?: IllegalStateException(
+                        e.message ?: e.javaClass.simpleName,
+                    )
                 closeQuietly(tls)
             }
         }
@@ -364,27 +373,54 @@ class SshDialer(
     ): Dialed {
         val results = LinkedBlockingQueue<Result<Dialed>>()
         val winner = AtomicReference<Dialed?>(null)
+        // Every socket a copy opens, so losers can be
+        // cancelled the moment a winner lands instead of
+        // handshaking on through JSch auth / TUN setup
+        // (v0.8.64 left them running — concurrent TLS on a
+        // shared context is a native-crash class).
+        val openSockets =
+            java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
         repeat(copies) { index ->
             Thread {
                 try {
                     if (index > 0) Thread.sleep(index * 250L)
+                    if (winner.get() != null) return@Thread
                     val tls = openTls(attempt.firstWrite)
+                    openSockets += tls
+                    if (winner.get() != null) {
+                        closeQuietly(tls)
+                        return@Thread
+                    }
                     val dialed = try {
                         attempt.run(tls)
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
                         closeQuietly(tls); throw e
                     }
                     if (winner.compareAndSet(null, dialed)) {
+                        // Cancel every loser still in flight.
+                        openSockets.forEach { socket ->
+                            if (socket !== dialed.socket) {
+                                closeQuietly(socket)
+                            }
+                        }
                         results.put(Result.success(dialed))
                     } else {
-                        try {
-                            dialed.socket.setSoLinger(true, 0)
-                        } catch (_: Exception) {
-                        }
                         closeQuietly(dialed.socket)
                     }
-                } catch (e: Exception) {
-                    results.put(Result.failure(e))
+                } catch (e: Throwable) {
+                    // Error (not just Exception) must become a
+                    // failed attempt, never process death.
+                    if (winner.get() == null) {
+                        results.put(
+                            Result.failure(
+                                e as? Exception
+                                    ?: IllegalStateException(
+                                        e.message
+                                            ?: e.javaClass.simpleName,
+                                    ),
+                            ),
+                        )
+                    }
                 }
             }.apply { isDaemon = true }.start()
         }
@@ -835,51 +871,67 @@ class SshDialer(
             override fun getAcceptedIssuers():
                 Array<X509Certificate> = emptyArray()
         }
-        val tls = sharedTlsContext(trustAll).socketFactory.createSocket(
+        // Fresh context per attempt: v0.8.64 shared one
+        // context/session cache across 4 concurrent race
+        // handshakes — concurrent session-ticket/PSK state
+        // in Conscrypt/BoringSSL is a native-crash class,
+        // and Md's process died with zero log lines.
+        val context = SSLContext.getInstance("TLS")
+        context.init(
+            null, arrayOf<TrustManager>(trustAll), SecureRandom(),
+        )
+        val tls = context.socketFactory.createSocket(
             plain, host, plain.port, true,
         ) as SSLSocket
+        try {
+            tls.enabledProtocols = tls.supportedProtocols
+                .filter { it == "TLSv1.3" || it == "TLSv1.2" }
+                .toTypedArray()
+                .ifEmpty { tls.enabledProtocols }
+        } catch (_: Throwable) {
+        }
         val params = tls.sslParameters
         if (sni.isNotEmpty()) {
             params.serverNames = listOf(SNIHostName(sni))
         }
         // Never offer h2: an h2-negotiated front answers
         // HTTP/2 SETTINGS frames and SSH bytes die there
-        // (probed 2026-12-31). Offer http/1.1 only: the
-        // ssh-ws front then expects an HTTP payload and
-        // splices on the 101, instead of treating the
-        // session as raw TLS with a silence deadline.
+        // (probed 2026-12-31). Offer http/1.1 only.
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             params.applicationProtocols = arrayOf("http/1.1")
         }
         tls.sslParameters = params
-        tls.soTimeout = CONNECT_TIMEOUT_MS
-        if (firstWrite == null) {
-            tls.startHandshake()
-        } else {
-            // Queue the first app bytes DURING the handshake:
-            // Conscrypt flushes them with/right after the
-            // client Finished flight instead of waiting for
-            // startHandshake() to return plus a fresh carrier
-            // uplink grant — that gap is what the ssh-ws
-            // front's silence deadline was killing.
-            var writeError: Exception? = null
-            val writer = Thread {
-                try {
-                    tls.outputStream.write(firstWrite)
-                    tls.outputStream.flush()
-                } catch (e: Exception) {
-                    writeError = e
-                }
-            }.apply { isDaemon = true }
-            writer.start()
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            // SSLParameters.applicationProtocols is API 29+;
+            // older Android (Md: 8.1) otherwise negotiates
+            // Conscrypt's default ALPN incl. h2. Conscrypt's
+            // socket has setAlpnProtocols(byte[][]) — call
+            // it reflectively, ignore failure.
             try {
-                tls.startHandshake()
-            } catch (e: Exception) {
-                closeQuietly(tls)
-                throw e
+                val method = tls.javaClass.getMethod(
+                    "setAlpnProtocols",
+                    Array<ByteArray>::class.java,
+                )
+                method.invoke(
+                    tls,
+                    arrayOf(
+                        "http/1.1".toByteArray(Charsets.UTF_8),
+                    ),
+                )
+            } catch (_: Throwable) {
             }
-            writer.join(ATTEMPT_WAIT_MS.toLong())
-            writeError?.let { throw it }
+        }
+        tls.soTimeout = CONNECT_TIMEOUT_MS
+        tls.startHandshake()
+        if (firstWrite != null) {
+            // Same thread, immediately after the handshake,
+            // one prebuilt write. v0.8.64's writer thread
+            // could not actually send during the handshake
+            // (Conscrypt write() serializes on the handshake
+            // lock) — it only added a concurrent-write /
+            // close-race native-crash surface.
+            tls.outputStream.write(firstWrite)
+            tls.outputStream.flush()
         }
         tls.soTimeout = 0
         return tls
@@ -980,23 +1032,6 @@ class SshDialer(
     }
 
     companion object {
-        // One shared context: Conscrypt session/PSK
-        // resumption across race copies and reconnects
-        // drops a handshake round trip after the first.
-        @Volatile
-        private var tlsContext: SSLContext? = null
-
-        private fun sharedTlsContext(
-            trustAll: TrustManager,
-        ): SSLContext = tlsContext ?: synchronized(this) {
-            tlsContext ?: SSLContext.getInstance("TLS").also {
-                it.init(
-                    null, arrayOf(trustAll), SecureRandom(),
-                )
-                tlsContext = it
-            }
-        }
-
         const val CONNECT_TIMEOUT_MS = 20_000
         const val PAYLOAD_WAIT_MS = 8_000
         const val BANNER_PEEK_MS = 2_000
