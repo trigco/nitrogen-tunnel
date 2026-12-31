@@ -798,7 +798,15 @@ class NitrogenVpnService : VpnService() {
             }
             TunnelState.CONNECTING -> Unit
         }
-        _status.value = status
+        val relayError = ovpnRelay?.lastError
+        _status.value = if (
+            status.state == TunnelState.ERROR && relayError != null &&
+            !status.message.contains(relayError)
+        ) {
+            status.copy(message = relayError)
+        } else {
+            status
+        }
         watchdogHandler.post {
             updateNotification()
             refreshSurfaces()

@@ -584,6 +584,8 @@ class MainViewModel(
         proxyPassword: String = "",
         payload: String = "",
         sni: String = "",
+        altUsername: String = "",
+        altPassword: String = "",
     ): Boolean {
         if (config.isBlank()) return false
         // Credential PAIRS are atomic: inline <auth-user-pass>
@@ -613,7 +615,14 @@ class MainViewModel(
         }
         val primaryPair = inlinePair ?: sharedPair
             ?: (username to password)
-        val altPair = listOfNotNull(inlinePair, sharedPair)
+        val secondShared = if (altUsername.isNotBlank() &&
+            altPassword.isNotBlank()
+        ) {
+            altUsername to altPassword
+        } else {
+            null
+        }
+        val altPair = listOfNotNull(inlinePair, sharedPair, secondShared)
             .firstOrNull { it != primaryPair }
         val next = _profile.value.copy(
             id = "", name = name, domain = "", publicKey = "",

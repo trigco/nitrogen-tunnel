@@ -25,9 +25,8 @@ import androidx.compose.ui.graphics.Color
  * dynamic. Nitrogen Emerald is the brand scheme.
  */
 enum class ColorPreset(val label: String) {
-    Dynamic("Dynamic"),
-
     NitrogenEmerald("Nitrogen Emerald"),
+    Dynamic("Dynamic"),
     Ocean("Ocean"),
     VioletNebula("Violet Nebula"),
     SunsetCoral("Sunset Coral"),

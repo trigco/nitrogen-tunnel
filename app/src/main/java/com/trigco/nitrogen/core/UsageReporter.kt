@@ -1,6 +1,8 @@
 package com.trigco.nitrogen.core
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import com.trigco.nitrogen.BuildConfig
 import com.trigco.nitrogen.data.DefaultServers
 import com.trigco.nitrogen.data.DeviceHwid
@@ -216,6 +218,10 @@ object UsageReporter {
             .put("server", snapshot.server)
             .put("profile", snapshot.profile)
             .put("appVersion", BuildConfig.VERSION_NAME)
+            .put("deviceName", deviceName(context))
+            .put("model", Build.MODEL ?: "")
+            .put("manufacturer", Build.MANUFACTURER ?: "")
+            .put("android", Build.VERSION.RELEASE ?: "")
             .toString()
         val ok = try {
             val conn = URL(USAGE_URL).openConnection()
@@ -258,6 +264,25 @@ object UsageReporter {
                 )
                 .commit()
         }
+    }
+
+    /** Original device name (Settings → About) with model fallback. */
+    private fun deviceName(context: Context): String {
+        val named = try {
+            Settings.Global.getString(
+                context.contentResolver,
+                Settings.Global.DEVICE_NAME,
+            )
+        } catch (_: Exception) {
+            null
+        }?.trim().orEmpty()
+        if (named.isNotBlank()) return named.take(60)
+        val maker = (Build.MANUFACTURER ?: "").trim()
+        val model = (Build.MODEL ?: "").trim()
+        return listOf(maker, model)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .take(60)
     }
 
     private fun prefs(context: Context) =

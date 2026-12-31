@@ -1024,10 +1024,10 @@ private fun ConnectSheet(
         )
     }
     var proxyHost by remember {
-        mutableStateOf(prefs.getString("proxyHost", "")!!)
+        mutableStateOf(prefs.getString("proxyHost", "")!!.ifBlank { server.proxyHost })
     }
     var proxyPort by remember {
-        mutableStateOf(prefs.getString("proxyPort", "")!!)
+        mutableStateOf(prefs.getString("proxyPort", "")!!.ifBlank { if (server.proxyPort > 0) server.proxyPort.toString() else "" })
     }
     var proxyUser by remember {
         mutableStateOf(prefs.getString("proxyUser", "")!!)
@@ -1036,9 +1036,9 @@ private fun ConnectSheet(
         mutableStateOf(prefs.getString("proxyPass", "")!!)
     }
     var payload by remember {
-        mutableStateOf(prefs.getString("payload", "")!!)
+        mutableStateOf(prefs.getString("payload", "")!!.ifBlank { server.payload })
     }
-    var sni by remember { mutableStateOf(prefs.getString("sni", "")!!) }
+    var sni by remember { mutableStateOf(prefs.getString("sni", "")!!.ifBlank { server.sni }) }
     var notice by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1111,12 +1111,12 @@ private fun ConnectSheet(
                     }
                 }
             }
-            if (mode == OvpnMode.HTTP_PROXY || mode == OvpnMode.SOCKS5) {
+            if (mode != OvpnMode.DIRECT) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = proxyHost,
                         onValueChange = { proxyHost = it },
-                        label = { Text("Proxy host") },
+                        label = { Text(if (mode == OvpnMode.SSL_SNI) "SSL proxy host" else "Proxy host") },
                         singleLine = true,
                         modifier = Modifier.weight(2f),
                     )
@@ -1133,7 +1133,9 @@ private fun ConnectSheet(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (mode != OvpnMode.SSL_SNI) Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(
                         value = proxyUser,
                         onValueChange = { proxyUser = it },

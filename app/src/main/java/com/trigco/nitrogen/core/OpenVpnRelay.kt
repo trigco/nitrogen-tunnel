@@ -65,6 +65,10 @@ class OpenVpnRelay(
     var bytesDown: Long = 0
         private set
 
+    @Volatile
+    var lastError: String? = null
+        private set
+
     private val activeSockets: MutableSet<Socket> =
         Collections.synchronizedSet(mutableSetOf())
 
@@ -135,18 +139,25 @@ class OpenVpnRelay(
         try {
             client.tcpNoDelay = true
             val up = dialUpstream()
+            lastError = null
+            AppLog.add(
+                "openvpn",
+                "Proxy handshake OK (${profile.ovpnMode.name})",
+            )
             upstream = up.socket
             activeSockets += up.socket
             splice(client, up.socket, up.pendingDown)
         } catch (e: Exception) {
             if (running) {
                 Log.w(TAG, "relay connection failed: ${e.message}")
-                if (!profile.locked) {
-                    AppLog.add(
-                        "openvpn",
-                        "Proxy connection failed: ${e.message}",
-                    )
-                }
+                // Always log (locked too): message carries mode +
+                // proxy error only, never host/credential/config.
+                lastError = e.message
+                AppLog.add(
+                    "openvpn",
+                    "Proxy failed (${profile.ovpnMode.name}): " +
+                        (e.message ?: e.javaClass.simpleName),
+                )
             }
             closeQuietly(client)
             upstream?.let { closeQuietly(it) }
@@ -188,7 +199,11 @@ class OpenVpnRelay(
             OvpnMode.SSL_SNI -> {
                 // No proxy host = wrap straight to the OpenVPN server.
                 val host = proxyHost.ifEmpty { remote.host }
-                val port = if (proxyPort > 0) proxyPort else remote.port
+                val port = when {
+                    proxyPort > 0 -> proxyPort
+                    proxyHost.isNotEmpty() -> 443
+                    else -> remote.port
+                }
                 val plain = protectedSocket(host, port)
                 try {
                     val tls = wrapTls(plain, host, profile.ovpnSni.trim())
@@ -290,10 +305,34 @@ class OpenVpnRelay(
             out.flush()
             return readHttpResponse(socket, expectHttp = true)
         }
-        val expanded = OpenVpnConfig.expandPayload(
+        var expanded = OpenVpnConfig.expandPayload(
             payload, remote, proxyHost, proxyPort,
             profile.ovpnSni.trim(),
         )
+        val looksHttpEarly = expanded.trimStart().let {
+            it.startsWith("CONNECT ") || it.startsWith("GET ") ||
+                it.startsWith("POST ") || it.startsWith("HEAD ")
+        }
+        if (looksHttpEarly) {
+            if (profile.ovpnProxyUsername.isNotEmpty() &&
+                !expanded.contains("Proxy-Authorization", true)
+            ) {
+                val token = Base64.encodeToString(
+                    ("${profile.ovpnProxyUsername}:" +
+                        profile.ovpnProxyPassword)
+                        .toByteArray(Charsets.UTF_8),
+                    Base64.NO_WRAP,
+                )
+                expanded = expanded.replaceFirst(
+                    "\r\n", "\r\nProxy-Authorization: Basic $token",
+                )
+            }
+            if (!expanded.contains("\r\n\r\n") &&
+                !expanded.contains("\n\n")
+            ) {
+                expanded += "\r\n\r\n"
+            }
+        }
         sendPayload(out, expanded)
         val looksHttp = expanded.trimStart().let {
             it.startsWith("CONNECT ") || it.startsWith("GET ") ||
@@ -439,13 +478,20 @@ class OpenVpnRelay(
                 "SOCKS5 proxy refused authentication method.",
             )
         }
-        val hostBytes = remote.host.toByteArray(Charsets.UTF_8)
-        if (hostBytes.size > 255) {
-            throw IllegalStateException("OpenVPN server name too long.")
+        val ipParts = remote.host.split(".")
+            .map { it.toIntOrNull() }
+        if (ipParts.size == 4 && ipParts.all { it != null && it in 0..255 }) {
+            out.write(byteArrayOf(0x05, 0x01, 0x00, 0x01))
+            ipParts.forEach { out.write(it!!) }
+        } else {
+            val hostBytes = remote.host.toByteArray(Charsets.UTF_8)
+            if (hostBytes.size > 255) {
+                throw IllegalStateException("OpenVPN server name too long.")
+            }
+            out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03))
+            out.write(hostBytes.size)
+            out.write(hostBytes)
         }
-        out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03))
-        out.write(hostBytes.size)
-        out.write(hostBytes)
         out.write((remote.port ushr 8) and 0xFF)
         out.write(remote.port and 0xFF)
         out.flush()

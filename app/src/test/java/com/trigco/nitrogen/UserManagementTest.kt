@@ -65,6 +65,17 @@ class UserManagementTest {
     }
 
     @Test
+    fun freeCardPredicate() {
+        assertFalse(PanelSubscription(plan = "Free", usedBytes = 2048).isMeaningful)
+        assertFalse(PanelSubscription(plan = "free").isMeaningful)
+        assertFalse(PanelSubscription().isMeaningful)
+        assertTrue(PanelSubscription(plan = "Premium").isMeaningful)
+        assertTrue(PanelSubscription(plan = "Free", expiry = "2027-01-01").isMeaningful)
+        assertTrue(PanelSubscription(plan = "Free", bandwidthLimitGB = 5.0).isMeaningful)
+        assertTrue(PanelSubscription(banned = true).isMeaningful)
+    }
+
+    @Test
     fun bannedSubscriptionCarriesReason() {
         val banned = PanelSubscription(
             banned = true,

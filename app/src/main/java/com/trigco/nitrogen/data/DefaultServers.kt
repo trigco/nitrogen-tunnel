@@ -41,6 +41,11 @@ data class DefaultServer(
     val config: String,
     /** Member of the panel Auto pool (payload servers[].autoPool). */
     val autoPool: Boolean = false,
+    val description: String = "",
+    val sni: String = "",
+    val payload: String = "",
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
 ) {
     val displayName: String
         get() = if (city.isBlank()) country else "$country · $city"
@@ -144,6 +149,13 @@ data class PanelSubscription(
         } else {
             0L
         }
+
+    /** Home card only for a real plan/expiry/limit/ban. A bare
+     *  Free auto-assignment (rides every announcement payload)
+     *  must not surface as a "Free · 2 KB used" card. */
+    val isMeaningful: Boolean
+        get() = banned || limitBytes > 0 || expiry.isNotBlank() ||
+            (plan.isNotBlank() && !plan.equals("Free", ignoreCase = true))
 
     val limitReached: Boolean
         get() = limitBytes > 0 && usedBytes >= limitBytes
@@ -316,6 +328,8 @@ data class DefaultServerList(
     val servers: List<DefaultServer>,
     val username: String,
     val password: String,
+    val altUsername: String = "",
+    val altPassword: String = "",
     /** Panel config version; bumped on every panel publish. */
     val configVersion: Int = 1,
     val announcements: List<PanelAnnouncement> = emptyList(),
@@ -495,7 +509,12 @@ object DefaultServers {
                     .put("country", s.country).put("city", s.city)
                     .put("proto", s.proto).put("host", s.host)
                     .put("port", s.port).put("config", s.config)
-                    .put("autoPool", s.autoPool))
+                    .put("autoPool", s.autoPool)
+                    .put("description", s.description)
+                    .put("sni", s.sni).put("payload", s.payload)
+                    .put("proxy", JSONObject()
+                        .put("host", s.proxyHost)
+                        .put("port", s.proxyPort)))
             }
             val dnsArr = JSONArray()
             list.dnsProfiles.forEach { d ->
@@ -510,6 +529,11 @@ object DefaultServers {
             val root = JSONObject().put("version", list.version)
                 .put("servers", arr).put("username", list.username)
                 .put("password", list.password)
+                .put("credentials", JSONArray()
+                    .put(JSONObject().put("username", list.username)
+                        .put("password", list.password))
+                    .put(JSONObject().put("username", list.altUsername)
+                        .put("password", list.altPassword)))
                 .put("configVersion", list.configVersion)
                 .put("announcements", JSONArray().also { ja ->
                     list.announcements.forEach { a -> ja.put(
@@ -565,6 +589,13 @@ object DefaultServers {
                 port = s.optInt("port", 1194),
                 config = s.getString("config"),
                 autoPool = s.optBoolean("autoPool"),
+                description = s.optString("description"),
+                sni = s.optString("sni"),
+                payload = s.optString("payload"),
+                proxyHost = s.optJSONObject("proxy")
+                    ?.optString("host").orEmpty(),
+                proxyPort = s.optJSONObject("proxy")
+                    ?.optInt("port", 0) ?: 0,
             )
         }
         val annArr = root.optJSONArray("announcements")
@@ -602,9 +633,13 @@ object DefaultServers {
                     poolObj.optInt("healthCheckSeconds", 60),
             ).sanitized()
         }
+        val credArr = root.optJSONArray("credentials")
+        val altCred = credArr?.optJSONObject(1)
         return DefaultServerList(
             version = root.optInt("version", 1), servers = servers,
             username = root.optString("username"),
+            altUsername = altCred?.optString("username").orEmpty(),
+            altPassword = altCred?.optString("password").orEmpty(),
             password = root.optString("password"),
             configVersion = root.optInt("configVersion", 1),
             announcements = announcements,

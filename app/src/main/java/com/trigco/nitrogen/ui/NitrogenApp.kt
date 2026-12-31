@@ -760,6 +760,7 @@ internal fun PillButton(
     kind: PillKind = PillKind.Filled,
     enabled: Boolean = true,
     height: androidx.compose.ui.unit.Dp = 52.dp,
+    compact: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     // Expressive press morph: pill corners tighten while held.
@@ -793,8 +794,11 @@ internal fun PillButton(
     }
     val content: @Composable () -> Unit = {
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
+            Icon(
+                icon, contentDescription = null,
+                modifier = Modifier.size(if (compact) 17.dp else 20.dp),
+            )
+            Spacer(Modifier.width(if (compact) 5.dp else 8.dp))
         }
         PillLabel(text)
     }
@@ -807,7 +811,7 @@ internal fun PillButton(
             enabled = enabled,
             shape = morphShape,
             interactionSource = interaction,
-            contentPadding = PaddingValues(horizontal = 20.dp),
+            contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 20.dp),
             modifier = mod,
         ) { content() }
         // Tonal = primaryContainer (not the M3 default
@@ -826,7 +830,7 @@ internal fun PillButton(
                 contentColor =
                     MaterialTheme.colorScheme.onPrimaryContainer,
             ),
-            contentPadding = PaddingValues(horizontal = 20.dp),
+            contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 20.dp),
             modifier = mod,
         ) { content() }
         PillKind.Outlined -> OutlinedButton(
@@ -843,7 +847,7 @@ internal fun PillButton(
                         .copy(alpha = 0.35f)
                 },
             ),
-            contentPadding = PaddingValues(horizontal = 20.dp),
+            contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 20.dp),
             modifier = mod,
         ) { content() }
     }
@@ -1050,7 +1054,7 @@ internal fun ExpressiveSegmented(
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(NitrogenPillShape)
-                            .clickable(role = Role.Tab) { onSelect(index) }
+.clickable(role = Role.Tab) { onSelect(index) }
                             .semantics { this.selected = selected }
                             .padding(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.Center,
@@ -1495,6 +1499,9 @@ fun NitrogenApp(
     var showAddProfile by remember { mutableStateOf(false) }
     var showHotspot by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
+    LaunchedEffect(profile.isOpenVpn) {
+        if (profile.isOpenVpn && (tab == 1 || tab == 2)) tab = 0
+    }
     // UDP default server failed -> auto-fallback to TCP server
     // in the same country once (v0.8.52).
     var fallbackAction by remember {
@@ -1553,6 +1560,8 @@ fun NitrogenApp(
             config = server.config,
             mode = options.mode,
             username = session.serverList.username,
+            altUsername = session.serverList.altUsername,
+            altPassword = session.serverList.altPassword,
             password = session.serverList.password,
             proxyHost = options.proxyHost,
             proxyPort = options.proxyPort,
@@ -1885,6 +1894,8 @@ fun NitrogenApp(
                 tab = tab,
                 onSelect = { tab = it },
                 updateAvailable = availableUpdate != null,
+                isOpenVpn = profile.isOpenVpn,
+                onOpenServers = { showServers = true },
             )
         },
     ) { padding ->
@@ -2052,6 +2063,13 @@ fun NitrogenApp(
                     profiles = profileLibrary.profiles,
                     activeProfileId = profileLibrary.activeId,
                 )
+                5 -> ProfilesScreen(
+                    profiles = profileLibrary.profiles,
+                    activeProfileId = profileLibrary.activeId,
+                    viewModel = viewModel,
+                    onDisconnect = ::disconnectIfConnected,
+                    onAddProfile = { showAddProfile = true },
+                )
                 else -> LogsScreen(
                     locked = profile.locked,
                     snackbarHostState = snackbarHostState,
@@ -2166,6 +2184,8 @@ fun NitrogenApp(
                     config = server.config,
                     mode = options.mode,
                     username = serverList.username,
+                    altUsername = serverList.altUsername,
+                    altPassword = serverList.altPassword,
                     password = serverList.password,
                     proxyHost = options.proxyHost,
                     proxyPort = options.proxyPort,
@@ -2195,6 +2215,8 @@ fun NitrogenApp(
                                         config = tcpAlt.config,
                                         mode = options.mode,
                                         username = serverList.username,
+                    altUsername = serverList.altUsername,
+                    altPassword = serverList.altPassword,
                                         password = serverList.password,
                                     )
                                 if (ok2) {
@@ -2258,6 +2280,10 @@ fun NitrogenApp(
         )
     }
     BackHandler(enabled = showHotspot) { showHotspot = false }
+    BackHandler(enabled = showServers) { showServers = false }
+    BackHandler(enabled = !showServers && !showHotspot && tab != 0) {
+        tab = 0
+    }
     AnimatedVisibility(
         visible = showHotspot,
         enter = fadeIn(effectsSpring()) +
@@ -2305,21 +2331,43 @@ fun NitrogenApp(
  * root 16sp LocalTextStyle, overflowed the 80dp bar and clipped
  * at the bottom edge.
  */
+private enum class NavTab(val index: Int) {
+    HOME(0), SERVERS(-1), RECORDS(1), RESOLVERS(2),
+    PROFILES(5), SETTINGS(3), LOGS(4),
+}
+
 @Composable
 private fun SheetNavBar(
     tab: Int,
     onSelect: (Int) -> Unit,
     updateAvailable: Boolean = false,
+    isOpenVpn: Boolean = false,
+    onOpenServers: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val personality = LocalPresetPersonality.current
-    val items = listOf(
-        NitrogenIcons.Home to "Home",
-        NitrogenIcons.Records to "Records",
-        NitrogenIcons.Resolvers to "Resolvers",
-        NitrogenIcons.Settings to "Settings",
-        NitrogenIcons.Logs to "Logs",
-    )
+    // Servers is its own destination (user feedback: buried server
+    // list was hard to find). Records/Resolvers belong to DNS
+    // profiles only, so OpenVPN hides them entirely.
+    // Triple: tab index (-1 = Servers overlay), icon, label.
+    val items = if (isOpenVpn) {
+        listOf(
+            Triple(NavTab.HOME.index, NitrogenIcons.Home, "Home"),
+            Triple(NavTab.SERVERS.index, NitrogenIcons.Globe, "Servers"),
+            Triple(NavTab.PROFILES.index, NitrogenIcons.Shield, "Profiles"),
+            Triple(NavTab.SETTINGS.index, NitrogenIcons.Settings, "Settings"),
+            Triple(NavTab.LOGS.index, NitrogenIcons.Logs, "Logs"),
+        )
+    } else {
+        listOf(
+            Triple(NavTab.HOME.index, NitrogenIcons.Home, "Home"),
+            Triple(NavTab.SERVERS.index, NitrogenIcons.Globe, "Servers"),
+            Triple(NavTab.RECORDS.index, NitrogenIcons.Records, "Records"),
+            Triple(NavTab.RESOLVERS.index, NitrogenIcons.Resolvers, "Resolvers"),
+            Triple(NavTab.SETTINGS.index, NitrogenIcons.Settings, "Settings"),
+            Triple(NavTab.LOGS.index, NitrogenIcons.Logs, "Logs"),
+        )
+    }
     // Sheet bar with a personality-shaped indicator (v0.8.15): the
     // stock NavigationBarItem indicator is always a pill, so the
     // bar is hand-built — same 80dp M3 height/insets, indicator
@@ -2342,8 +2390,8 @@ private fun SheetNavBar(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            items.forEachIndexed { index, (icon, label) ->
-                val selected = tab == index
+            items.forEach { (index, icon, label) ->
+                val selected = index >= 0 && tab == index
                 val indicatorScale by animateFloatAsState(
                     targetValue = if (selected) 1f else 0.6f,
                     animationSpec = expressiveSpring(),
@@ -2363,7 +2411,9 @@ private fun SheetNavBar(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(20.dp))
-                        .clickable(role = Role.Tab) { onSelect(index) }
+                        .clickable(role = Role.Tab) {
+                            if (index < 0) onOpenServers() else onSelect(index)
+                        }
                         .padding(vertical = 6.dp)
                         .semantics {
                             contentDescription = label
@@ -2372,7 +2422,7 @@ private fun SheetNavBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
-                        Modifier.size(width = 58.dp, height = 34.dp),
+                        Modifier.size(width = if (items.size > 5) 46.dp else 58.dp, height = 34.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -4227,13 +4277,7 @@ private fun HomeScreen(
                                 "Add a DNS tunnel profile, or import " +
                                     "your own OpenVPN .ovpn config."
                             locked && state == TunnelState.CONNECTED ->
-                                if (downBps != null) {
-                                    "Locked profile · " +
-                                        "↓ ${EngineDiagnostics.formatRate(downBps ?: 0)}" +
-                                        " · ↑ ${EngineDiagnostics.formatRate(upBps ?: 0)}"
-                                } else {
-                                    "Connected with locked profile"
-                                }
+                                "Connected with locked profile"
                             locked && state == TunnelState.CONNECTING ->
                                 "Connecting locked profile…"
                             locked && state == TunnelState.ERROR ->
@@ -4394,7 +4438,11 @@ private fun HomeScreen(
             }
         }
 
-        if (subscription != null) {
+        // Free/no-expiry/no-limit card is noise: it appeared
+        // whenever an announcement fetch refreshed the payload
+        // (subscription rides the same response). Only show a
+        // card that carries a real plan, expiry, limit or ban.
+        if (subscription?.isMeaningful == true) {
             item {
                 SubscriptionCard(
                     subscription = subscription,
@@ -7177,7 +7225,10 @@ private fun BoxScope.PresetReveal(preset: ColorPreset) {
  * changes it.
  */
 @Composable
-private fun HwidCard(snackbarHostState: SnackbarHostState? = null) {
+private fun HwidCard(
+    snackbarHostState: SnackbarHostState? = null,
+    showHeader: Boolean = true,
+) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
@@ -7185,7 +7236,7 @@ private fun HwidCard(snackbarHostState: SnackbarHostState? = null) {
     val formatted = remember { DeviceHwid.formatted(context) }
     val deviceCode = remember { DeviceHwid.deviceCode(context) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(NitrogenIcons.Shield, "Device")
+        if (showHeader) SectionHeader(NitrogenIcons.Shield, "Device")
         SettingsCard {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -7322,6 +7373,12 @@ private fun SettingsScreen(
     // Done so half-typed addresses never become the primary.
     var resolverText by remember(profile.resolver) { mutableStateOf(profile.resolver) }
     val colors = MaterialTheme.colorScheme
+    // Compact settings (user feedback): long sections start
+    // collapsed behind one expandable row each.
+    var settingsQuery by remember { mutableStateOf("") }
+    var appearanceOpen by remember { mutableStateOf(false) }
+    var toolsOpen by remember { mutableStateOf(false) }
+    var deviceOpen by remember { mutableStateOf(false) }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -7334,7 +7391,66 @@ private fun SettingsScreen(
                 subtitle = "Saved automatically, survives restarts",
             )
         }
-        item { HwidCard(snackbarHostState) }
+        item {
+            OutlinedTextField(
+                value = settingsQuery,
+                onValueChange = { q ->
+                    settingsQuery = q
+                    val needle = q.trim().lowercase()
+                    if (needle.isNotEmpty()) {
+                        fun matches(words: String) = words.split(" ")
+                            .any { it.startsWith(needle) || needle in it }
+                        if (matches(
+                                "appearance theme color colour palette dynamic dark light",
+                            )
+                        ) appearanceOpen = true
+                        if (matches("tools network band mode 5g 4g sim operator")) {
+                            toolsOpen = true
+                        }
+                        if (matches("device hwid code")) deviceOpen = true
+                    }
+                },
+                label = { Text("Search settings") },
+                placeholder = { Text("Appearance, device, tools…") },
+                singleLine = true,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton(
+                    text = "Device", icon = NitrogenIcons.Shield,
+                    kind = PillKind.Tonal, compact = true, height = 44.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = { deviceOpen = true },
+                )
+                PillButton(
+                    text = "Appearance", icon = NitrogenIcons.Palette,
+                    kind = PillKind.Tonal, compact = true, height = 44.dp,
+                    modifier = Modifier.weight(1.3f),
+                    onClick = { appearanceOpen = true },
+                )
+                PillButton(
+                    text = "Tools", icon = NitrogenIcons.Speed,
+                    kind = PillKind.Tonal, compact = true, height = 44.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = { toolsOpen = true },
+                )
+            }
+        }
+        item {
+            ExpandableSectionHeader(
+                icon = NitrogenIcons.Shield,
+                title = "Device",
+                subtitle = "HWID and device code",
+                expanded = deviceOpen,
+                onToggle = { deviceOpen = !deviceOpen },
+            )
+        }
+        if (deviceOpen) {
+            item { HwidCard(snackbarHostState, showHeader = false) }
+        }
         item {
             ProfileLibraryCard(
                 profiles = profiles,
@@ -7797,7 +7913,18 @@ private fun SettingsScreen(
         }
 
         // Appearance: always available, locked profile or not.
-        item { SectionHeader(NitrogenIcons.Palette, "Appearance") }
+        // Collapsed behind one row (user feedback: settings
+        // scroll was too long); palette is a horizontal row.
+        item {
+            ExpandableSectionHeader(
+                icon = NitrogenIcons.Palette,
+                title = "Appearance",
+                subtitle = themeMode.name + " · " + colorPreset.label,
+                expanded = appearanceOpen,
+                onToggle = { appearanceOpen = !appearanceOpen },
+            )
+        }
+        if (appearanceOpen) {
         item {
             SettingsCard {
                 Text(
@@ -7817,13 +7944,9 @@ private fun SettingsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "13 expressive personalities. Dynamic " +
-                            "follows your wallpaper (Android 12+, " +
-                            "default); each preset reshapes the " +
-                            "whole app — hero gradient and pattern, " +
-                            "card corners, chips, navigation " +
-                            "indicator, connect disc and type " +
-                            "emphasis morph with the colors.",
+                        "Nitrogen Emerald is the brand default. " +
+                            "Dynamic follows your wallpaper " +
+                            "(Android 12+) only if you pick it.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -7840,36 +7963,21 @@ private fun SettingsScreen(
                 // weight(1f) divide the pixel width in Compose
                 // itself, so rows always fill the full width
                 // (360dp: 280dp content -> two 135dp cards).
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val columns = PresetGrid.columnsForWidthDp(maxWidth.value)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ColorPreset.entries.chunked(columns)
-                            .forEachIndexed { rowIndex, rowPresets ->
-                                Row(
-                                    horizontalArrangement =
-                                        Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    rowPresets.forEachIndexed { colIndex, preset ->
-                                        PresetPreviewCard(
-                                            preset = preset,
-                                            selected = colorPreset == preset,
-                                            dark = darkPreview,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .appear(rowIndex * columns + colIndex),
-                                            onClick = {
-                                                onColorPresetChange(preset)
-                                            },
-                                        )
-                                    }
-                                    // Keep last-row cards the same
-                                    // width as full rows.
-                                    repeat(columns - rowPresets.size) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(ColorPreset.entries.size) { index ->
+                        val preset = ColorPreset.entries[index]
+                        PresetPreviewCard(
+                            preset = preset,
+                            selected = colorPreset == preset,
+                            dark = darkPreview,
+                            modifier = Modifier
+                                .width(112.dp)
+                                .appear(index),
+                            onClick = { onColorPresetChange(preset) },
+                        )
                     }
                 }
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
@@ -7885,12 +7993,23 @@ private fun SettingsScreen(
             }
         }
 
+        }
+
         // Tools: network band/mode changer (v0.8.11). Android does
         // not let a normal app set the preferred network type (that
         // needs system/root), so this is a best-effort launcher into
         // the system Phone info / operator pages where the owner
         // picks NR/LTE/WCDMA/GSM themselves.
-        item { SectionHeader(NitrogenIcons.Speed, "Tools") }
+        item {
+            ExpandableSectionHeader(
+                icon = NitrogenIcons.Speed,
+                title = "Tools",
+                subtitle = "Network band / mode guide",
+                expanded = toolsOpen,
+                onToggle = { toolsOpen = !toolsOpen },
+            )
+        }
+        if (toolsOpen) {
         item {
             SettingsCard {
                 val toolsScope = rememberCoroutineScope()
@@ -8371,6 +8490,8 @@ private fun SettingsScreen(
             }
         }
 
+        }
+
         item { SectionHeader(NitrogenIcons.Tune, "App") }
         item {
             SettingsCard {
@@ -8517,6 +8638,51 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun ProfilesScreen(
+    profiles: List<TunnelProfile>,
+    activeProfileId: String,
+    viewModel: MainViewModel,
+    onDisconnect: () -> Unit,
+    onAddProfile: () -> Unit,
+) {
+    var exportTarget by remember { mutableStateOf<TunnelProfile?>(null) }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            ScreenHeader(
+                title = "Profiles",
+                subtitle = "Your DNS and OpenVPN profiles",
+            )
+        }
+        item {
+            ProfileLibraryCard(
+                profiles = profiles,
+                activeProfileId = activeProfileId,
+                viewModel = viewModel,
+                onDisconnect = onDisconnect,
+                onAddProfile = onAddProfile,
+                onExport = { exportTarget = it },
+            )
+        }
+        exportTarget?.let { target ->
+            item {
+                ProfileFileCard(
+                    activeProfile = target,
+                    exportTarget = target,
+                    onExportTargetConsumed = { exportTarget = null },
+                    viewModel = viewModel,
+                    onDisconnect = onDisconnect,
+                    snackbarHostState = null,
+                )
+            }
         }
     }
 }
@@ -8681,13 +8847,13 @@ private fun ProfileLibraryCard(
                         onClick = { onExport(entry) },
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton(
                         text = "Rename",
                         icon = NitrogenIcons.Tune,
                         kind = PillKind.Outlined,
-                        height = 44.dp,
-                        modifier = Modifier.weight(1f),
+                        height = 56.dp,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             renameTarget = entry
                             renameText = entry.name
@@ -8698,8 +8864,8 @@ private fun ProfileLibraryCard(
                             text = "Duplicate",
                             icon = NitrogenIcons.Copy,
                             kind = PillKind.Outlined,
-                            height = 44.dp,
-                            modifier = Modifier.weight(1f),
+                            height = 56.dp,
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = { viewModel.duplicateProfile(entry.id) },
                         )
                     }
@@ -8707,8 +8873,8 @@ private fun ProfileLibraryCard(
                         text = "Delete",
                         icon = NitrogenIcons.Delete,
                         kind = PillKind.Outlined,
-                        height = 44.dp,
-                        modifier = Modifier.weight(1f),
+                        height = 56.dp,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = { deleteTarget = entry },
                     )
                 }
@@ -8716,7 +8882,7 @@ private fun ProfileLibraryCard(
         }
         if (profiles.isNotEmpty()) {
             PillButton(
-                text = "Add another profile",
+                text = "Add profile",
                 icon = NitrogenIcons.Add,
                 kind = PillKind.Tonal,
                 height = 52.dp,
@@ -10159,6 +10325,55 @@ private fun LogEntryRow(entry: LogEntry) {
                 .weight(1f)
                 .padding(top = 1.dp),
         )
+    }
+}
+
+@Composable
+private fun ExpandableSectionHeader(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(24.dp),
+        color = colors.surfaceContainer,
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconBadge(icon, size = 38.dp, shapeKey = title)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                if (expanded) "⌃" else "⌄",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurfaceVariant,
+            )
+        }
     }
 }
 
