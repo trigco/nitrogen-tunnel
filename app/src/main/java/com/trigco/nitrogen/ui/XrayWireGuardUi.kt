@@ -6,13 +6,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -28,8 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.core.WireGuardConfig
 import com.trigco.nitrogen.core.XrayConfig
@@ -52,11 +52,15 @@ import com.trigco.nitrogen.model.TunnelProfile
  * control anywhere — TLS always verifies; self-signed servers
  * use the pin / verify-name fields.
  *
- * Password fields stay masked with no eye toggle: no shared
- * SecretField exists in this tree yet (checked SshUi/OpenVpnUi
- * — plain PasswordVisualTransformation everywhere), so the SSH
- * batch's SecretField will merge over these fields later
- * instead of a second eye implementation landing here.
+ * Secrets (link/JSON, .conf, proxy password) use the shared
+ * SecretField components: masked by default, eye toggle in an
+ * always-present slot, so revealing never shifts layout.
+ *
+ * Override fields are populated live from the parsed link /
+ * config (SNI, WS host/path, cert pin/verify; WG DNS/MTU) so
+ * Edit never shows a pasted link beside blank overrides. A
+ * value the user typed over an auto-filled one is a manual
+ * override and is preserved when the link changes again.
  */
 
 fun xrayComboLabel(combo: String): String =
@@ -117,6 +121,58 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         if (profile.xrayMtu > 0) profile.xrayMtu.toString() else "",
     )
 
+    // Last values copied from the parsed link, per field. A
+    // field still blank or still equal to its last auto value
+    // follows the link; anything else is a manual override.
+    private var autoSni = ""
+    private var autoWsHost = ""
+    private var autoWsPath = ""
+    private var autoPin = ""
+    private var autoVerify = ""
+
+    init {
+        syncOverridesFromConfig()
+    }
+
+    /** Config edit entry point: every paste/keystroke re-parses
+     *  and refreshes the auto-filled override fields live. A
+     *  temporarily unparseable edit leaves fields untouched
+     *  (no flicker, no layout shift). */
+    fun onConfigChange(text: String) {
+        config = text
+        syncOverridesFromConfig()
+    }
+
+    private fun syncOverridesFromConfig() {
+        val t = config.trim()
+        if (t.isEmpty()) return
+        val link = XrayConfig.parseLink(t)
+            ?: XrayConfig.parseJsonLink(t)
+            ?: return
+        if (sni.isBlank() || sni == autoSni) sni = link.sni
+        autoSni = link.sni
+        if (wsHost.isBlank() || wsHost == autoWsHost) {
+            wsHost = link.hostHeader
+        }
+        autoWsHost = link.hostHeader
+        if (wsPath.isBlank() || wsPath == autoWsPath) {
+            wsPath = link.path
+        }
+        autoWsPath = link.path
+        if (pinnedPeerCertSha256.isBlank() ||
+            pinnedPeerCertSha256 == autoPin
+        ) {
+            pinnedPeerCertSha256 = link.pinnedPeerCertSha256
+        }
+        autoPin = link.pinnedPeerCertSha256
+        if (verifyPeerCertByName.isBlank() ||
+            verifyPeerCertByName == autoVerify
+        ) {
+            verifyPeerCertByName = link.verifyPeerCertByName
+        }
+        autoVerify = link.verifyPeerCertByName
+    }
+
     /** Prefill from a share link / JSON (deep link, paste). */
     fun applyText(text: String): Boolean {
         val t = text.trim()
@@ -125,7 +181,7 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         ) {
             return false
         }
-        config = t
+        onConfigChange(t)
         XrayConfig.linkName(t).takeIf { it.isNotBlank() }?.let {
             name = it
         }
@@ -171,17 +227,50 @@ class WireGuardForm(profile: TunnelProfile = TunnelProfile()) {
         if (profile.wgMtu > 0) profile.wgMtu.toString() else "",
     )
 
+    // Same auto/manual rule as XrayForm: DNS/MTU follow the
+    // pasted .conf until the user types over them.
+    private var autoDns = ""
+    private var autoMtu = ""
+
+    init {
+        syncOverridesFromConfig()
+    }
+
+    fun onConfigChange(text: String) {
+        config = text
+        syncOverridesFromConfig()
+    }
+
+    private fun syncOverridesFromConfig() {
+        val t = config.trim()
+        if (t.isEmpty()) return
+        val parsed = runCatching { WireGuardConfig.parse(t) }
+            .getOrNull() ?: return
+        val dns = parsed.dns.joinToString(", ")
+        if (dnsOverride.isBlank() || dnsOverride == autoDns) {
+            dnsOverride = dns
+        }
+        autoDns = dns
+        val mtuText = if (parsed.mtu > 0) {
+            parsed.mtu.toString()
+        } else {
+            ""
+        }
+        if (mtu.isBlank() || mtu == autoMtu) mtu = mtuText
+        autoMtu = mtuText
+    }
+
     /** Prefill from wireguard:// link or raw .conf text. */
     fun applyText(text: String): Boolean {
         val t = text.trim()
         if (WireGuardConfig.looksLikeLink(t)) {
             val parsed = WireGuardConfig.parseLink(t) ?: return false
-            config = parsed.config
+            onConfigChange(parsed.config)
             parsed.name.takeIf { it.isNotBlank() }?.let { name = it }
             return true
         }
         if (WireGuardConfig.looksLikeWg(t)) {
-            config = t
+            onConfigChange(t)
             return true
         }
         return false
@@ -270,31 +359,36 @@ private fun XwField(
     label: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
     keyboard: KeyboardType = KeyboardType.Text,
-    password: Boolean = false,
     placeholder: String = "",
 ) {
+    // One fixed height/radius for every single-line field, so
+    // paired boxes (DNS/MTU, proxy host/port) are identical
+    // geometry whatever their label or content.
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
-        label = { Text(label, maxLines = 1) },
+        label = {
+            Text(
+                label,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
         placeholder = {
-            if (placeholder.isNotEmpty()) Text(placeholder)
+            if (placeholder.isNotEmpty()) {
+                Text(
+                    placeholder,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         },
         singleLine = true,
         shape = MaterialTheme.shapes.medium,
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (password) {
-                KeyboardType.Password
-            } else {
-                keyboard
-            },
-        ),
-        visualTransformation = if (password) {
-            PasswordVisualTransformation()
-        } else {
-            VisualTransformation.None
-        },
-        modifier = modifier,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        modifier = modifier.height(64.dp),
     )
 }
 
@@ -315,7 +409,7 @@ private fun XwArea(
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 96.dp, max = 200.dp),
+            .height(128.dp),
     )
 }
 
@@ -357,37 +451,105 @@ fun XrayFormFields(
         }
         if (!locked && showConfig) {
             val link = XrayConfig.parseLink(form.config)
-            XwArea(
-                form.config, { form.config = it },
-                "Xray link or JSON config",
-                "vless://…  vmess://…  trojan://…  " +
-                    "ss://…  hysteria2://…",
-                when {
-                    form.config.isBlank() ->
-                        "Paste a share link — protocol, " +
-                            "transport and security are detected."
-                    link != null -> "Detected: ${link.summary}"
-                    XrayConfig.looksLikeJson(form.config) ->
-                        XrayConfig.parseJsonLink(form.config)
-                            ?.let { "JSON · ${it.summary}" }
-                            ?: "JSON config — no supported " +
-                            "outbound found yet."
-                    else -> "Could not parse this link yet."
+            SecretMultilineField(
+                value = form.config,
+                onValueChange = { form.onConfigChange(it) },
+                label = "Xray link or JSON config",
+                secretName = "Xray link",
+                summaryNoun = "Link saved",
+                placeholder = {
+                    Text(
+                        "vless://…  vmess://…  trojan://…  " +
+                            "ss://…  hysteria2://…",
+                    )
                 },
+                supportingText = {
+                    Text(
+                        when {
+                            form.config.isBlank() ->
+                                "Paste a share link — protocol, " +
+                                    "transport and security " +
+                                    "are detected."
+                            link != null ->
+                                "Detected: ${link.summary}"
+                            XrayConfig.looksLikeJson(
+                                form.config,
+                            ) ->
+                                XrayConfig.parseJsonLink(
+                                    form.config,
+                                )?.let { "JSON · ${it.summary}" }
+                                    ?: "JSON config — no " +
+                                    "supported outbound found yet."
+                            else ->
+                                "Could not parse this link yet."
+                        },
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(128.dp),
             )
         }
         XwSectionLabel("Combination")
-        // Equal geometry: two chips per row, same width/height.
+        // Equal geometry: two chips per row, identical
+        // width/height/radius; the check slot is always
+        // present (empty when unselected) and the label is
+        // centred, so selecting never shifts or resizes a chip.
+        val chipColors = FilterChipDefaults.filterChipColors(
+            containerColor =
+                MaterialTheme.colorScheme.surfaceContainerHigh,
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            iconColor =
+                MaterialTheme.colorScheme.onSurfaceVariant,
+            selectedContainerColor =
+                MaterialTheme.colorScheme.secondaryContainer,
+            selectedLabelColor =
+                MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedLeadingIconColor =
+                MaterialTheme.colorScheme.onSecondaryContainer,
+        )
         XRAY_COMBO_PRESETS.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { (value, label) ->
+                    val selected = form.combo == value
                     FilterChip(
-                        selected = form.combo == value,
+                        selected = selected,
                         onClick = { form.combo = value },
-                        label = {
-                            Text(label, maxLines = 1, softWrap = false)
+                        colors = chipColors,
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = MaterialTheme.colorScheme
+                                .outlineVariant,
+                            selectedBorderColor =
+                                MaterialTheme.colorScheme
+                                    .secondaryContainer,
+                        ),
+                        shape = MaterialTheme.shapes.medium,
+                        leadingIcon = {
+                            if (selected) {
+                                Icon(
+                                    NitrogenIcons.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Spacer(Modifier.size(18.dp))
+                            }
                         },
-                        modifier = Modifier.weight(1f),
+                        label = {
+                            Text(
+                                label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
                     )
                 }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
@@ -402,7 +564,7 @@ fun XrayFormFields(
                 XwField(
                     form.proxyPort,
                     { form.proxyPort = it.filter { c -> c.isDigit() } },
-                    "Port", Modifier.weight(0.45f),
+                    "Port", Modifier.weight(1f),
                     KeyboardType.Number,
                 )
             }
@@ -410,9 +572,14 @@ fun XrayFormFields(
                 form.proxyUsername, { form.proxyUsername = it },
                 "Proxy username",
             )
-            XwField(
-                form.proxyPassword, { form.proxyPassword = it },
-                "Proxy password", password = true,
+            SecretTextField(
+                value = form.proxyPassword,
+                onValueChange = { form.proxyPassword = it },
+                label = "Proxy password",
+                secretName = "proxy password",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
             )
             XwSwitchRow(
                 "Proxy TLS (proxy + SNI + WS)",
@@ -462,7 +629,7 @@ fun XrayFormFields(
             XwField(
                 form.mtu,
                 { form.mtu = it.filter { c -> c.isDigit() } },
-                "MTU", Modifier.weight(0.45f),
+                "MTU", Modifier.weight(1f),
                 KeyboardType.Number,
             )
         }
@@ -481,26 +648,47 @@ fun WireGuardFormFields(
             XwField(form.name, { form.name = it }, "Profile name")
         }
         if (!locked && showConfig) {
-            XwArea(
-                form.config, { form.config = it },
-                "WireGuard config (.conf)",
-                "[Interface]\nPrivateKey = …\n" +
-                    "Address = 10.0.0.2/32\n\n[Peer]\n" +
-                    "PublicKey = …\nEndpoint = host:51820\n" +
-                    "AllowedIPs = 0.0.0.0/0, ::/0",
-                "Paste or import the .conf. Scripts " +
-                    "(PostUp/PreDown) are never run.",
+            SecretMultilineField(
+                value = form.config,
+                onValueChange = { form.onConfigChange(it) },
+                label = "WireGuard config (.conf)",
+                secretName = "WireGuard config",
+                summaryNoun = "Config saved",
+                placeholder = {
+                    Text(
+                        "[Interface]\nPrivateKey = …\n" +
+                            "Address = 10.0.0.2/32\n\n[Peer]\n" +
+                            "PublicKey = …\n" +
+                            "Endpoint = host:51820\n" +
+                            "AllowedIPs = 0.0.0.0/0, ::/0",
+                    )
+                },
+                supportingText = {
+                    Text(
+                        "Paste or import the .conf. Scripts " +
+                            "(PostUp/PreDown) are never run.",
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(128.dp),
             )
         }
-        XwField(
-            form.dnsOverride, { form.dnsOverride = it },
-            "DNS override (optional)", placeholder = "1.1.1.1",
-        )
-        XwField(
-            form.mtu, { form.mtu = it.filter { c -> c.isDigit() } },
-            "MTU (empty = config or 1280)",
-            keyboard = KeyboardType.Number,
-        )
+        // Paired equal geometry, same as the Xray form.
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            XwField(
+                form.dnsOverride, { form.dnsOverride = it },
+                "DNS override", Modifier.weight(1f),
+                placeholder = "1.1.1.1",
+            )
+            XwField(
+                form.mtu,
+                { form.mtu = it.filter { c -> c.isDigit() } },
+                "MTU", Modifier.weight(1f),
+                KeyboardType.Number,
+                placeholder = "1280",
+            )
+        }
     }
 }
 

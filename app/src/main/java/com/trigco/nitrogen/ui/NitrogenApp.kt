@@ -765,16 +765,11 @@ internal fun PillButton(
     compact: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    // Expressive press morph: pill corners tighten while held.
-    val pressed by interaction.collectIsPressedAsState()
-    val cornerPercent by animateFloatAsState(
-        targetValue = if (pressed) 30f else 50f,
-        animationSpec = expressiveSpring(),
-        label = "pillMorph",
-    )
-    // Chip/button shape is a personality token: pill presets keep
-    // the morphing pill, leaf/arch/sharp presets reshape every
-    // button (press morph still tightens the corners).
+    // Press never changes radius (Md rule): shape is constant in
+    // every state; only the state layer/ripple responds to press.
+    val cornerPercent = 50f
+    // Chip/button shape is a personality token: presets reshape
+    // every button, resting and pressed alike.
     val personality = LocalPresetPersonality.current
     val morphShape = when (personality.chipShape) {
         ShapeKind.Pill, ShapeKind.Cookie ->
@@ -3911,7 +3906,7 @@ private fun ImportProfileSheet(
                             text = "Import",
                             icon = NitrogenIcons.Import,
                             height = 54.dp,
-                            modifier = Modifier.weight(1.4f),
+                            modifier = Modifier.weight(1f),
                             enabled = phase !is ImportPhase.Password ||
                                 password.isNotEmpty(),
                             onClick = ::importNow,
@@ -9787,7 +9782,7 @@ private fun EditProfileSheet(
                     text = "Save changes",
                     icon = NitrogenIcons.Check,
                     height = 52.dp,
-                    modifier = Modifier.weight(1.4f),
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         val edited: TunnelProfile? = when {
                             entry.isXray -> {
@@ -11791,7 +11786,7 @@ private fun AddProfileWizard(
                                         text = "Create profile",
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
-                                        modifier = Modifier.weight(1.4f),
+                                        modifier = Modifier.weight(1f),
                                         onClick = {
                                             val built = ovpnForm.build(
                                                 "OpenVPN profile",
@@ -11839,7 +11834,7 @@ private fun AddProfileWizard(
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
                                         modifier =
-                                            Modifier.weight(1.4f),
+                                            Modifier.weight(1f),
                                         onClick = {
                                             val validation =
                                                 sshForm
@@ -11909,7 +11904,7 @@ private fun AddProfileWizard(
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
                                         modifier =
-                                            Modifier.weight(1.4f),
+                                            Modifier.weight(1f),
                                         onClick = {
                                             val validation =
                                                 xrayForm
@@ -11979,7 +11974,7 @@ private fun AddProfileWizard(
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
                                         modifier =
-                                            Modifier.weight(1.4f),
+                                            Modifier.weight(1f),
                                         onClick = {
                                             val validation =
                                                 wgForm
@@ -12567,7 +12562,7 @@ private fun WizardManual(
             icon = NitrogenIcons.Check,
             height = 54.dp,
             enabled = domainValid && keyValid,
-            modifier = Modifier.weight(1.4f),
+            modifier = Modifier.weight(1f),
             onClick = onNext,
         )
     }
@@ -12831,7 +12826,7 @@ private fun WizardQuickPick(
             text = "Review",
             icon = NitrogenIcons.Check,
             height = 54.dp,
-            modifier = Modifier.weight(1.4f),
+            modifier = Modifier.weight(1f),
             onClick = onNext,
         )
     }
@@ -12953,7 +12948,7 @@ private fun WizardSummary(
             text = "Create profile",
             icon = NitrogenIcons.Check,
             height = 56.dp,
-            modifier = Modifier.weight(1.6f),
+            modifier = Modifier.weight(1f),
             onClick = onCreate,
         )
     }

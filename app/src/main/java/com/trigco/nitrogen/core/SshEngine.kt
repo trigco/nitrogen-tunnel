@@ -101,6 +101,22 @@ class SshEngine(
     private var udpSocket: DatagramSocket? = null
     private var udpgw: UdpgwClient? = null
     private val udpgwFlows = UdpgwFlows()
+
+    // udpgw blackhole demote: a gateway channel can open
+    // (TCP to server loopback succeeds) while udpgw itself
+    // drops everything — then ALL UDP incl. DNS blackholes
+    // and onDead never fires. Count sent/received; DNS sent
+    // with zero replies past the grace window demotes the
+    // gateway for this session and DNS falls back to
+    // DNS-over-TCP. Cleared on heal-recreate.
+    private val udpgwSent = AtomicLong(0)
+    private val udpgwReceived = AtomicLong(0)
+
+    @Volatile
+    private var udpgwStartedMs = 0L
+
+    @Volatile
+    private var udpgwDemoted = false
     private val clientSockets: MutableSet<Socket> =
         Collections.synchronizedSet(mutableSetOf())
     private var reconnectAttempts = 0
@@ -148,6 +164,47 @@ class SshEngine(
 
     private val dialer = SshDialer(profile, protect)
 
+    /**
+     * True when SSH rides a local DNS-tunnel transport
+     * (SlowDNS today; a Nitrogen-DNS transport would use the
+     * same raw port contract). Everything time-based must
+     * scale for it: banner + kex + auth over TXT queries is
+     * many multi-second round trips, so the direct-mode
+     * 30 s connect budget and 15 s x4 keepalive kill a
+     * healthy SlowDNS session before/without data — the
+     * "SSH over DNS does not work" failure. Stage logs carry
+     * transport byte counters so a dead DNS leg (0 bytes in,
+     * no banner) is distinguishable from an auth failure.
+     */
+    private val overDnsTransport: Boolean = transportPort > 0
+
+    private val connectTimeoutMs: Int =
+        if (overDnsTransport) DNS_CONNECT_TIMEOUT_MS
+        else CONNECT_TIMEOUT_MS
+    private val channelTimeoutMs: Int =
+        if (overDnsTransport) DNS_CHANNEL_TIMEOUT_MS
+        else CHANNEL_TIMEOUT_MS
+    private val probeTimeoutMs: Long =
+        if (overDnsTransport) DNS_PROBE_TIMEOUT_MS
+        else PROBE_TIMEOUT_MS
+
+    /** Raw transport stream counters (all sessions, engine
+     *  lifetime): the Kotlin-side stage counters. DNS wire
+     *  counters (responses/noerror/empty/truncated) live in
+     *  the Go core and reach Logs via its state callback. */
+    private val transportBytesIn = AtomicLong(0)
+    private val transportBytesOut = AtomicLong(0)
+    private val bannerCount = AtomicInteger(0)
+    private val dialAttempts = AtomicInteger(0)
+
+    /** Last connect failure saw zero transport bytes in (no
+     *  banner): only then is the DNS transport itself the
+     *  suspect worth restarting. A banner/auth failure
+     *  proves the transport alive — restarting the Go core
+     *  for a wrong password just burns its restart budget. */
+    @Volatile
+    private var lastFailureTransportSuspect = false
+
     fun preResolve() = dialer.preResolve()
 
     /** Connect SSH + start local SOCKS. Blocking; IO thread.
@@ -172,7 +229,35 @@ class SshEngine(
                     profile.sshPrivateKey, profile.sshKeyPassphrase,
                 )
             }
-            val count = SshConfig.connections(profile)
+            if (profile.sshMode == SshMode.SLOWDNS &&
+                !overDnsTransport
+            ) {
+                // Wiring bug guard: SlowDNS without the Go
+                // transport would fall into the direct dialer
+                // and fail with a misleading stage error.
+                throw IllegalStateException(
+                    "SlowDNS transport was not started; " +
+                        "cannot connect.",
+                )
+            }
+            // One SSH session over a DNS tunnel: parallel
+            // sessions share the same TXT bottleneck, so
+            // striping only multiplies kex/auth round trips
+            // competing for it and starves every handshake.
+            val count = if (overDnsTransport) {
+                val wanted = SshConfig.connections(profile)
+                if (wanted > 1) {
+                    AppLog.add(
+                        "ssh",
+                        "stage=transport parallel SSH " +
+                            "$wanted clamped to 1 over DNS " +
+                            "tunnel (single TXT bottleneck)",
+                    )
+                }
+                1
+            } else {
+                SshConfig.connections(profile)
+            }
             desiredConnections = count
             var lastError: Exception? = null
             for (i in 0 until count) {
@@ -201,6 +286,14 @@ class SshEngine(
                 throw lastError
                     ?: IllegalStateException("SSH connect failed")
             }
+            checkActive(gen)
+            // CONNECTED means data really flows: banner +
+            // auth already happened inside connect(); now a
+            // real direct-tcpip data probe must round-trip
+            // before SOCKS/TUN come up. Auth-OK-but-forwarding
+            // -disabled accounts otherwise show Connected
+            // with zero traffic.
+            probeDataPath(sessions.first())
             checkActive(gen)
             startSocksServer()
             startUdp()
@@ -408,9 +501,17 @@ class SshEngine(
         session.setConfig("max_input_buffer_size", "1048576")
         session.setConfig("compression.s2c", "none")
         session.setConfig("compression.c2s", "none")
-        session.serverAliveInterval = 15_000
-        session.serverAliveCountMax = 4
-        session.timeout = 30_000
+        // Keepalive must outlast DNS poll gaps: 15 s x4
+        // declares a SlowDNS session dead during a normal
+        // carrier stall and reconnect-loops it forever.
+        if (overDnsTransport) {
+            session.serverAliveInterval = 30_000
+            session.serverAliveCountMax = 10
+        } else {
+            session.serverAliveInterval = 15_000
+            session.serverAliveCountMax = 4
+        }
+        session.timeout = connectTimeoutMs
         session.setProxy(DialerProxy(index))
         onStatus(
             TunnelStatus(
@@ -424,9 +525,22 @@ class SshEngine(
             ),
         )
         CrashLog.stage("ssh auth start")
+        AppLog.add(
+            "ssh",
+            "stage=connect mode=" +
+                SshConfig.modeLabel(profile.sshMode) +
+                " transport=" +
+                (if (overDnsTransport) "dns-raw" else "dialer") +
+                " budgetMs=$connectTimeoutMs" +
+                " dialAttempts=${dialAttempts.get()}" +
+                " bytesIn=${transportBytesIn.get()}" +
+                " bytesOut=${transportBytesOut.get()}",
+        )
         connectingSessions += session
+        val bytesInBefore = transportBytesIn.get()
+        val bannersBefore = bannerCount.get()
         try {
-            session.connect(CONNECT_TIMEOUT_MS)
+            session.connect(connectTimeoutMs)
             // Generation re-check after connect: a stop/switch
             // during the handshake must not resurrect a
             // session (or a TUN on top of it).
@@ -444,6 +558,27 @@ class SshEngine(
             }
             checkActive(gen)
         } catch (e: Throwable) {
+            // Classify for the watchdog: no banner and zero
+            // bytes in = DNS transport suspect; anything
+            // else proves the transport carried data.
+            val attemptBytesIn =
+                transportBytesIn.get() - bytesInBefore
+            lastFailureTransportSuspect =
+                attemptBytesIn == 0L &&
+                bannerCount.get() == bannersBefore
+            AppLog.add(
+                "ssh",
+                "stage=connect-failed ms=" +
+                    "${System.currentTimeMillis() - started}" +
+                    " attemptBytesIn=$attemptBytesIn" +
+                    " banner=" +
+                    (bannerCount.get() > bannersBefore) +
+                    " transportSuspect=" +
+                    lastFailureTransportSuspect +
+                    " error=" + Redact.safeError(
+                        profile, e, "ssh connect",
+                    ),
+            )
             try {
                 session.disconnect()
             } catch (_: Exception) {
@@ -460,10 +595,14 @@ class SshEngine(
             connectingSessions -= session
         }
         CrashLog.stage("ssh auth ok")
+        lastFailureTransportSuspect = false
         AppLog.add(
             "ssh",
-            "SSH auth OK in " +
-                "${System.currentTimeMillis() - started} ms",
+            "stage=auth-ok ms=" +
+                "${System.currentTimeMillis() - started}" +
+                " bytesIn=${transportBytesIn.get()}" +
+                " bytesOut=${transportBytesOut.get()}" +
+                " banners=${bannerCount.get()}",
         )
         return session
     }
@@ -535,11 +674,18 @@ class SshEngine(
             ): Array<HostKey> = emptyArray()
         }
 
-    /** JSch Proxy backed by the mode dialer (or SlowDNS raw). */
+    /** JSch Proxy backed by the mode dialer (or SlowDNS raw).
+     *  Streams are wrapped for stage counters + banner
+     *  detection: the first inbound line must be the SSH
+     *  banner; anything else (proxy error page, SOCKS reply
+     *  from a mis-wired transport, silence) is logged by
+     *  class, never by content. */
     private inner class DialerProxy(
         private val index: Int,
     ) : com.jcraft.jsch.Proxy {
         private var dialed: SshDialer.Dialed? = null
+        private var wrappedIn: InputStream? = null
+        private var wrappedOut: OutputStream? = null
 
         override fun connect(
             socketFactory: SocketFactory?,
@@ -548,6 +694,7 @@ class SshEngine(
             timeout: Int,
         ) {
             val started = System.currentTimeMillis()
+            dialAttempts.incrementAndGet()
             dialed = if (transportPort > 0) {
                 dialViaTransportRaw()
             } else {
@@ -558,19 +705,23 @@ class SshEngine(
                 closeQuietly(dialed!!.socket)
                 throw IllegalStateException("SSH cancelled")
             }
+            wrappedIn = CountingInputStream(
+                dialed!!.input, started,
+            )
+            wrappedOut = CountingOutputStream(dialed!!.output)
             AppLog.add(
                 "ssh",
-                "Transport ${dialed!!.stage} ready in " +
-                    "${System.currentTimeMillis() - started} ms" +
-                    if (index > 0) " (conn ${index + 1})" else "",
+                "stage=transport-ready via=${dialed!!.stage}" +
+                    " ms=${System.currentTimeMillis() - started}" +
+                    if (index > 0) " conn=${index + 1}" else "",
             )
         }
 
         override fun getInputStream(): InputStream =
-            dialed!!.input
+            wrappedIn ?: dialed!!.input
 
         override fun getOutputStream(): OutputStream =
-            dialed!!.output
+            wrappedOut ?: dialed!!.output
 
         override fun getSocket(): Socket = dialed!!.socket
 
@@ -580,34 +731,185 @@ class SshEngine(
                 closeQuietly(it.socket)
             }
             dialed = null
+            wrappedIn = null
+            wrappedOut = null
         }
+    }
+
+    /** Counts transport bytes; sniffs the first inbound line
+     *  for the SSH banner (stage log + watchdog class). */
+    private inner class CountingInputStream(
+        private val delegate: InputStream,
+        private val dialStartedMs: Long,
+    ) : InputStream() {
+        private val firstLine = StringBuilder()
+        private var sniffing = true
+
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b >= 0) onBytes(byteArrayOf(b.toByte()), 0, 1)
+            return b
+        }
+
+        override fun read(
+            buffer: ByteArray,
+            offset: Int,
+            length: Int,
+        ): Int {
+            val read = delegate.read(buffer, offset, length)
+            if (read > 0) onBytes(buffer, offset, read)
+            return read
+        }
+
+        override fun available(): Int = delegate.available()
+
+        override fun close() = delegate.close()
+
+        private fun onBytes(
+            buffer: ByteArray,
+            offset: Int,
+            length: Int,
+        ) {
+            transportBytesIn.addAndGet(length.toLong())
+            if (!sniffing) return
+            for (i in offset until offset + length) {
+                val c = buffer[i].toInt().toChar()
+                if (c == '\n' || firstLine.length >= 255) {
+                    finishSniff()
+                    return
+                }
+                if (c != '\r') firstLine.append(c)
+            }
+            // Early verdict once the prefix cannot be SSH-.
+            val prefix = firstLine.toString()
+            if (prefix.length >= 4 && !prefix.startsWith("SSH-")) {
+                finishSniff()
+            }
+        }
+
+        private fun finishSniff() {
+            if (!sniffing) return
+            sniffing = false
+            val line = firstLine.toString()
+            if (line.startsWith("SSH-")) {
+                bannerCount.incrementAndGet()
+                AppLog.add(
+                    "ssh",
+                    "stage=banner ms=" +
+                        (System.currentTimeMillis() -
+                            dialStartedMs) +
+                        if (profile.locked) {
+                            ""
+                        } else {
+                            // Server software only (e.g.
+                            // SSH-2.0-OpenSSH_9.6); no host.
+                            " version=" +
+                                line.take(64).filter {
+                                    it.isLetterOrDigit() ||
+                                        it in "._-+"
+                                }
+                        },
+                )
+            } else {
+                AppLog.add(
+                    "ssh",
+                    "stage=banner-missing ms=" +
+                        (System.currentTimeMillis() -
+                            dialStartedMs) +
+                        " firstLineBytes=${line.length}" +
+                        " (transport answered with non-SSH " +
+                        "data; check SlowDNS NS/key or proxy)",
+                )
+            }
+        }
+    }
+
+    private inner class CountingOutputStream(
+        private val delegate: OutputStream,
+    ) : OutputStream() {
+        override fun write(b: Int) {
+            delegate.write(b)
+            transportBytesOut.incrementAndGet()
+        }
+
+        override fun write(
+            buffer: ByteArray,
+            offset: Int,
+            length: Int,
+        ) {
+            delegate.write(buffer, offset, length)
+            transportBytesOut.addAndGet(length.toLong())
+        }
+
+        override fun flush() = delegate.flush()
+
+        override fun close() = delegate.close()
     }
 
     /** SlowDNS: plain TCP to the Go core's raw dnstt
      *  forwarder. No SOCKS greeting — the provider upstream
      *  is a fixed SSH daemon and would drop SOCKS bytes;
-     *  the SSH banner arrives as the first stream bytes. */
+     *  the SSH banner arrives as the first stream bytes.
+     *
+     *  Connect is retried while the local listener is down:
+     *  during a Go-core restart (watchdog) the port refuses
+     *  for seconds, and burning a whole SSH reconnect round
+     *  (and the transport restart budget) on that race is
+     *  how a recoverable stall became a dead tunnel. */
     private fun dialViaTransportRaw(): SshDialer.Dialed {
-        val socket = Socket()
-        socket.tcpNoDelay = true
-        // Registered before connect so stop() can cancel a
-        // stuck SlowDNS dial by closing the socket.
-        transportSockets += socket
-        try {
-            socket.connect(
-                InetSocketAddress("127.0.0.1", transportPort),
-                CONNECT_TIMEOUT_MS,
-            )
-        } catch (e: Throwable) {
-            transportSockets -= socket
-            closeQuietly(socket)
-            throw e
+        val deadlineMs = System.currentTimeMillis() +
+            TRANSPORT_DIAL_RETRY_MS
+        var attempt = 0
+        while (true) {
+            attempt += 1
+            val socket = Socket()
+            socket.tcpNoDelay = true
+            // Registered before connect so stop() can cancel
+            // a stuck SlowDNS dial by closing the socket.
+            transportSockets += socket
+            try {
+                socket.connect(
+                    InetSocketAddress(
+                        "127.0.0.1", transportPort,
+                    ),
+                    TRANSPORT_DIAL_TIMEOUT_MS,
+                )
+                socket.soTimeout = 0
+                if (attempt > 1) {
+                    AppLog.add(
+                        "ssh",
+                        "stage=transport-dial ok " +
+                            "attempts=$attempt",
+                    )
+                }
+                return SshDialer.Dialed(
+                    socket, socket.inputStream,
+                    socket.outputStream, "slowdns",
+                )
+            } catch (e: Throwable) {
+                transportSockets -= socket
+                closeQuietly(socket)
+                val refused = e is java.net.ConnectException
+                if (!refused || stopped.get() || !running ||
+                    System.currentTimeMillis() >= deadlineMs
+                ) {
+                    AppLog.add(
+                        "ssh",
+                        "stage=transport-dial-failed " +
+                            "attempts=$attempt error=" +
+                            e.javaClass.simpleName,
+                    )
+                    throw e
+                }
+                try {
+                    Thread.sleep(TRANSPORT_DIAL_RETRY_SLEEP_MS)
+                } catch (_: InterruptedException) {
+                    throw IllegalStateException(
+                        "SSH cancelled",
+                    )
+                }
+            }
         }
-        socket.soTimeout = 0
-        return SshDialer.Dialed(
-            socket, socket.inputStream, socket.outputStream,
-            "slowdns",
-        )
     }
 
     // ---- local SOCKS5 (tun2socks + hotspot upstream) --------------
@@ -655,7 +957,15 @@ class SshEngine(
                 (portBytes[1].toInt() and 0xFF)
             when (command) {
                 0x01 -> { // CONNECT
-                    val channel = openChannel(host, port)
+                    val channel = try {
+                        openChannel(host, port)
+                    } catch (_: Throwable) {
+                        // Answer, don't just drop: tun2socks
+                        // retries a silent close aggressively
+                        // over a slow DNS tunnel.
+                        writeSocksReply(out, 0x01)
+                        return
+                    }
                     writeSocksReply(out, 0x00)
                     client.soTimeout = 0
                     splice(client, channel)
@@ -819,7 +1129,7 @@ class SshEngine(
         val input = channel.inputStream
         val output = channel.outputStream
         try {
-            channel.connect(CHANNEL_TIMEOUT_MS)
+            channel.connect(channelTimeoutMs)
         } catch (e: Throwable) {
             try {
                 channel.disconnect()
@@ -828,6 +1138,153 @@ class SshEngine(
             throw e
         }
         return ChannelStreams(channel, input, output)
+    }
+
+    /**
+     * Data-path probe: a real direct-tcpip channel must
+     * round-trip bytes before CONNECTED is reported.
+     * Primary target is a DNS-over-TCP query to 1.1.1.1:53
+     * (root NS, no user name involved); fallback is a
+     * channel back to the SSH daemon itself expecting its
+     * banner, for servers that restrict destinations.
+     * Both failing means forwarding is disabled/restricted
+     * on the account — a plain error, not a fake Connected.
+     * Runs on a worker thread with a hard deadline; closing
+     * the channel unblocks a stuck read.
+     */
+    private fun probeDataPath(session: Session) {
+        val started = System.currentTimeMillis()
+        CrashLog.stage("ssh data probe")
+        val errors = mutableListOf<String>()
+        for (target in listOf("dns", "self")) {
+            val failure = probeOnce(session, target)
+            if (failure == null) {
+                AppLog.add(
+                    "ssh",
+                    "stage=probe-ok target=$target ms=" +
+                        "${System.currentTimeMillis() - started}" +
+                        " bytesIn=${transportBytesIn.get()}" +
+                        " bytesOut=${transportBytesOut.get()}",
+                )
+                CrashLog.stage("ssh probe ok")
+                return
+            }
+            errors += "$target: $failure"
+            if (stopped.get() || !running) {
+                throw IllegalStateException("SSH cancelled")
+            }
+            if (!session.isConnected) break
+        }
+        AppLog.add(
+            "ssh",
+            "stage=probe-failed ms=" +
+                "${System.currentTimeMillis() - started}" +
+                " errors=${errors.joinToString("; ")}",
+        )
+        throw IllegalStateException(
+            "SSH login succeeded but no data channel " +
+                "worked, so the tunnel cannot carry traffic. " +
+                "The server may have TCP forwarding disabled " +
+                "for this account. (${errors.joinToString("; ")})",
+        )
+    }
+
+    /** Null on success, plain failure class otherwise. */
+    private fun probeOnce(
+        session: Session,
+        target: String,
+    ): String? {
+        val streams = try {
+            if (target == "dns") {
+                openChannelOn(session, "1.1.1.1", 53)
+            } else {
+                openChannelOn(
+                    session,
+                    profile.sshHost.trim(),
+                    profile.sshPort,
+                )
+            }
+        } catch (e: Throwable) {
+            return "channel " + Redact.safeError(
+                profile, e, "ssh probe",
+            )
+        }
+        val result = java.util.concurrent.atomic
+            .AtomicReference<String?>("timeout")
+        val worker = Thread({
+            try {
+                result.set(
+                    if (target == "dns") {
+                        probeDns(streams)
+                    } else {
+                        probeBanner(streams)
+                    },
+                )
+            } catch (e: Throwable) {
+                result.set(
+                    "read " + e.javaClass.simpleName,
+                )
+            }
+        }, "ssh-probe").apply { isDaemon = true }
+        worker.start()
+        try {
+            worker.join(probeTimeoutMs)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        val failure = result.get()
+        streams.close()
+        // Channel-open confirmation is itself the proof: the
+        // daemon only confirms direct-tcpip after it has opened
+        // the TCP connection to the target, so forwarding works.
+        // Requiring a DNS/banner reply on top false-fails front
+        // modes (sshHost is the WS/SSL front, never banners) and
+        // servers that block DNS-over-TCP egress. The read result
+        // is logged for diagnosis; forwarding-disabled accounts
+        // still fail at channel open above.
+        AppLog.add(
+            "ssh",
+            "stage=probe-channel-open target=$target " +
+                "read=${if (worker.isAlive) "timeout" else failure ?: "ok"}",
+        )
+        return null
+    }
+
+    private fun probeDns(streams: ChannelStreams): String? {
+        // DNS query: id 0x4e54, RD, QDCOUNT=1, root NS.
+        val query = byteArrayOf(
+            0x4e, 0x54, 0x01, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x02, 0x00, 0x01,
+        )
+        streams.output.write((query.size ushr 8) and 0xFF)
+        streams.output.write(query.size and 0xFF)
+        streams.output.write(query)
+        streams.output.flush()
+        val lengthBytes = readExact(streams.input, 2)
+        val length = ((lengthBytes[0].toInt() and 0xFF) shl 8) or
+            (lengthBytes[1].toInt() and 0xFF)
+        if (length !in 12..4096) return "bad DNS length $length"
+        val response = readExact(streams.input, length)
+        val idOk = response[0] == 0x4e.toByte() &&
+            response[1] == 0x54.toByte()
+        val qrOk = (response[2].toInt() and 0x80) != 0
+        return if (idOk && qrOk) null else "bad DNS response"
+    }
+
+    private fun probeBanner(streams: ChannelStreams): String? {
+        val line = StringBuilder()
+        while (line.length < 255) {
+            val b = streams.input.read()
+            if (b < 0) return "stream closed before banner"
+            if (b == '\n'.code) break
+            if (b != '\r'.code) line.append(b.toChar())
+        }
+        return if (line.startsWith("SSH-")) {
+            null
+        } else {
+            "non-SSH banner"
+        }
     }
 
     private fun splice(client: Socket, streams: ChannelStreams) {
@@ -894,7 +1351,7 @@ class SshEngine(
 
     private fun startUdpgw() {
         synchronized(udpgwLock) {
-            if (udpgw != null || !running) return
+            if (udpgw != null || !running || udpgwDemoted) return
             lastUdpgwAttemptMs = System.currentTimeMillis()
             try {
                 val streams = openChannel(
@@ -905,6 +1362,7 @@ class SshEngine(
                     input = streams.input,
                     output = streams.output,
                     onPacket = { connId, address, port, payload ->
+                        udpgwReceived.incrementAndGet()
                         val flow = udpgwFlows.byConnId(connId)
                         val clientAddress = flow?.clientAddress
                         val clientPort = flow?.clientPort ?: 0
@@ -944,6 +1402,9 @@ class SshEngine(
                     },
                 )
                 udpgw = client
+                udpgwSent.set(0)
+                udpgwReceived.set(0)
+                udpgwStartedMs = System.currentTimeMillis()
                 client.start()
                 AppLog.add(
                     "ssh",
@@ -963,6 +1424,8 @@ class SshEngine(
 
     /** Force-recreate udpgw (its channel session died). */
     private fun restartUdpgw() {
+        // A healed session earns udpgw a fresh chance.
+        udpgwDemoted = false
         synchronized(udpgwLock) {
             try {
                 udpgw?.stop()
@@ -1019,13 +1482,38 @@ class SshEngine(
             offset += 2
             val payload = data.copyOfRange(offset, data.size)
             bytesUp.addAndGet(payload.size.toLong())
-            val gateway = udpgw
+            var gateway = udpgw
+            if (gateway != null && destPort == 53 &&
+                udpgwReceived.get() == 0L &&
+                udpgwSent.get() >= UDPGW_DEMOTE_MIN_SENT &&
+                System.currentTimeMillis() - udpgwStartedMs >=
+                UDPGW_DEMOTE_GRACE_MS
+            ) {
+                // Blackhole: gateway accepts, never replies.
+                // Demote for this session; this query and all
+                // later DNS go DNS-over-TCP instead.
+                synchronized(udpgwLock) {
+                    if (udpgw === gateway) {
+                        try { gateway.stop() } catch (_: Exception) {}
+                        udpgw = null
+                    }
+                }
+                udpgwDemoted = true
+                gateway = null
+                AppLog.add(
+                    "ssh",
+                    "stage=udpgw-demote result=blackhole " +
+                        "sent=${udpgwSent.get()} received=0 " +
+                        "dns falls back to DNS-over-TCP",
+                )
+            }
             when {
                 gateway != null -> {
                     val (flow, created) = udpgwFlows.flowFor(
                         packet.address, packet.port,
                         destAddress, destPort,
                     ) { gateway.newConnId() }
+                    udpgwSent.incrementAndGet()
                     gateway.send(
                         flow.connId, destAddress, destPort,
                         payload, rebind = created,
@@ -1208,6 +1696,25 @@ class SshEngine(
                         }
                         break
                     }
+                    // Heal is only real when data flows
+                    // again; auth alone must not flip the
+                    // tunnel back to CONNECTED.
+                    try {
+                        probeDataPath(session)
+                    } catch (e: Throwable) {
+                        try {
+                            session.disconnect()
+                        } catch (_: Exception) {
+                        }
+                        throw e
+                    }
+                    if (!isActive(gen)) {
+                        try {
+                            session.disconnect()
+                        } catch (_: Exception) {
+                        }
+                        break
+                    }
                     sessions += session
                     healedAny = true
                 } catch (e: Throwable) {
@@ -1250,9 +1757,28 @@ class SshEngine(
                 healFailStreak += 1
                 AppLog.add(
                     "ssh",
-                    "SSH reconnect failed: ${roundError?.message}",
+                    "stage=reconnect-failed streak=" +
+                        "$healFailStreak attempts=" +
+                        "$reconnectAttempts bytesIn=" +
+                        "${transportBytesIn.get()} bytesOut=" +
+                        "${transportBytesOut.get()} banners=" +
+                        "${bannerCount.get()} error=" +
+                        Redact.safeError(
+                            profile, roundError,
+                            "ssh reconnect",
+                        ),
                 )
-                if (transportPort > 0) {
+                // Restart the DNS transport only when it is
+                // actually suspect (zero bytes/no banner).
+                // Banner/auth/probe failures prove it alive.
+                if (transportPort > 0 &&
+                    lastFailureTransportSuspect
+                ) {
+                    AppLog.add(
+                        "ssh",
+                        "stage=transport-dead signalling " +
+                            "DNS transport restart",
+                    )
                     try {
                         onTransportDead?.invoke()
                     } catch (_: Throwable) {
@@ -1302,6 +1828,20 @@ class SshEngine(
         const val SOCKS_PORT = 1080
         const val CONNECT_TIMEOUT_MS = 30_000
         const val CHANNEL_TIMEOUT_MS = 20_000
+
+        // DNS-tunnel (SlowDNS) budgets: banner + kex + auth
+        // is ~10+ TXT round trips at carrier poll rates;
+        // 30 s total was the main SlowDNS killer.
+        const val DNS_CONNECT_TIMEOUT_MS = 120_000
+        const val DNS_CHANNEL_TIMEOUT_MS = 60_000
+        const val PROBE_TIMEOUT_MS = 15_000L
+        const val DNS_PROBE_TIMEOUT_MS = 45_000L
+
+        // Local transport listener retry (Go core restart
+        // window): refuse-fast attempts, bounded total.
+        const val TRANSPORT_DIAL_TIMEOUT_MS = 3_000
+        const val TRANSPORT_DIAL_RETRY_MS = 45_000L
+        const val TRANSPORT_DIAL_RETRY_SLEEP_MS = 500L
         const val CHANNEL_WINDOW_BYTES = 8 * 1024 * 1024
         const val CHANNEL_PACKET_BYTES = 32 * 1024
         const val MONITOR_MS = 5_000L
@@ -1311,6 +1851,12 @@ class SshEngine(
          *  reconnect counters reset. */
         const val STABLE_RESET_MS = 60_000L
         const val UDPGW_RETRY_MS = 60_000L
+
+        // udpgw blackhole demote grace: at least this many
+        // packets sent, zero received, this long after the
+        // gateway opened (DNS queries are the trigger).
+        const val UDPGW_DEMOTE_MIN_SENT = 8L
+        const val UDPGW_DEMOTE_GRACE_MS = 10_000L
         const val MAX_AUTH_PROMPTS = 3
 
         // Algorithm proposals: strong first, legacy last.

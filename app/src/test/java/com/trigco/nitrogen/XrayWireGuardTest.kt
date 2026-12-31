@@ -179,9 +179,12 @@ class XrayWireGuardTest {
         assertTrue(!json.contains("allowInsecure"))
         assertTrue(json.contains(pin))
         // Salamander obfs has no Go schema field: plain reject.
+        // Params belong in the query, before the #fragment.
         val obfs = profile.copy(
-            xrayConfig = profile.xrayConfig +
-                "&obfs=salamander&obfs-password=obfspass",
+            xrayConfig = profile.xrayConfig.replace(
+                "#HY2",
+                "&obfs=salamander&obfs-password=obfspass#HY2",
+            ),
         )
         assertTrue(
             XrayConfig.validate(obfs)!!.contains("obfs"),
@@ -241,6 +244,22 @@ class XrayWireGuardTest {
                     "&reserved=1,2,3",
             ),
         )
+    }
+
+    @Test
+    fun structuredProfileDnsServer() {
+        val profile = TunnelProfile(
+            profileType = ProfileType.XRAY,
+            xrayConfig = "vless://u@example.com:443" +
+                "?type=ws&security=tls&sni=example.com" +
+                "&host=example.com&path=%2Fws",
+            xrayDnsOverride = "9.9.9.9, 1.1.1.1",
+            profileSet = true,
+        )
+        // Override first IP becomes the TUN DNS resolver in
+        // the Go generated config.
+        val json = XrayConfig.structuredProfileJson(profile)
+        assertTrue(json.contains("\"dnsServer\":\"9.9.9.9\""))
     }
 
     @Test
