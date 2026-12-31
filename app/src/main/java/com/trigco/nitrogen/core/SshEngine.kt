@@ -56,7 +56,7 @@ class SshEngine(
     private val protect: ((Socket) -> Boolean)? = null,
     /** SlowDNS: dial SSH through this local SOCKS port (the
      *  Go DNS core). 0 = dial per profile mode. */
-    private val transportSocksPort: Int = 0,
+    private val transportPort: Int = 0,
     private val onStatus: (TunnelStatus) -> Unit = {},
 ) {
     @Volatile
@@ -401,7 +401,7 @@ class SshEngine(
             ): Array<HostKey> = emptyArray()
         }
 
-    /** JSch Proxy backed by the mode dialer (or SlowDNS SOCKS). */
+    /** JSch Proxy backed by the mode dialer (or SlowDNS raw). */
     private inner class DialerProxy(
         private val index: Int,
     ) : com.jcraft.jsch.Proxy {
@@ -414,8 +414,8 @@ class SshEngine(
             timeout: Int,
         ) {
             val started = System.currentTimeMillis()
-            dialed = if (transportSocksPort > 0) {
-                dialViaTransportSocks(host, port)
+            dialed = if (transportPort > 0) {
+                dialViaTransportRaw()
             } else {
                 dialer.dial()
             }
@@ -441,55 +441,21 @@ class SshEngine(
         }
     }
 
-    /** SlowDNS: SSH stream through the Go DNS core's SOCKS. */
-    private fun dialViaTransportSocks(
-        host: String,
-        port: Int,
-    ): SshDialer.Dialed {
+    /** SlowDNS: plain TCP to the Go core's raw dnstt
+     *  forwarder. No SOCKS greeting — the provider upstream
+     *  is a fixed SSH daemon and would drop SOCKS bytes;
+     *  the SSH banner arrives as the first stream bytes. */
+    private fun dialViaTransportRaw(): SshDialer.Dialed {
         val socket = Socket()
         socket.tcpNoDelay = true
         socket.connect(
-            InetSocketAddress("127.0.0.1", transportSocksPort),
+            InetSocketAddress("127.0.0.1", transportPort),
             CONNECT_TIMEOUT_MS,
         )
-        socket.soTimeout = CONNECT_TIMEOUT_MS
-        val out = socket.outputStream
-        val input = socket.inputStream
-        out.write(byteArrayOf(0x05, 0x01, 0x00))
-        out.flush()
-        val greeting = readExact(input, 2)
-        if (greeting[1] != 0x00.toByte()) {
-            throw IllegalStateException(
-                "DNS tunnel SOCKS refused connection",
-            )
-        }
-        val hostBytes = host.toByteArray(Charsets.UTF_8)
-        out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03))
-        out.write(hostBytes.size)
-        out.write(hostBytes)
-        out.write((port ushr 8) and 0xFF)
-        out.write(port and 0xFF)
-        out.flush()
-        val reply = readExact(input, 4)
-        if (reply[1] != 0x00.toByte()) {
-            throw IllegalStateException(
-                "DNS tunnel could not reach the SSH server " +
-                    "(SlowDNS transport)",
-            )
-        }
-        when (reply[3].toInt() and 0xFF) {
-            0x01 -> readExact(input, 6)
-            0x03 -> readExact(
-                input, (readExact(input, 1)[0].toInt() and 0xFF) + 2,
-            )
-            0x04 -> readExact(input, 18)
-            else -> throw IllegalStateException(
-                "DNS tunnel SOCKS bad reply",
-            )
-        }
         socket.soTimeout = 0
         return SshDialer.Dialed(
-            socket, input, out, "slowdns",
+            socket, socket.inputStream, socket.outputStream,
+            "slowdns",
         )
     }
 

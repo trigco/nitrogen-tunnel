@@ -83,6 +83,7 @@ class SshForm(profile: TunnelProfile = TunnelProfile()) {
     var dnsDomain by mutableStateOf(profile.sshDnsDomain)
     var dnsPublicKey by mutableStateOf(profile.sshDnsPublicKey)
     var dnsResolver by mutableStateOf(profile.sshDnsResolver)
+    var dnsTransport by mutableStateOf(profile.sshDnsTransport)
     var udpgwPort by mutableStateOf(
         if (profile.sshUdpgwPort > 0) {
             profile.sshUdpgwPort.toString()
@@ -129,6 +130,7 @@ class SshForm(profile: TunnelProfile = TunnelProfile()) {
         sshDnsDomain = dnsDomain.trim(),
         sshDnsPublicKey = dnsPublicKey.trim(),
         sshDnsResolver = dnsResolver.trim(),
+        sshDnsTransport = dnsTransport,
         sshUdpgwPort = udpgwPort.toIntOrNull() ?: 0,
         sshConnections = connections,
     )
@@ -417,10 +419,11 @@ fun SshFormFields(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    "SlowDNS carries the SSH stream inside " +
-                        "your DNS tunnel. Enter that tunnel's " +
-                        "domain and public key; speed is the " +
-                        "DNS tunnel's speed.",
+                    "Provider SlowDNS (dnstt): enter the NS " +
+                        "domain exactly as given by the " +
+                        "provider and its public key. SSH " +
+                        "rides TXT DNS queries; speed is " +
+                        "SlowDNS speed.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSecondaryContainer,
                     modifier = Modifier.padding(12.dp),
@@ -428,16 +431,35 @@ fun SshFormFields(
             }
             Field(
                 form.dnsDomain, { form.dnsDomain = it },
-                "DNS tunnel domain",
+                "Provider NS domain",
             )
             Field(
                 form.dnsPublicKey, { form.dnsPublicKey = it },
-                "DNS tunnel public key (64 hex)",
+                "Provider public key (64 hex)",
             )
             Field(
                 form.dnsResolver, { form.dnsResolver = it },
-                "Resolver (optional)",
+                "Resolver (blank = 8.8.8.8)",
             )
+            Text(
+                "Resolver transport",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    com.trigco.nitrogen.model.Transport.UDP to "UDP",
+                    com.trigco.nitrogen.model.Transport.DOH to "DoH",
+                    com.trigco.nitrogen.model.Transport.DOT to "DoT",
+                ).forEach { (transport, label) ->
+                    FilterChip(
+                        selected = form.dnsTransport == transport,
+                        onClick = { form.dnsTransport = transport },
+                        label = { Text(label) },
+                    )
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Field(

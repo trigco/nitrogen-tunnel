@@ -393,6 +393,7 @@ data class DefaultSshProfile(
     val dnsDomain: String = "",
     val dnsPublicKey: String = "",
     val dnsResolver: String = "",
+    val dnsTransport: String = "UDP",
     val udpgwPort: Int = 0,
     val connections: Int = 1,
 )
@@ -674,6 +675,7 @@ object DefaultServers {
                             .put("dnsDomain", sp.dnsDomain)
                             .put("dnsPublicKey", sp.dnsPublicKey)
                             .put("dnsResolver", sp.dnsResolver)
+                            .put("dnsTransport", sp.dnsTransport)
                             .put("udpgwPort", sp.udpgwPort)
                             .put("connections", sp.connections)) }
                 })
@@ -1185,6 +1187,14 @@ object DefaultServers {
             ) {
                 continue
             }
+            val dnsTransportRaw = first(
+                "dnsTransport", "dns_transport",
+            ).trim()
+            if (com.trigco.nitrogen.core.SshConfig
+                    .parseDnsTransport(dnsTransportRaw) == null
+            ) {
+                continue // unknown transport: reject, never guess
+            }
             val proxy = d.optJSONObject("proxy")
             out += DefaultSshProfile(
                 id = first("id").ifEmpty { "ssh-$i" },
@@ -1228,6 +1238,9 @@ object DefaultServers {
                 ).trim(),
                 dnsResolver = first("dnsResolver", "dns_resolver")
                     .trim(),
+                dnsTransport = first(
+                    "dnsTransport", "dns_transport",
+                ).trim().ifEmpty { "UDP" },
                 udpgwPort = num("udpgwPort", "udpgw_port")
                     .coerceIn(0, 65535),
                 connections = num("connections")

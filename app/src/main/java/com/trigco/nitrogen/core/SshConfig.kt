@@ -1,6 +1,7 @@
 package com.trigco.nitrogen.core
 
 import com.trigco.nitrogen.model.SshMode
+import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelProfile
 import com.trigco.nitrogen.model.isValidPublicKey
 import java.security.MessageDigest
@@ -45,7 +46,7 @@ object SshConfig {
         SshMode.WS -> "WebSocket"
         SshMode.WS_TLS -> "WebSocket TLS"
         SshMode.WS_PROXY -> "WebSocket via proxy"
-        SshMode.SLOWDNS -> "SlowDNS (SSH over DNS)"
+        SshMode.SLOWDNS -> "SlowDNS (dnstt)"
     }
 
     /** Ready payload templates; [host] = SSH host. 101 first:
@@ -149,8 +150,13 @@ object SshConfig {
                 if (profile.sshDnsDomain.isBlank() ||
                     !isValidPublicKey(profile.sshDnsPublicKey.trim())
                 ) {
-                    return "SlowDNS needs your DNS tunnel " +
-                        "domain and 64-hex public key."
+                    return "SlowDNS needs the provider NS " +
+                        "domain (exactly as given) and its " +
+                        "64-hex public key."
+                }
+                if (profile.sshDnsTransport == Transport.TCP) {
+                    return "SlowDNS resolver transport must " +
+                        "be UDP, DoH or DoT."
                 }
             }
             else -> Unit
@@ -170,6 +176,52 @@ object SshConfig {
         }
         return null
     }
+
+    /** Exact Go-core config for provider SlowDNS. Pure so the
+     *  JSON contract is unit-tested: dnsttCompat wire format,
+     *  TXT only, adaptive MTU, no inherited DNS-profile
+     *  MTU/workers/records, resolver user value or 8.8.8.8. */
+    data class SlowDnsTransport(
+        val domain: String,
+        val publicKey: String,
+        val resolver: String,
+        val transport: String,
+        val recordTypes: List<String>,
+        val mtu: Int,
+        val bufferSizeKB: Int,
+        val dnsWorkers: Int,
+        val dnsttCompat: Boolean,
+        val connectTimeoutSeconds: Int,
+    )
+
+    fun slowDnsTransport(profile: TunnelProfile): SlowDnsTransport {
+        require(profile.sshDnsTransport != Transport.TCP) {
+            "SlowDNS resolver transport must be UDP, DoH or DoT."
+        }
+        return SlowDnsTransport(
+            domain = profile.sshDnsDomain.trim(),
+            publicKey = profile.sshDnsPublicKey.trim(),
+            resolver = profile.sshDnsResolver.trim()
+                .ifEmpty { "8.8.8.8" },
+            transport = profile.sshDnsTransport.name.lowercase(),
+            recordTypes = listOf("txt"),
+            mtu = 0,
+            bufferSizeKB = 0,
+            dnsWorkers = 0,
+            dnsttCompat = true,
+            connectTimeoutSeconds = 20,
+        )
+    }
+
+    /** Parse a SlowDNS resolver transport; null = unknown
+     *  (callers reject, never silently fall back). */
+    fun parseDnsTransport(raw: String): Transport? =
+        when (raw.trim().uppercase()) {
+            "", "UDP" -> Transport.UDP
+            "DOH" -> Transport.DOH
+            "DOT" -> Transport.DOT
+            else -> null
+        }
 
     fun looksLikePrivateKey(text: String): Boolean {
         val t = text.trim()

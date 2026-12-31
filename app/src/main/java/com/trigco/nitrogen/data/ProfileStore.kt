@@ -308,6 +308,7 @@ class ProfileStore(context: Context) {
             .put("sshDnsDomain", CredentialCipher.encrypt(profile.sshDnsDomain))
             .put("sshDnsPublicKey", CredentialCipher.encrypt(profile.sshDnsPublicKey))
             .put("sshDnsResolver", profile.sshDnsResolver)
+            .put("sshDnsTransport", profile.sshDnsTransport.name)
             .put("sshUdpgwPort", profile.sshUdpgwPort)
             .put("sshConnections", profile.sshConnections)
 
@@ -404,6 +405,9 @@ class ProfileStore(context: Context) {
             sshDnsDomain = CredentialCipher.decrypt(obj.optString("sshDnsDomain")),
             sshDnsPublicKey = CredentialCipher.decrypt(obj.optString("sshDnsPublicKey")),
             sshDnsResolver = obj.optString("sshDnsResolver"),
+            sshDnsTransport = com.trigco.nitrogen.core.SshConfig
+                .parseDnsTransport(obj.optString("sshDnsTransport"))
+                ?: com.trigco.nitrogen.model.Transport.UDP,
             sshUdpgwPort = obj.optInt("sshUdpgwPort", 0),
             sshConnections = obj.optInt("sshConnections", 1),
         )

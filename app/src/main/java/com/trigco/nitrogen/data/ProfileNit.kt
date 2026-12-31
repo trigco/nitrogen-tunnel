@@ -843,6 +843,7 @@ object ProfileNit {
             "sshDnsDomain" to profile.sshDnsDomain,
             "sshDnsPublicKey" to profile.sshDnsPublicKey,
             "sshDnsResolver" to profile.sshDnsResolver,
+            "sshDnsTransport" to profile.sshDnsTransport.name,
             "sshUdpgwPort" to profile.sshUdpgwPort,
             "sshConnections" to profile.sshConnections,
         )
@@ -867,7 +868,9 @@ object ProfileNit {
                 profileType = ProfileType.SSH,
                 sshMode = SshMode.entries.firstOrNull {
                     it.name.equals(str("sshMode"), ignoreCase = true)
-                } ?: SshMode.DIRECT,
+                } ?: throw NitException(
+                    "Unknown SSH mode in profile file.",
+                ),
                 sshHost = host,
                 sshPort = ((obj["sshPort"] as? Number)?.toInt() ?: 22)
                     .coerceIn(1, 65535),
@@ -888,6 +891,11 @@ object ProfileNit {
                 sshDnsDomain = str("sshDnsDomain"),
                 sshDnsPublicKey = str("sshDnsPublicKey"),
                 sshDnsResolver = str("sshDnsResolver"),
+                sshDnsTransport = com.trigco.nitrogen.core.SshConfig
+                    .parseDnsTransport(str("sshDnsTransport"))
+                    ?: throw NitException(
+                        "Unknown SlowDNS resolver transport.",
+                    ),
                 sshUdpgwPort = ((obj["sshUdpgwPort"] as? Number)
                     ?.toInt() ?: 0).coerceIn(0, 65535),
                 sshConnections = ((obj["sshConnections"] as? Number)

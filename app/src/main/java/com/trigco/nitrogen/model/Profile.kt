@@ -35,8 +35,9 @@ enum class SshMode {
     WS_TLS,
     /** WS/WS-TLS reached through HTTP proxy + payload. */
     WS_PROXY,
-    /** SSH carried by the user's own DNS tunnel profile
-     *  (SlowDNS): Go DNS core SOCKS -> SSH -> local SOCKS. */
+    /** Provider SlowDNS (original dnstt): SSH stream over a
+     *  TXT DNS tunnel to the provider's fixed SSH daemon.
+     *  NOT the Nitrogen DNS tunnel; wire-incompatible. */
     SLOWDNS,
 }
 
@@ -211,10 +212,13 @@ data class TunnelProfile(
     val sshWsHost: String = "",
     /** WebSocket path; "" = "/". */
     val sshWsPath: String = "",
-    /** SlowDNS: DNS tunnel credential carrying the SSH stream. */
+    /** SlowDNS provider NS domain + 64-hex dnstt public key. */
     val sshDnsDomain: String = "",
     val sshDnsPublicKey: String = "",
+    /** Recursive resolver; "" = 8.8.8.8. Never inherited. */
     val sshDnsResolver: String = "",
+    /** Resolver transport: UDP, DOH or DOT (TCP rejected). */
+    val sshDnsTransport: Transport = Transport.UDP,
     /** UDP gateway (badvpn-udpgw on server loopback, reached
      *  through an SSH channel); 0 = off, DNS-over-TCP only. */
     val sshUdpgwPort: Int = 0,

@@ -10,6 +10,7 @@ import com.trigco.nitrogen.core.WsOutputStream
 import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.model.ProfileType
 import com.trigco.nitrogen.model.SshMode
+import com.trigco.nitrogen.model.Transport
 import com.trigco.nitrogen.model.TunnelProfile
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -485,16 +486,73 @@ class SshNitTest {
     fun slowDnsNitRoundTrip() {
         val profile = sshProfile().copy(
             sshMode = SshMode.SLOWDNS,
-            sshDnsDomain = "v.example.com",
+            sshDnsDomain = "ns.example.com",
             sshDnsPublicKey = "b".repeat(64),
+            sshDnsTransport = Transport.DOH,
         )
         val decoded = ProfileNit.decode(
             ProfileNit.encode(profile, locked = true, password = null),
             null,
         )
         assertEquals(SshMode.SLOWDNS, decoded.sshMode)
-        assertEquals("v.example.com", decoded.sshDnsDomain)
+        assertEquals("ns.example.com", decoded.sshDnsDomain)
+        assertEquals(Transport.DOH, decoded.sshDnsTransport)
         assertTrue(decoded.hasUsableCredentials)
+    }
+}
+
+class SlowDnsTransportTest {
+    private fun slowProfile() = TunnelProfile(
+        name = "Slow", profileType = ProfileType.SSH,
+        profileSet = true, sshMode = SshMode.SLOWDNS,
+        sshHost = "ssh.example.com", sshPort = 22,
+        sshUsername = "user1", sshPassword = "secret",
+        sshDnsDomain = "ns.example.com",
+        sshDnsPublicKey = "c".repeat(64),
+        // Inherited Nitrogen DNS tuning must NOT leak in.
+        mtu = 1400, bufferSizeKb = 4096, dnsWorkers = 300,
+        recordTypes = setOf("NULL", "CAA"),
+    )
+
+    @Test
+    fun compatJsonShape() {
+        val cfg = SshConfig.slowDnsTransport(slowProfile())
+        assertTrue(cfg.dnsttCompat)
+        assertEquals(listOf("txt"), cfg.recordTypes)
+        assertEquals(0, cfg.mtu)
+        assertEquals(0, cfg.bufferSizeKB)
+        assertEquals(0, cfg.dnsWorkers)
+        assertEquals("8.8.8.8", cfg.resolver)
+        assertEquals("udp", cfg.transport)
+        assertEquals(20, cfg.connectTimeoutSeconds)
+    }
+
+    @Test
+    fun resolverAndTransportPreserved() {
+        val cfg = SshConfig.slowDnsTransport(
+            slowProfile().copy(
+                sshDnsResolver = "1.1.1.1",
+                sshDnsTransport = Transport.DOT,
+            ),
+        )
+        assertEquals("1.1.1.1", cfg.resolver)
+        assertEquals("dot", cfg.transport)
+    }
+
+    @Test
+    fun unknownTransportRejected() {
+        assertNull(SshConfig.parseDnsTransport("carrier-pigeon"))
+        assertNull(SshConfig.parseDnsTransport("tcp"))
+        assertEquals(
+            Transport.UDP, SshConfig.parseDnsTransport(""),
+        )
+        assertNotNull(
+            SshConfig.validate(
+                slowProfile().copy(
+                    sshDnsTransport = Transport.TCP,
+                ),
+            ),
+        )
     }
 }
 

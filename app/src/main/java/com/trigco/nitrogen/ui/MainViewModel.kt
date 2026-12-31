@@ -665,6 +665,7 @@ class MainViewModel(
             sshDnsDomain = template.sshDnsDomain.trim(),
             sshDnsPublicKey = template.sshDnsPublicKey.trim(),
             sshDnsResolver = template.sshDnsResolver.trim(),
+            sshDnsTransport = template.sshDnsTransport,
             sshUdpgwPort = template.sshUdpgwPort.coerceIn(0, 65535),
             sshConnections = template.sshConnections,
         )
@@ -697,6 +698,7 @@ class MainViewModel(
                 sshSni = template.sshSni.trim(),
                 sshWsHost = template.sshWsHost.trim(),
                 sshWsPath = template.sshWsPath.trim(),
+                sshDnsTransport = template.sshDnsTransport,
                 sshUdpgwPort =
                     template.sshUdpgwPort.coerceIn(0, 65535),
                 sshConnections = template.sshConnections,
@@ -726,6 +728,7 @@ class MainViewModel(
                 sshDnsDomain = template.sshDnsDomain.trim(),
                 sshDnsPublicKey = template.sshDnsPublicKey.trim(),
                 sshDnsResolver = template.sshDnsResolver.trim(),
+                sshDnsTransport = template.sshDnsTransport,
                 sshUdpgwPort =
                     template.sshUdpgwPort.coerceIn(0, 65535),
                 sshConnections = template.sshConnections,
@@ -750,7 +753,7 @@ class MainViewModel(
     ): Boolean {
         val mode = SshMode.entries.firstOrNull {
             it.name.equals(ssh.mode.trim(), ignoreCase = true)
-        } ?: SshMode.DIRECT
+        } ?: return false // unknown panel mode: reject
         val next = _profile.value.copy(
             id = "", name = ssh.name,
             domain = "", publicKey = "",
@@ -781,6 +784,9 @@ class MainViewModel(
             sshDnsDomain = ssh.dnsDomain.trim(),
             sshDnsPublicKey = ssh.dnsPublicKey.trim(),
             sshDnsResolver = ssh.dnsResolver.trim(),
+            sshDnsTransport = com.trigco.nitrogen.core.SshConfig
+                .parseDnsTransport(ssh.dnsTransport)
+                ?: return false,
             sshUdpgwPort = ssh.udpgwPort.coerceIn(0, 65535),
             sshConnections = ssh.connections,
             icon = com.trigco.nitrogen.model.ProfileIcons

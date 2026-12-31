@@ -10,12 +10,10 @@ const BASE = "https://apk.nitrogen.bond/";
 // them. The mirror now stamps the current notes on sync AND
 // on serve, so the in-app What's New can never regress.
 const WHATS_NEW = [
-  { icon: "bug", title: "SSH connect fixed",
-    body: "SSH Direct, payload and SSL/SNI modes connect again, including on older Android phones that crashed during the SSH handshake." },
-  { icon: "speed", title: "Faster SSL/SNI dial",
-    body: "SSL/SNI now races the fastest handshake variants and logs each attempt, so slow carrier paths connect sooner or fail with a clear reason." },
-  { icon: "logs", title: "Clearer SSH logs",
-    body: "Logs now show per-attempt SSH timings and the negotiated TLS details when a connection fails." },
+  { icon: "bug", title: "SlowDNS fixed (real dnstt)",
+    body: "Provider SlowDNS now speaks the real dnstt protocol: TXT only, provider NS domain + public key, UDP/DoH/DoT resolver. SSH connects through it." },
+  { icon: "logs", title: "Clearer SlowDNS logs",
+    body: "Logs show each SlowDNS stage and NXDOMAIN counts, so a wrong NS domain or blocked resolver is obvious." },
 ];
 
 async function sha256hex(buf) {

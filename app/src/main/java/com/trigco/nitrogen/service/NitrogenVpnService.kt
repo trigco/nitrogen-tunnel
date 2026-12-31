@@ -906,7 +906,7 @@ class NitrogenVpnService : VpnService() {
                 val engine = SshEngine(
                     profile = profile,
                     protect = { socket -> protect(socket) },
-                    transportSocksPort = transportPort,
+                    transportPort = transportPort,
                     onStatus = { status ->
                         handleSshStatus(generation, status)
                     },
@@ -986,38 +986,41 @@ class NitrogenVpnService : VpnService() {
     }
 
     /**
-     * SlowDNS transport: proven Go DNS core with its SOCKS on
-     * 1081 (1080 stays the SSH SOCKS tun2socks uses). Waits
-     * for the core's real connected callback; SSH then dials
-     * through it, so the SSH stream rides DNS queries.
+     * Provider SlowDNS (dnstt): Go core in dnsttCompat mode,
+     * raw TCP forwarder on 1081 (1080 stays the SSH SOCKS
+     * tun2socks uses). The provider upstream is a fixed SSH
+     * daemon, so no SOCKS handshake: SSH dials the raw port
+     * and its banner comes back through TXT queries.
      */
     private fun startSlowDnsTransport(
         profile: TunnelProfile,
         generation: Int,
     ): Int {
-        val resolvers = listOf(
-            profile.sshDnsResolver.trim(),
-        ).filter { it.isNotEmpty() }.ifEmpty {
-            profile.activeResolvers().map { it.address }
+        val cfg = SshConfig.slowDnsTransport(profile)
+        if (!profile.locked) {
+            com.trigco.nitrogen.core.AppLog.add(
+                "slowdns",
+                "stage=start transport=${cfg.transport} " +
+                    "resolver=${cfg.resolver} records=txt " +
+                    "dnsttCompat=true",
+            )
         }
-        val recordTypes = profile.recordTypes
-            .map { it.lowercase() }
-            .ifEmpty { listOf("txt") }
         val json = JSONObject().apply {
-            put("domain", profile.sshDnsDomain.trim())
-            put("publicKey", profile.sshDnsPublicKey.trim())
-            put("resolver", resolvers.firstOrNull() ?: "8.8.8.8")
-            put("resolvers", JSONArray(resolvers))
-            put("transport", "udp")
-            put("recordTypes", JSONArray(recordTypes))
-            put("mtu", profile.mtu)
-            put("bufferSizeKB", profile.bufferSizeKb)
-            put("dnsWorkers", profile.dnsWorkers)
+            put("domain", cfg.domain)
+            put("publicKey", cfg.publicKey)
+            put("resolver", cfg.resolver)
+            put("resolvers", JSONArray(listOf(cfg.resolver)))
+            put("transport", cfg.transport)
+            put("recordTypes", JSONArray(cfg.recordTypes))
+            put("mtu", cfg.mtu)
+            put("bufferSizeKB", cfg.bufferSizeKB)
+            put("dnsWorkers", cfg.dnsWorkers)
             put("smartTransport", false)
             put("quicTransport", false)
             put("smartRecord", "txt")
-            put("socksAddr", "127.0.0.1:$SLOWDNS_SOCKS_PORT")
-            put("connectTimeoutSeconds", 6)
+            put("dnsttCompat", cfg.dnsttCompat)
+            put("socksAddr", "127.0.0.1:$SLOWDNS_TRANSPORT_PORT")
+            put("connectTimeoutSeconds", cfg.connectTimeoutSeconds)
         }.toString()
         val latch = java.util.concurrent.CountDownLatch(1)
         val transportError = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -1025,6 +1028,11 @@ class NitrogenVpnService : VpnService() {
             override fun onState(
                 state: String, message: String, recordType: String,
             ) {
+                if (!profile.locked) {
+                    com.trigco.nitrogen.core.AppLog.add(
+                        "slowdns", "stage=$state $message",
+                    )
+                }
                 when (state) {
                     Mobile.StateConnected -> latch.countDown()
                     Mobile.StateError -> {
@@ -1059,7 +1067,7 @@ class NitrogenVpnService : VpnService() {
                     (transportError.get()?.let { ": $it" } ?: " (timeout)"),
             )
         }
-        return SLOWDNS_SOCKS_PORT
+        return SLOWDNS_TRANSPORT_PORT
     }
 
     private fun handleSshStatus(
@@ -1621,7 +1629,7 @@ class NitrogenVpnService : VpnService() {
         const val EXTRA_PROFILE_TYPE = "profileType"
         const val EXTRA_OVPN_PROFILE = "ovpnProfile"
         private const val NOTIFICATION_ID = 1
-        private const val SLOWDNS_SOCKS_PORT = 1081
+        private const val SLOWDNS_TRANSPORT_PORT = 1081
         private const val PREFS = "nitrogen_vpn_service"
         private const val KEY_AUTO_RESTART_AT = "auto_restart_at"
         private const val KEY_AUTO_RESTART_COUNT =
