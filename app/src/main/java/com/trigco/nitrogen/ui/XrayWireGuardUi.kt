@@ -15,6 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -1144,6 +1149,68 @@ internal fun XwPillRows(
     }
 }
 
+/** Panel-like popup selector: tap row -> M3 bottom sheet list. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun XwSheetSelect(
+    title: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onPick: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val label = options.firstOrNull { it.first == selected }?.second ?: selected
+    Surface(
+        onClick = { open = true },
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().height(56.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            Text("\u25BE", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
+        }
+    }
+    if (open) {
+        ModalBottomSheet(onDismissRequest = { open = false }) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(vertical = 8.dp))
+                options.forEach { (value, optLabel) ->
+                    val isSel = value == selected
+                    Surface(
+                        onClick = { onPick(value); open = false },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isSel) colors.secondaryContainer else colors.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                            .semantics { this.selected = isSel },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(optLabel, modifier = Modifier.weight(1f),
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium)
+                            if (isSel) Icon(NitrogenIcons.Check, null, Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun XrayFormFields(
     form: XrayForm,
@@ -1605,8 +1672,7 @@ private fun XrayManualFields(form: XrayForm) {
     XwPillRows(XRAY_PRESETS, "", 2, showCheck = false) {
         form.applyPreset(it)
     }
-    XwSectionLabel("Manual — protocol")
-    XwPillRows(XRAY_PROTOCOLS, form.protocol, 3) {
+    XwSheetSelect("Protocol", XRAY_PROTOCOLS, form.protocol) {
         form.onProtocolChange(it)
     }
     XwSectionLabel("Server")
@@ -1731,8 +1797,7 @@ private fun XrayManualFields(form: XrayForm) {
     if (form.protocol != "hysteria" &&
         !XrayConfig.isProxyProtocol(form.protocol)
     ) {
-        XwSectionLabel("Transport")
-        XwPillRows(XRAY_TRANSPORTS, form.transport, 3) { v ->
+        XwSheetSelect("Transport", XRAY_TRANSPORTS, form.transport) { v ->
             edit { form.transport = v }
         }
         when (form.transport) {
@@ -1823,8 +1888,7 @@ private fun XrayManualFields(form: XrayForm) {
                 )
             }
         }
-        XwSectionLabel("Security")
-        XwPillRows(XRAY_SECURITIES, form.security, 3) { v ->
+        XwSheetSelect("Security", XRAY_SECURITIES, form.security) { v ->
             edit { form.security = v }
         }
     }
