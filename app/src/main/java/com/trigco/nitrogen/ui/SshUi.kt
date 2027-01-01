@@ -18,7 +18,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -168,10 +167,10 @@ fun SshFormFields(
                 secretName = "SSH link",
                 identityKey = identityKey,
                 placeholder = {
-                    Text("ssh://user:pass@host:443?sni=…&mode=ssl")
+                    NitrogenText("ssh://user:pass@host:443?sni=…&mode=ssl")
                 },
                 supportingText = {
-                    Text(
+                    NitrogenText(
                         if (linkOk) {
                             "Link applied — host, port and " +
                                 "login filled below."
@@ -215,10 +214,10 @@ fun SshFormFields(
                 summaryNoun = "Key saved",
                 identityKey = identityKey,
                 placeholder = {
-                    Text("-----BEGIN OPENSSH PRIVATE KEY-----")
+                    NitrogenText("-----BEGIN OPENSSH PRIVATE KEY-----")
                 },
                 supportingText = {
-                    Text(
+                    NitrogenText(
                         when {
                             form.privateKey.isBlank() ->
                                 "Password or key — either works"
@@ -251,7 +250,7 @@ fun SshFormFields(
                 "Host key fingerprint (SHA256:…, optional pin)",
             )
         }
-        Text(
+        NitrogenText(
             "Connection mode",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
@@ -265,7 +264,7 @@ fun SshFormFields(
                 FilterChip(
                     selected = form.mode == mode,
                     onClick = { form.mode = mode },
-                    label = { Text(SshConfig.modeLabel(mode)) },
+                    label = { NitrogenText(SshConfig.modeLabel(mode)) },
                     leadingIcon = {
                         Icon(
                             when (mode) {
@@ -359,7 +358,7 @@ fun SshFormFields(
             form.mode == SshMode.PROXY_SNI ||
             form.mode == SshMode.WS_PROXY
         ) {
-            Text(
+            NitrogenText(
                 "Payload presets",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
@@ -373,22 +372,22 @@ fun SshFormFields(
                     FilterChip(
                         selected = form.payload == value,
                         onClick = { form.payload = value },
-                        label = { Text(label) },
+                        label = { NitrogenText(label) },
                     )
                 }
             }
             OutlinedTextField(
                 value = form.payload,
                 onValueChange = { form.payload = it },
-                label = { Text("Payload") },
+                label = { NitrogenText("Payload") },
                 placeholder = {
-                    Text(
+                    NitrogenText(
                         "GET / HTTP/1.1[crlf]Host: [host][crlf]" +
                             "Upgrade: websocket[crlf][crlf]",
                     )
                 },
                 supportingText = {
-                    Text(
+                    NitrogenText(
                         "[host] [port] [host_port] [sni] " +
                             "[crlf] [lf] [cr] [split] " +
                             "[delay_split] [protocol]",
@@ -432,7 +431,7 @@ fun SshFormFields(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
+                NitrogenText(
                     if (locked) {
                         "SlowDNS (dnstt): the provider NS " +
                             "domain and key stay hidden. " +
@@ -464,7 +463,7 @@ fun SshFormFields(
                 form.dnsResolver, { form.dnsResolver = it },
                 "Resolver (blank = 8.8.8.8)",
             )
-            Text(
+            NitrogenText(
                 "Resolver transport",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
@@ -479,7 +478,7 @@ fun SshFormFields(
                     FilterChip(
                         selected = form.dnsTransport == transport,
                         onClick = { form.dnsTransport = transport },
-                        label = { Text(label) },
+                        label = { NitrogenText(label) },
                     )
                 }
             }
@@ -493,7 +492,7 @@ fun SshFormFields(
                 KeyboardType.Number,
             )
         }
-        Text(
+        NitrogenText(
             "Parallel SSH connections",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
@@ -505,7 +504,7 @@ fun SshFormFields(
                     selected = form.connections == count,
                     onClick = { form.connections = count },
                     label = {
-                        Text(
+                        NitrogenText(
                             if (count == 1) {
                                 "1 (single)"
                             } else {
@@ -547,8 +546,9 @@ private fun Field(
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
-        label = { Text(label, maxLines = 1, softWrap = false) },
+        label = { NitrogenText(label, maxLines = 1, softWrap = false) },
         singleLine = true,
+        visualTransformation = BanglaVisualTransformation,
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,
         ),
@@ -598,12 +598,12 @@ fun SshSettingsSection(
                 )
             }
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "SSH",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     sshSummary(profile),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -628,7 +628,7 @@ fun SshSettingsSection(
                     seenFingerprint.isNotEmpty() &&
                     form.fingerprint.isBlank()
                 ) {
-                    Text(
+                    NitrogenText(
                         "Seen host key: $seenFingerprint — " +
                             "paste it above to pin it.",
                         style = MaterialTheme.typography.bodySmall,
@@ -636,14 +636,14 @@ fun SshSettingsSection(
                     )
                 }
                 error?.let {
-                    Text(
+                    NitrogenText(
                         it,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.error,
                     )
                 }
                 if (saved) {
-                    Text(
+                    NitrogenText(
                         "Saved. Changes apply on next connect.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.primary,

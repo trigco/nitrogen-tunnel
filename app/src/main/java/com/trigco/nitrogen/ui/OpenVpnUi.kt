@@ -24,7 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -483,7 +482,7 @@ private fun OvpnExternalFilesCard(form: OvpnForm) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.padding(16.dp),
         ) {
-            Text(
+            NitrogenText(
                 "Referenced files",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
@@ -502,12 +501,12 @@ private fun OvpnExternalFilesCard(form: OvpnForm) {
                         tint = colors.primary,
                         modifier = Modifier.size(20.dp),
                     )
-                    Text(
+                    NitrogenText(
                         name,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(
+                    NitrogenText(
                         "Included · encrypted",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -528,12 +527,12 @@ private fun OvpnExternalFilesCard(form: OvpnForm) {
                         tint = colors.error,
                         modifier = Modifier.size(20.dp),
                     )
-                    Text(
+                    NitrogenText(
                         ref.fileName,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(
+                    NitrogenText(
                         ref.directive + " · missing",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.error,
@@ -541,14 +540,14 @@ private fun OvpnExternalFilesCard(form: OvpnForm) {
                 }
             }
             form.attachError?.let {
-                Text(
+                NitrogenText(
                     it,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.error,
                 )
             }
             if (missing.isNotEmpty()) {
-                Text(
+                NitrogenText(
                     "Select them together — or pick the .zip " +
                         "your provider gave you. Files are saved " +
                         "inside the profile, encrypted.",
@@ -567,7 +566,7 @@ private fun OvpnExternalFilesCard(form: OvpnForm) {
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                     )
-                    Text(
+                    NitrogenText(
                         "  Add files",
                         fontWeight = FontWeight.Bold,
                     )
@@ -599,7 +598,7 @@ fun OvpnFormFields(
             OutlinedTextField(
                 value = form.name,
                 onValueChange = { form.name = it },
-                label = { Text("Profile name") },
+                label = { NitrogenText("Profile name") },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth(),
@@ -614,9 +613,9 @@ fun OvpnFormFields(
                 summaryNoun = "Config saved",
                 identityKey = identityKey,
                 placeholder = {
-                    Text("client\nremote server.example.com 1194\n…")
+                    NitrogenText("client\nremote server.example.com 1194\n…")
                 },
-                supportingText = { Text(form.configInfo()) },
+                supportingText = { NitrogenText(form.configInfo()) },
                 isError = form.config.isNotBlank() &&
                     !form.isConfigValid(),
                 modifier = Modifier
@@ -654,7 +653,7 @@ fun OvpnFormFields(
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
                             )
-                            Text(
+                            NitrogenText(
                                 badge,
                                 style = MaterialTheme.typography
                                     .labelMedium,
@@ -665,7 +664,7 @@ fun OvpnFormFields(
                 }
             }
         }
-        Text(
+        NitrogenText(
             "Connection mode",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
@@ -679,7 +678,7 @@ fun OvpnFormFields(
                 FilterChip(
                     selected = form.mode == mode,
                     onClick = { form.mode = mode },
-                    label = { Text(ovpnModeLabel(mode)) },
+                    label = { NitrogenText(ovpnModeLabel(mode)) },
                     leadingIcon = {
                         Icon(
                             when (mode) {
@@ -701,7 +700,7 @@ fun OvpnFormFields(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
+                NitrogenText(
                     "Proxy / payload / SNI modes need an OpenVPN " +
                         "TCP config (proto tcp). A UDP config can " +
                         "only connect Direct.",
@@ -720,7 +719,7 @@ fun OvpnFormFields(
                     value = form.proxyHost,
                     onValueChange = { form.proxyHost = it },
                     label = {
-                        Text(
+                        NitrogenText(
                             if (form.mode == OvpnMode.SSL_SNI) {
                                 "SSL proxy host (optional)"
                             } else {
@@ -737,7 +736,7 @@ fun OvpnFormFields(
                     onValueChange = {
                         form.proxyPort = it.filter { c -> c.isDigit() }
                     },
-                    label = { Text("Port") },
+                    label = { NitrogenText("Port") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Number,
@@ -754,7 +753,7 @@ fun OvpnFormFields(
                 OutlinedTextField(
                     value = form.proxyUsername,
                     onValueChange = { form.proxyUsername = it },
-                    label = { Text("Proxy user") },
+                    label = { NitrogenText("Proxy user") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.weight(1f).height(64.dp),
@@ -775,15 +774,15 @@ fun OvpnFormFields(
             OutlinedTextField(
                 value = form.payload,
                 onValueChange = { form.payload = it },
-                label = { Text("Payload (optional)") },
+                label = { NitrogenText("Payload (optional)") },
                 placeholder = {
-                    Text(
+                    NitrogenText(
                         "CONNECT [host_port] [protocol][crlf]" +
                             "Host: [host][crlf][crlf]",
                     )
                 },
                 supportingText = {
-                    Text(
+                    NitrogenText(
                         "Placeholders: [host] [port] [host_port] " +
                             "[sni] [crlf] [split] [delay_split]",
                     )
@@ -798,10 +797,10 @@ fun OvpnFormFields(
             OutlinedTextField(
                 value = form.sni,
                 onValueChange = { form.sni = it },
-                label = { Text("SNI hostname") },
-                placeholder = { Text("example.com") },
+                label = { NitrogenText("SNI hostname") },
+                placeholder = { NitrogenText("example.com") },
                 supportingText = {
-                    Text(
+                    NitrogenText(
                         "The far end must be an SSL proxy in front " +
                             "of OpenVPN TCP.",
                     )
@@ -816,7 +815,7 @@ fun OvpnFormFields(
             OutlinedTextField(
                 value = form.username,
                 onValueChange = { form.username = it },
-                label = { Text("Username") },
+                label = { NitrogenText("Username") },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.weight(1f).height(64.dp),
@@ -837,7 +836,7 @@ fun OvpnFormFields(
                 checked = form.savePassword,
                 onCheckedChange = { form.savePassword = it },
             )
-            Text(
+            NitrogenText(
                 "Save password & passphrase on this device " +
                     "(encrypted). Off = ask at connect.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -861,8 +860,8 @@ fun OvpnFormFields(
             OutlinedTextField(
                 value = form.dnsOverride,
                 onValueChange = { form.dnsOverride = it },
-                label = { Text("DNS override") },
-                placeholder = { Text("Server DNS") },
+                label = { NitrogenText("DNS override") },
+                placeholder = { NitrogenText("Server DNS") },
                 singleLine = true,
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.weight(1f).height(64.dp),
@@ -872,8 +871,8 @@ fun OvpnFormFields(
                 onValueChange = {
                     form.mtu = it.filter { c -> c.isDigit() }
                 },
-                label = { Text("MTU") },
-                placeholder = { Text("Auto") },
+                label = { NitrogenText("MTU") },
+                placeholder = { NitrogenText("Auto") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
@@ -883,7 +882,7 @@ fun OvpnFormFields(
             )
         }
         form.visibleError()?.let { error ->
-            Text(
+            NitrogenText(
                 error,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.error,
@@ -942,19 +941,19 @@ fun EngineDownloadSheet(
                     )
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         "OpenVPN engine",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold,
                     )
-                    Text(
+                    NitrogenText(
                         "Built in · no download needed",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
                 }
             }
-            Text(
+            NitrogenText(
                 "The OpenVPN core is not inside the APK, so the " +
                     "app stays small. It downloads once from " +
                     "Nitrogen's CDN, is SHA-256 verified before " +
@@ -970,14 +969,14 @@ fun EngineDownloadSheet(
                         progress = { current.fraction.coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
+                    NitrogenText(
                         "Downloading… " +
                             "${(current.fraction * 100).toInt()}%",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
                 }
-                is OpenVpnEngineManager.State.Installed -> Text(
+                is OpenVpnEngineManager.State.Installed -> NitrogenText(
                     "Engine ${current.version} is ready.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.primary,
@@ -985,7 +984,7 @@ fun EngineDownloadSheet(
                 else -> Unit
             }
             error?.let {
-                Text(
+                NitrogenText(
                     it,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.error,
@@ -1066,12 +1065,12 @@ fun EngineSettingsRow(tunnelActive: Boolean) {
                 )
             }
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "OpenVPN engine",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(
+                NitrogenText(
                     when (val current = state) {
                         is OpenVpnEngineManager.State.Installed ->
                             "Built in · version ${current.version}"
@@ -1099,7 +1098,7 @@ fun EngineSettingsRow(tunnelActive: Boolean) {
             )
         }
         error?.let {
-            Text(
+            NitrogenText(
                 it,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.error,
@@ -1146,7 +1145,7 @@ fun EngineSettingsRow(tunnelActive: Boolean) {
         if (tunnelActive &&
             state is OpenVpnEngineManager.State.Installed
         ) {
-            Text(
+            NitrogenText(
                 "Disconnect to delete the engine.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -1194,12 +1193,12 @@ fun OpenVpnSettingsSection(
                 )
             }
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "OpenVPN",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     ovpnSummary(profile),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -1221,7 +1220,7 @@ fun OpenVpnSettingsSection(
                     locked = profile.locked,
                 )
                 if (saved) {
-                    Text(
+                    NitrogenText(
                         "Saved. Changes apply on next connect.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.primary,

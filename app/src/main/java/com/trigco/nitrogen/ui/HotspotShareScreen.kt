@@ -29,7 +29,6 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -188,7 +187,7 @@ fun HotspotShareScreen(
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         "Hotspot share",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold,
@@ -196,7 +195,7 @@ fun HotspotShareScreen(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    NitrogenText(
                         "Share the tunnel with hotspot clients",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -229,7 +228,7 @@ fun HotspotShareScreen(
                         NitrogenLogoPremium(44.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 when {
                                     proxyState.running ->
                                         "Sharing via proxy"
@@ -243,7 +242,7 @@ fun HotspotShareScreen(
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
+                            NitrogenText(
                                 "Tunnel: " + when (tunnelState) {
                                     TunnelState.CONNECTED -> "connected"
                                     TunnelState.CONNECTING -> "connecting…"
@@ -261,7 +260,7 @@ fun HotspotShareScreen(
                             )
                         }
                     }
-                    Text(
+                    NitrogenText(
                         "Android hotspot traffic bypasses the VPN by " +
                             "design — clients normally get your direct " +
                             "connection. Proxy mode below routes clients " +
@@ -283,7 +282,7 @@ fun HotspotShareScreen(
                             modifier = Modifier.size(22.dp),
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(
+                        NitrogenText(
                             "Connect Nitrogen first — the proxy forwards " +
                                 "through the tunnel and refuses traffic " +
                                 "while it is off (no direct leak).",
@@ -305,7 +304,7 @@ fun HotspotShareScreen(
             HotspotCard {
                 SectionRow(NitrogenIcons.Router, "1 · Hotspot")
                 if (hotspot == null) {
-                    Text(
+                    NitrogenText(
                         "No hotspot interface detected. Turn on Wi-Fi " +
                             "hotspot (or USB tethering), then this " +
                             "screen picks it up automatically.",
@@ -314,13 +313,13 @@ fun HotspotShareScreen(
                     )
                 } else {
                     val detected = hotspot!!
-                    Text(
+                    NitrogenText(
                         "${detected.name} · ${detected.address.hostAddress} " +
                             "· subnet ${detected.subnetCidr}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                     )
-                    Text(
+                    NitrogenText(
                         "The proxy binds only to this address and only " +
                             "serves clients inside this subnet.",
                         style = MaterialTheme.typography.bodySmall,
@@ -350,7 +349,7 @@ fun HotspotShareScreen(
             // Proxy mode.
             HotspotCard {
                 SectionRow(NitrogenIcons.Share, "2 · Proxy mode (no root)")
-                Text(
+                NitrogenText(
                     "SOCKS5 + HTTP CONNECT on one port, forwarded " +
                         "through the " +
                         (when {
@@ -376,7 +375,7 @@ fun HotspotShareScreen(
                             Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
+                            NitrogenText(
                                 proxyState.endpoint,
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontFamily = FontFamily.Monospace,
@@ -385,7 +384,7 @@ fun HotspotShareScreen(
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
+                            NitrogenText(
                                 "Host ${proxyState.bindAddress} · " +
                                     "Port ${proxyState.port} · no username/" +
                                     "password · ${proxyState.activeClients} " +
@@ -462,7 +461,7 @@ fun HotspotShareScreen(
                                 modifier = Modifier.size(19.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
+                            NitrogenText(
                                 "Stop proxy",
                                 style = MaterialTheme.typography
                                     .labelLarge,
@@ -474,7 +473,7 @@ fun HotspotShareScreen(
                     }
                 } else {
                     if (proxyState.lastError.isNotBlank()) {
-                        Text(
+                        NitrogenText(
                             proxyState.lastError,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.error,
@@ -507,7 +506,7 @@ fun HotspotShareScreen(
                         },
                     )
                 }
-                Text(
+                NitrogenText(
                     "Client setup: join this hotspot, then set a proxy —\n" +
                         "• Android/iPhone Wi-Fi settings: Proxy = Manual, " +
                         "host and port above (HTTP CONNECT; covers HTTPS " +
@@ -526,7 +525,7 @@ fun HotspotShareScreen(
             HotspotCard {
                 SectionRow(NitrogenIcons.Shield, "3 · Root mode (optional)")
                 if (!rootDetected) {
-                    Text(
+                    NitrogenText(
                         "No root (su) detected on this device, so full-" +
                             "subnet routing is unavailable. Proxy mode " +
                             "above is the no-root route.",
@@ -534,7 +533,7 @@ fun HotspotShareScreen(
                         color = colors.onSurfaceVariant,
                     )
                 } else {
-                    Text(
+                    NitrogenText(
                         "Full route: iptables NAT forwards the whole " +
                             "hotspot subnet into the VPN TUN, so clients " +
                             "need no proxy setting. Rules are tagged " +
@@ -544,14 +543,14 @@ fun HotspotShareScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
-                    Text(
+                    NitrogenText(
                         "Hotspot: ${hotspot?.subnetCidr ?: "not detected"} · " +
                             "TUN: ${tunInterface ?: "VPN not up"}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Bold,
                     )
                     if (rootMessage.isNotBlank()) {
-                        Text(
+                        NitrogenText(
                             rootMessage,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -607,7 +606,7 @@ fun HotspotShareScreen(
                             },
                         )
                     }
-                    Text(
+                    NitrogenText(
                         "Best-effort: some OEM kernels/routing policies " +
                             "still keep tethered traffic off the TUN. " +
                             "If clients lose internet, remove the rules " +
@@ -636,7 +635,7 @@ fun HotspotShareScreen(
                 )
             },
             title = {
-                Text(
+                NitrogenText(
                     "Enable root routing?",
                     maxLines = 1,
                     softWrap = false,
@@ -644,7 +643,7 @@ fun HotspotShareScreen(
                 )
             },
             text = {
-                Text(
+                NitrogenText(
                     "This asks for root and adds iptables NAT rules " +
                         "routing ${hotspot?.subnetCidr} into " +
                         "${tunInterface ?: "the VPN TUN"}. " +
@@ -730,7 +729,7 @@ private fun SectionRow(
     ) {
         IconBadge(icon, size = 38.dp, shapeKey = title)
         Spacer(Modifier.width(12.dp))
-        Text(
+        NitrogenText(
             title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.ExtraBold,

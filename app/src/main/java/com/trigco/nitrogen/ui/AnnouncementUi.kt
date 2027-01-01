@@ -42,7 +42,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -363,7 +362,7 @@ private fun DeviceMessageSheet(
                             contentDescription = null,
                             modifier = Modifier.size(14.dp),
                         )
-                        Text(
+                        NitrogenText(
                             "Message for you",
                             style = MaterialTheme.typography
                                 .labelMedium,
@@ -378,13 +377,13 @@ private fun DeviceMessageSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
+                NitrogenText(
                     banglaAnnotated(msg.title),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 if (msg.body.isNotBlank()) {
-                    Text(
+                    NitrogenText(
                         banglaAnnotated(msg.body),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.onSurfaceVariant,
@@ -471,7 +470,7 @@ private fun DeviceMessageSheet(
                             }
                         },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text(banglaAnnotated("Reply…")) },
+                        placeholder = { NitrogenText(banglaAnnotated("Reply…")) },
                         shape = RoundedCornerShape(24.dp),
                         maxLines = 4,
                         textStyle = MaterialTheme.typography
@@ -495,7 +494,7 @@ private fun DeviceMessageSheet(
                             horizontal = 18.dp,
                         ),
                     ) {
-                        Text("Send", fontWeight = FontWeight.Bold)
+                        NitrogenText("Send", fontWeight = FontWeight.Bold)
                     }
                 }
                 AnimatedVisibility(
@@ -523,7 +522,7 @@ private fun DeviceMessageSheet(
                                 modifier = Modifier.size(13.dp),
                             )
                         }
-                        Text(
+                        NitrogenText(
                             banglaAnnotated("Sent"),
                             style = MaterialTheme.typography
                                 .labelLarge,
@@ -533,7 +532,7 @@ private fun DeviceMessageSheet(
                     }
                 }
                 if (reply.text.length > 400) {
-                    Text(
+                    NitrogenText(
                         "${reply.text.length}/500",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
@@ -552,7 +551,7 @@ private fun DeviceMessageSheet(
                         modifier = Modifier.height(52.dp),
                         shape = RoundedCornerShape(16.dp),
                     ) {
-                        Text(
+                        NitrogenText(
                             "Got it",
                             fontWeight = FontWeight.Bold,
                         )
@@ -564,7 +563,7 @@ private fun DeviceMessageSheet(
                             .height(52.dp),
                         shape = RoundedCornerShape(16.dp),
                     ) {
-                        Text(
+                        NitrogenText(
                             banglaAnnotated(
                                 msg.actionLabel.ifBlank { "Open" },
                             ),
@@ -586,7 +585,7 @@ private fun DeviceMessageSheet(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Got it", fontWeight = FontWeight.Bold)
+                    NitrogenText("Got it", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -637,7 +636,7 @@ private fun ReactionCell(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(emoji, fontSize = 22.sp)
+            NitrogenText(emoji, fontSize = 22.sp)
         }
     }
 }
@@ -794,7 +793,7 @@ private fun AnnouncementSheet(
                                 contentDescription = null,
                                 modifier = Modifier.size(14.dp),
                             )
-                            Text(
+                            NitrogenText(
                                 typeLabel,
                                 style = MaterialTheme.typography
                                     .labelMedium,
@@ -803,7 +802,7 @@ private fun AnnouncementSheet(
                         }
                     }
                     if (total > 1) {
-                        Text(
+                        NitrogenText(
                             "$position of $total",
                             style = MaterialTheme.typography
                                 .labelMedium,
@@ -821,13 +820,13 @@ private fun AnnouncementSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
+                NitrogenText(
                     banglaAnnotated(ann.title),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 if (ann.body.isNotBlank()) {
-                    Text(
+                    NitrogenText(
                         banglaAnnotated(ann.body),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.onSurfaceVariant,
@@ -846,7 +845,7 @@ private fun AnnouncementSheet(
                         modifier = Modifier.height(52.dp),
                         shape = RoundedCornerShape(16.dp),
                     ) {
-                        Text(
+                        NitrogenText(
                             "Got it",
                             fontWeight = FontWeight.Bold,
                         )
@@ -864,7 +863,7 @@ private fun AnnouncementSheet(
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(
+                        NitrogenText(
                             "View servers",
                             fontWeight = FontWeight.Bold,
                         )
@@ -884,7 +883,7 @@ private fun AnnouncementSheet(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Got it", fontWeight = FontWeight.Bold)
+                    NitrogenText("Got it", fontWeight = FontWeight.Bold)
                 }
             }
         }

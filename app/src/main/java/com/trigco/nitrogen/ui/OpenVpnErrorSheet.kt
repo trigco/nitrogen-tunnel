@@ -19,7 +19,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -96,7 +95,7 @@ internal fun OpenVpnErrorSheet(
                     color = colors.errorContainer,
                     contentColor = colors.onErrorContainer,
                 ) {
-                    Text(
+                    NitrogenText(
                         stage.stageEn +
                             (error.detail?.let { " · $it" } ?: ""),
                         style = MaterialTheme.typography.labelMedium,
@@ -108,7 +107,7 @@ internal fun OpenVpnErrorSheet(
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
+                NitrogenText(
                     stage.titleEn,
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onSurfaceVariant,
@@ -125,12 +124,12 @@ internal fun OpenVpnErrorSheet(
                     Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
+                    NitrogenText(
                         stage.bodyEn,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
-                    Text(
+                    NitrogenText(
                         stage.actionEn,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,

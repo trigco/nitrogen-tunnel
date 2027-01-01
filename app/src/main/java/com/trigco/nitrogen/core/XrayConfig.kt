@@ -1440,13 +1440,46 @@ object XrayConfig {
         ) {
             return "Combination needs a proxy host and port."
         }
-        if (profile.xrayOverDns &&
-            (profile.domain.isBlank() ||
-                profile.publicKey.isBlank())
-        ) {
-            return "Xray over DNS needs the DNS tunnel domain " +
-                "and public key in this profile (import a .nit " +
-                "carrying both, or turn it off)."
+        if (profile.xrayOverDns) {
+            // Underlay identity: explicit xrayDns* fields win,
+            // legacy domain/publicKey are the fallback. WS (and
+            // every TCP transport) then dials only through the
+            // DNS SOCKS pre-dialer — comboObject below.
+            val engine = profile.xrayDnsEngineNorm
+            if (engine !in setOf("nitrogen", "dnstt")) {
+                return "Unknown Xray DNS engine — choose " +
+                    "Nitrogen DNS or DNSTT."
+            }
+            val dnstt = engine == "dnstt"
+            val label = if (dnstt) "DNSTT" else "Nitrogen DNS"
+            if (profile.xrayDnsTransportNorm !in
+                setOf("udp", "doh", "dot")
+            ) {
+                return "Xray DNS resolver transport must be " +
+                    "UDP, DoH or DoT."
+            }
+            if (!dnstt &&
+                profile.xrayDnsRecordNorm != "auto" &&
+                profile.xrayDnsRecordNorm.uppercase() !in
+                com.trigco.nitrogen.model.RecordTypes.all
+                    .map { it.name }
+            ) {
+                return "Unknown Xray DNS record type."
+            }
+            val dnsDomain = profile.effectiveXrayDnsDomain
+            if (dnsDomain.isBlank() ||
+                dnsDomain.any { it.isWhitespace() }
+            ) {
+                return "Xray over $label needs the $label " +
+                    "domain."
+            }
+            if (!com.trigco.nitrogen.model.isValidPublicKey(
+                    profile.effectiveXrayDnsPublicKey,
+                )
+            ) {
+                return "Xray over $label needs the $label " +
+                    "public key (64 hex)."
+            }
         }
         val pin = profile.xrayPinnedPeerCertSha256
             .ifBlank { link.pinnedPeerCertSha256 }
@@ -1496,9 +1529,16 @@ object XrayConfig {
 
     fun summary(profile: TunnelProfile): String {
         val cfg = profile.xrayConfig.trim()
-        parseAny(cfg)?.let { return it.summary }
-        if (looksLikeJson(cfg)) return "XRAY · JSON"
-        return "XRAY"
+        val base = parseAny(cfg)?.summary
+            ?: if (looksLikeJson(cfg)) "XRAY · JSON" else "XRAY"
+        // Underlay label only; domain/key never summarised,
+        // and locked profiles keep even the engine hidden.
+        if (!profile.xrayOverDns || profile.locked) return base
+        return base + when (profile.xrayDnsEngineNorm) {
+            "dnstt" -> " · DNSTT"
+            "nitrogen" -> " · Nitrogen DNS"
+            else -> " · DNS"
+        }
     }
 
     /** Link name (#fragment / JSON tag) for import naming. */
@@ -1538,9 +1578,16 @@ object XrayConfig {
         // bypasses TUN): Go/Xray dialer DNS can fail on Android
         // for plain-proxy hosts, killing every probe leg.
         // SNI/hostHeader keep the original hostname below.
+        // Xray-over-DNS is the exception: the hostname must
+        // reach the DNS SOCKS pre-dialer unresolved (SOCKS5
+        // domain form, resolved at the tunnel far end) — a
+        // system-resolver lookup here would leak the server
+        // name outside the DNSTT/Nitrogen underlay, and the
+        // pre-dialer match is on this exact address string.
         val dialHost = runCatching {
             val h = link.host.trim().trim('[', ']')
-            if (h.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
+            if (profile.xrayOverDns ||
+                h.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
                 h.contains(':')
             ) {
                 h

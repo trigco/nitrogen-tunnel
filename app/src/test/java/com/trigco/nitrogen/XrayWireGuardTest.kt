@@ -93,6 +93,65 @@ class XrayWireGuardTest {
         )
     }
 
+    @Test
+    fun vlessWsOverDnsttRidesDnsSocksPredialer() {
+        // VLESS + WS transport + DNSTT (SlowDNS) underlay:
+        // validates, and the structured profile keeps the
+        // server hostname unresolved so the SOCKS pre-dialer
+        // resolves it at the tunnel far end (no system-DNS
+        // lookup, no direct dial).
+        val profile = TunnelProfile(
+            profileType = ProfileType.XRAY,
+            xrayConfig = "vless://" +
+                "11111111-2222-3333-4444-555555555555" +
+                "@cdn.example.com:443?type=ws&security=tls" +
+                "&sni=cdn.example.com&host=cdn.example.com" +
+                "&path=%2Fws",
+            xrayCombo = "direct",
+            xrayOverDns = true,
+            xrayDnsEngine = "dnstt",
+            xrayDnsDomain = "ns.example.com",
+            xrayDnsPublicKey = "a".repeat(64),
+            xrayDnsResolver = "",
+            xrayDnsTransport = "udp",
+            xrayDnsRecord = "txt",
+            profileSet = true,
+        )
+        assertNull(XrayConfig.validate(profile))
+        val json = XrayConfig.structuredProfileJson(profile)
+        assertTrue(json.contains("\"transport\":\"ws\""))
+        assertTrue(
+            json.contains("\"address\":\"cdn.example.com\""),
+        )
+        assertTrue(json.contains("\"mode\":\"socks5\""))
+        assertTrue(json.contains("\"proxyPort\":1081"))
+        assertTrue(json.contains("\"comboVia\":\"predialer\""))
+        // Summary names the engine, never the NS domain/key.
+        val summary = XrayConfig.summary(profile)
+        assertTrue(summary.contains("DNSTT"))
+        assertTrue(!summary.contains("ns.example.com"))
+        // Missing DNSTT key / Nitrogen domain name the engine.
+        assertTrue(
+            XrayConfig.validate(
+                profile.copy(xrayDnsPublicKey = ""),
+            )!!.contains("DNSTT public key"),
+        )
+        assertTrue(
+            XrayConfig.validate(
+                profile.copy(
+                    xrayDnsEngine = "nitrogen",
+                    xrayDnsDomain = "",
+                ),
+            )!!.contains("Nitrogen DNS domain"),
+        )
+        // TCP resolver transport is rejected for both engines.
+        assertTrue(
+            XrayConfig.validate(
+                profile.copy(xrayDnsTransport = "tcp"),
+            )!!.contains("UDP, DoH or DoT"),
+        )
+    }
+
     private val wgConf = """
         [Interface]
         PrivateKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=

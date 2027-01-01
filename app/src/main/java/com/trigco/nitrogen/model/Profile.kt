@@ -278,6 +278,24 @@ data class TunnelProfile(
     val xrayExpectStatus: Int = 0,
     /** Xray-over-DNS: chain outbound through the DNS tunnel SOCKS. */
     val xrayOverDns: Boolean = false,
+    /** DNS underlay engine: "nitrogen" (Nitrogen DNS tunnel) or
+     *  "dnstt" (SlowDNS/dnstt, TXT only). Unknown values refuse
+     *  at validate/connect, never silently downgrade. */
+    val xrayDnsEngine: String = "nitrogen",
+    /** Underlay NS domain; "" = fall back to [domain] (legacy
+     *  profiles that carried the tunnel identity there). */
+    val xrayDnsDomain: String = "",
+    /** Underlay server public key (64 hex); "" = [publicKey]. */
+    val xrayDnsPublicKey: String = "",
+    /** Recursive resolver; "" = auto (DNSTT: 8.8.8.8; Nitrogen:
+     *  [resolver] + selected-resolver rotation). */
+    val xrayDnsResolver: String = "",
+    /** Resolver transport: "udp" | "doh" | "dot" (TCP rejected). */
+    val xrayDnsTransport: String = "udp",
+    /** Nitrogen record type: "auto" (= [recordTypes]) or one
+     *  record name ("txt", "null", "cname", "caa", "https",
+     *  "tlsa", …). DNSTT always forces TXT. */
+    val xrayDnsRecord: String = "auto",
     /** Non-secret locked overrides (editable when locked). */
     val xraySni: String = "",
     val xrayWsHost: String = "",
@@ -398,6 +416,23 @@ data class TunnelProfile(
         }
         return selected.sortedByDescending { it.address == resolver }
     }
+
+    /** Canonical Xray-over-DNS engine ("nitrogen" when blank). */
+    val xrayDnsEngineNorm: String
+        get() = xrayDnsEngine.trim().lowercase()
+            .ifEmpty { "nitrogen" }
+    val xrayDnsTransportNorm: String
+        get() = xrayDnsTransport.trim().lowercase()
+            .ifEmpty { "udp" }
+    val xrayDnsRecordNorm: String
+        get() = xrayDnsRecord.trim().lowercase()
+            .ifEmpty { "auto" }
+    /** Effective underlay domain: explicit field, else legacy. */
+    val effectiveXrayDnsDomain: String
+        get() = xrayDnsDomain.trim().ifBlank { domain.trim() }
+    val effectiveXrayDnsPublicKey: String
+        get() = xrayDnsPublicKey.trim()
+            .ifBlank { publicKey.trim() }
 }
 
 /** MTU setting values: [MTU_AUTO] plus the fixed caps the UI offers. */
@@ -701,6 +736,22 @@ fun TunnelProfile.mergeLockedEdit(
         xrayPayload = keepRaw(edited.xrayPayload, xrayPayload),
         xrayExpectStatus = edited.xrayExpectStatus,
         xrayOverDns = edited.xrayOverDns,
+        // Blank hidden fields keep stored values (locked rule
+        // above); engine/transport/record are non-secret
+        // options, domain/key follow the same blank-keep rule
+        // as the proxy host so a locked form cannot wipe them.
+        xrayDnsEngine = keep(edited.xrayDnsEngine, xrayDnsEngine),
+        xrayDnsDomain = keep(edited.xrayDnsDomain, xrayDnsDomain),
+        xrayDnsPublicKey = keep(
+            edited.xrayDnsPublicKey, xrayDnsPublicKey,
+        ),
+        xrayDnsResolver = keep(
+            edited.xrayDnsResolver, xrayDnsResolver,
+        ),
+        xrayDnsTransport = keep(
+            edited.xrayDnsTransport, xrayDnsTransport,
+        ),
+        xrayDnsRecord = keep(edited.xrayDnsRecord, xrayDnsRecord),
         xraySni = keep(edited.xraySni, xraySni),
         xrayWsHost = keep(edited.xrayWsHost, xrayWsHost),
         xrayWsPath = keep(edited.xrayWsPath, xrayWsPath),
@@ -766,6 +817,9 @@ fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile {
         xrayProxyUsername = "", xrayProxyPassword = "",
         xrayProxyTls = false, xrayPayload = "",
         xrayExpectStatus = 0, xrayOverDns = false,
+        xrayDnsEngine = "nitrogen", xrayDnsDomain = "",
+        xrayDnsPublicKey = "", xrayDnsResolver = "",
+        xrayDnsTransport = "udp", xrayDnsRecord = "auto",
         xraySni = "", xrayWsHost = "", xrayWsPath = "",
         xrayPinnedPeerCertSha256 = "",
         xrayVerifyPeerCertByName = "",
@@ -788,6 +842,39 @@ fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile {
             .copy(
                 domain = if (xrayOverDns) domain else "",
                 publicKey = if (xrayOverDns) publicKey else "",
+                // Underlay identity/options live only while
+                // Xray-over-DNS is on; off = cleared to
+                // defaults so no stale domain/key rides along.
+                xrayDnsEngine = if (xrayOverDns) {
+                    xrayDnsEngine
+                } else {
+                    "nitrogen"
+                },
+                xrayDnsDomain = if (xrayOverDns) {
+                    xrayDnsDomain
+                } else {
+                    ""
+                },
+                xrayDnsPublicKey = if (xrayOverDns) {
+                    xrayDnsPublicKey
+                } else {
+                    ""
+                },
+                xrayDnsResolver = if (xrayOverDns) {
+                    xrayDnsResolver
+                } else {
+                    ""
+                },
+                xrayDnsTransport = if (xrayOverDns) {
+                    xrayDnsTransport
+                } else {
+                    "udp"
+                },
+                xrayDnsRecord = if (xrayOverDns) {
+                    xrayDnsRecord
+                } else {
+                    "auto"
+                },
                 smartTransport = false, quicTransport = false,
             )
         ProfileType.WIREGUARD ->

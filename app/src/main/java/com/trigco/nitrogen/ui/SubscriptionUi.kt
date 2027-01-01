@@ -22,7 +22,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -182,14 +181,14 @@ fun SubscriptionCard(
                     )
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    NitrogenText(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = content.copy(alpha = 0.82f),
@@ -275,12 +274,12 @@ fun AccessBlockedSheet(
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
+                NitrogenText(
                     "Access blocked",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     subscription.reason.ifBlank {
                         "Your provider has blocked this device. " +
                             "Servers are unavailable until the " +
@@ -295,7 +294,7 @@ fun AccessBlockedSheet(
                         color = colors.errorContainer,
                         contentColor = colors.onErrorContainer,
                     ) {
-                        Text(
+                        NitrogenText(
                             "Blocked until " +
                                 formatSubDate(subscription.banExpiry),
                             style = MaterialTheme.typography.labelLarge,
@@ -323,14 +322,14 @@ fun AccessBlockedSheet(
                             Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 "Device code",
                                 style = MaterialTheme.typography
                                     .labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.onSurfaceVariant,
                             )
-                            Text(
+                            NitrogenText(
                                 deviceCode.take(16) + "…",
                                 style = MaterialTheme.typography
                                     .titleSmall,
@@ -355,14 +354,14 @@ fun AccessBlockedSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
+                            NitrogenText(
                                 "Copy",
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                     }
                 }
-                Text(
+                NitrogenText(
                     "Quote this device code when you contact " +
                         "your provider.",
                     style = MaterialTheme.typography.bodySmall,
@@ -376,7 +375,7 @@ fun AccessBlockedSheet(
                     .height(52.dp),
                 shape = RoundedCornerShape(16.dp),
             ) {
-                Text("Got it", fontWeight = FontWeight.Bold)
+                NitrogenText("Got it", fontWeight = FontWeight.Bold)
             }
         }
     }

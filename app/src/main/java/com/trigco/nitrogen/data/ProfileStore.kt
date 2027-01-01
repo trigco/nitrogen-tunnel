@@ -352,6 +352,18 @@ class ProfileStore(context: Context) {
             .put("xrayPayload", CredentialCipher.encrypt(profile.xrayPayload))
             .put("xrayExpectStatus", profile.xrayExpectStatus)
             .put("xrayOverDns", profile.xrayOverDns)
+            .put("xrayDnsEngine", profile.xrayDnsEngine)
+            .put(
+                "xrayDnsDomain",
+                CredentialCipher.encrypt(profile.xrayDnsDomain),
+            )
+            .put(
+                "xrayDnsPublicKey",
+                CredentialCipher.encrypt(profile.xrayDnsPublicKey),
+            )
+            .put("xrayDnsResolver", profile.xrayDnsResolver)
+            .put("xrayDnsTransport", profile.xrayDnsTransport)
+            .put("xrayDnsRecord", profile.xrayDnsRecord)
             .put("xraySni", CredentialCipher.encrypt(profile.xraySni))
             .put("xrayWsHost", CredentialCipher.encrypt(profile.xrayWsHost))
             .put("xrayWsPath", profile.xrayWsPath)
@@ -528,6 +540,30 @@ class ProfileStore(context: Context) {
             xrayPayload = CredentialCipher.decrypt(obj.optString("xrayPayload")),
             xrayExpectStatus = obj.optInt("xrayExpectStatus", 0),
             xrayOverDns = obj.optBoolean("xrayOverDns", false),
+            xrayDnsEngine = obj.optString("xrayDnsEngine")
+                .trim().lowercase().ifEmpty { "nitrogen" },
+            xrayDnsDomain = CredentialCipher.decrypt(
+                obj.optString("xrayDnsDomain"),
+            ),
+            xrayDnsPublicKey = CredentialCipher.decrypt(
+                obj.optString("xrayDnsPublicKey"),
+            ),
+            xrayDnsResolver = obj.optString("xrayDnsResolver"),
+            // Legacy over-DNS profiles rode profile.transport;
+            // keep that choice when the new field is absent.
+            xrayDnsTransport = obj.optString("xrayDnsTransport")
+                .trim().lowercase().ifEmpty {
+                    if (obj.optBoolean("xrayOverDns", false)) {
+                        obj.optString("transport").trim()
+                            .lowercase()
+                            .takeIf { it in setOf("udp", "doh", "dot") }
+                            ?: "udp"
+                    } else {
+                        "udp"
+                    }
+                },
+            xrayDnsRecord = obj.optString("xrayDnsRecord")
+                .trim().lowercase().ifEmpty { "auto" },
             xraySni = CredentialCipher.decrypt(obj.optString("xraySni")),
             xrayWsHost = CredentialCipher.decrypt(obj.optString("xrayWsHost")),
             xrayWsPath = obj.optString("xrayWsPath"),

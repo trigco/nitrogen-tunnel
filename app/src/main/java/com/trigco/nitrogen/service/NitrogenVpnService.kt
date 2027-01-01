@@ -1472,23 +1472,117 @@ class NitrogenVpnService : VpnService() {
         }, "xray-core").apply { isDaemon = true }.start()
     }
 
+    /**
+     * Xray-over-DNS underlay: start the Go DNS core as a SOCKS
+     * transport on SLOWDNS_TRANSPORT_PORT; Xray's pre-dialer
+     * (combo socks5, XrayConfig.comboObject) then dials the
+     * server — WS included — only through it. Two engines:
+     * "dnstt" mirrors startSlowDnsCore exactly (TXT forced,
+     * adaptive MTU, dnsttCompat), "nitrogen" is the Nitrogen
+     * DNS tunnel with the profile's resolver/record choices.
+     * Domain/key come from xrayDns* with legacy domain/
+     * publicKey fallback. Nothing secret is logged; Go error
+     * text goes through Redact before it can surface.
+     */
     private fun startDnsTransportForXray(profile: TunnelProfile, generation: Int) {
-        if (profile.domain.isBlank() || profile.publicKey.isBlank()) {
+        val engine = profile.xrayDnsEngineNorm
+        if (engine !in setOf("nitrogen", "dnstt")) {
             throw IllegalStateException(
-                "Xray-over-DNS needs the DNS tunnel domain and public key in this profile.")
+                "Unknown Xray DNS engine. " +
+                    "Choose Nitrogen DNS or DNSTT.")
+        }
+        val dnstt = engine == "dnstt"
+        val label = if (dnstt) "DNSTT" else "Nitrogen DNS"
+        val domain = profile.effectiveXrayDnsDomain
+        val publicKey = profile.effectiveXrayDnsPublicKey
+        if (domain.isBlank() || domain.any { it.isWhitespace() }) {
+            throw IllegalStateException(
+                "Xray over $label needs the $label domain.")
+        }
+        if (publicKey.isBlank()) {
+            throw IllegalStateException(
+                "Xray over $label needs the $label public key.")
+        }
+        val transport = profile.xrayDnsTransportNorm
+        if (transport !in setOf("udp", "doh", "dot")) {
+            throw IllegalStateException(
+                "Xray DNS resolver transport must be " +
+                    "UDP, DoH or DoT.")
+        }
+        val record = profile.xrayDnsRecordNorm
+        if (!dnstt && record != "auto" &&
+            record.uppercase() !in
+            com.trigco.nitrogen.model.RecordTypes.all
+                .map { it.name }
+        ) {
+            throw IllegalStateException(
+                "Unknown Xray DNS record type.")
+        }
+        val explicitResolver = profile.xrayDnsResolver.trim()
+        // DNSTT: blank resolver = 8.8.8.8, never inherited.
+        // Nitrogen: blank = profile resolver + rotation;
+        // explicit = that resolver alone.
+        val resolver: String
+        val resolvers: List<String>
+        when {
+            explicitResolver.isNotEmpty() -> {
+                resolver = explicitResolver
+                resolvers = listOf(explicitResolver)
+            }
+            dnstt -> {
+                resolver = "8.8.8.8"
+                resolvers = listOf(resolver)
+            }
+            else -> {
+                resolver = profile.resolver
+                resolvers = profile.activeResolvers()
+                    .map { it.address }
+            }
         }
         val json = JSONObject().apply {
-            put("domain", profile.domain)
-            put("publicKey", profile.publicKey)
-            put("resolver", profile.resolver)
-            put("resolvers", JSONArray(profile.activeResolvers().map { it.address }))
-            put("transport", profile.transport.name.lowercase())
-            put("recordTypes", JSONArray(profile.recordTypes.map { it.lowercase() }))
-            put("mtu", profile.mtu)
-            put("bufferSizeKB", profile.bufferSizeKb)
-            put("dnsWorkers", profile.dnsWorkers)
+            put("domain", domain)
+            put("publicKey", publicKey)
+            put("resolver", resolver)
+            put("resolvers", JSONArray(resolvers))
+            put("transport", transport)
+            put(
+                "recordTypes",
+                JSONArray(
+                    when {
+                        // dnstt wire format is TXT-only.
+                        dnstt -> listOf("txt")
+                        record == "auto" -> profile.recordTypes
+                            .map { it.lowercase() }
+                        else -> listOf(record)
+                    },
+                ),
+            )
+            if (dnstt) {
+                // Mirror startSlowDnsCore: adaptive MTU and
+                // proven dnstt timing, no Nitrogen extras.
+                put("mtu", 0)
+                put("bufferSizeKB", 0)
+                put("dnsWorkers", 0)
+                put("smartTransport", false)
+                put("quicTransport", false)
+                put("smartRecord", "txt")
+                put("dnsttCompat", true)
+                put("connectTimeoutSeconds", 20)
+            } else {
+                put("mtu", profile.mtu)
+                put("bufferSizeKB", profile.bufferSizeKb)
+                put("dnsWorkers", profile.dnsWorkers)
+                put("smartTransport", profile.smartTransport)
+                put("quicTransport", profile.quicTransport)
+                put(
+                    "smartRecord",
+                    profile.smartRecord.trim().lowercase()
+                        .ifEmpty { "txt" },
+                )
+                put("dnsttCompat", false)
+                put("connectTimeoutSeconds", 30)
+            }
             put("socksAddr", "127.0.0.1:$SLOWDNS_TRANSPORT_PORT")
-            put("connectTimeoutSeconds", 30)
         }.toString()
         val latch = java.util.concurrent.CountDownLatch(1)
         val error = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -1511,7 +1605,14 @@ class NitrogenVpnService : VpnService() {
             slowDnsActive = false
             try { Mobile.stop() } catch (_: Exception) {}
             throw IllegalStateException(
-                "DNS transport failed" + (error.get()?.let { ": $it" } ?: " (timeout)"))
+                Redact.safeMessage(
+                    profile,
+                    "$label transport failed" +
+                        (error.get()?.let { ": $it" }
+                            ?: " (timeout)"),
+                    "xray dns transport",
+                ),
+            )
         }
     }
 

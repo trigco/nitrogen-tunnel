@@ -147,7 +147,6 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.WindowInsets
@@ -190,10 +189,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -254,7 +251,6 @@ import com.trigco.nitrogen.data.XraySubscriptionStore
 import android.widget.Toast
 import com.trigco.nitrogen.service.NitrogenTileService
 import com.trigco.nitrogen.service.NitrogenVpnService
-import com.trigco.nitrogen.ui.theme.BalooDa2FontFamily
 import com.trigco.nitrogen.ui.theme.ColorPreset
 import com.trigco.nitrogen.ui.theme.HeroGradient
 import com.trigco.nitrogen.ui.theme.HeroPattern
@@ -726,7 +722,7 @@ private fun NitrogenSearchBar(
                 expanded = false,
                 onExpandedChange = { },
                 placeholder = {
-                    Text(
+                    NitrogenText(
                         placeholder,
                         maxLines = 1,
                         softWrap = false,
@@ -765,7 +761,7 @@ private fun NitrogenSearchBar(
 /** Single-line pill label: never wraps, ellipsizes instead. */
 @Composable
 private fun PillLabel(text: String) {
-    Text(
+    NitrogenText(
         text,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.Bold,
@@ -996,7 +992,7 @@ private fun MetaChip(icon: ImageVector?, text: String, index: Int = 0) {
                 }
                 Spacer(Modifier.width(8.dp))
             }
-            Text(
+            NitrogenText(
                 text,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.ExtraBold,
@@ -1133,7 +1129,7 @@ internal fun ExpressiveSegmented(
                                 }
                             }
                         }
-                        Text(
+                        NitrogenText(
                             label,
                             style = if (compact) {
                                 MaterialTheme.typography.labelMedium
@@ -1227,7 +1223,7 @@ private fun NitrogenSnackbarHost(hostState: SnackbarHostState) {
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Text(
+                NitrogenText(
                     message,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
@@ -1237,7 +1233,7 @@ private fun NitrogenSnackbarHost(hostState: SnackbarHostState) {
                 )
                 data.visuals.actionLabel?.let { action ->
                     TextButton(onClick = { data.performAction() }) {
-                        Text(
+                        NitrogenText(
                             action,
                             color = colors.inversePrimary,
                             fontWeight = FontWeight.ExtraBold,
@@ -2760,7 +2756,7 @@ private fun SheetNavBar(
                             }
                         }
                         Spacer(Modifier.height(3.dp))
-                        Text(
+                        NitrogenText(
                             label,
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
@@ -2810,7 +2806,7 @@ private fun LockedNotice(text: String) {
         ) {
             IconBadge(NitrogenIcons.Lock)
             Spacer(Modifier.width(14.dp))
-            Text(
+            NitrogenText(
                 text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
@@ -2837,7 +2833,7 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             IconBadge(icon, size = 52.dp, shapeKey = title)
-            Text(
+            NitrogenText(
                 title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.ExtraBold,
@@ -2845,7 +2841,7 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 body,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -2861,34 +2857,6 @@ private fun EmptyState(icon: ImageVector, title: String, body: String) {
  * ate half the Records screen before the first tile; this keeps
  * the header to one row on every tab.
  */
-/**
- * Bangla runs (Bengali block U+0980–09FF plus ZWJ/ZWNJ joiners)
- * in Baloo Da 2; every other character keeps the ambient font.
- */
-internal fun banglaAnnotated(text: String): AnnotatedString =
-    buildAnnotatedString {
-        var i = 0
-        while (i < text.length) {
-            val bangla = text[i] in '\u0980'..'\u09FF' ||
-                text[i] == '\u200C' || text[i] == '\u200D'
-            var j = i + 1
-            while (j < text.length) {
-                val b = text[j] in '\u0980'..'\u09FF' ||
-                    text[j] == '\u200C' || text[j] == '\u200D'
-                if (b != bangla) break
-                j++
-            }
-            if (bangla) {
-                withStyle(SpanStyle(fontFamily = BalooDa2FontFamily)) {
-                    append(text.substring(i, j))
-                }
-            } else {
-                append(text.substring(i, j))
-            }
-            i = j
-        }
-    }
-
 /**
  * Note HTML with Bangla typography injected: Baloo Da 2 via a
  * unicode-range @font-face (only Bangla runs use it), Latin falls
@@ -3540,7 +3508,7 @@ private fun ImportModeChoice(
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
+        NitrogenText(
             "Save as",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
@@ -3550,7 +3518,7 @@ private fun ImportModeChoice(
             FilterChip(
                 selected = !replaceCurrent,
                 onClick = { onChange(false) },
-                label = { Text("New profile") },
+                label = { NitrogenText("New profile") },
                 leadingIcon = {
                     Icon(NitrogenIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 },
@@ -3558,13 +3526,13 @@ private fun ImportModeChoice(
             FilterChip(
                 selected = replaceCurrent,
                 onClick = { onChange(true) },
-                label = { Text("Replace current") },
+                label = { NitrogenText("Replace current") },
                 leadingIcon = {
                     Icon(NitrogenIcons.Swap, contentDescription = null, modifier = Modifier.size(18.dp))
                 },
             )
         }
-        Text(
+        NitrogenText(
             if (replaceCurrent) {
                 "Replaces the active profile and disconnects if connected."
             } else {
@@ -3960,7 +3928,7 @@ private fun ImportProfileSheet(
             ) {
                 NitrogenLogoPremium(52.dp)
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         when (phase) {
                             is ImportPhase.Success -> "Profile imported"
                             is ImportPhase.Failed -> "Couldn't import"
@@ -3972,7 +3940,7 @@ private fun ImportProfileSheet(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    NitrogenText(
                         when (val p = phase) {
                             is ImportPhase.Ovpn ->
                                 "OpenVPN config — check mode and " +
@@ -4016,7 +3984,7 @@ private fun ImportProfileSheet(
                 }
             }
             if (PendingNitImport.waiting > 0) {
-                Text(
+                NitrogenText(
                     "${PendingNitImport.waiting} more profile" +
                         if (PendingNitImport.waiting == 1) {
                             " waiting after this one"
@@ -4061,7 +4029,7 @@ private fun ImportProfileSheet(
                                         Arrangement.spacedBy(14.dp),
                                 ) {
                                     MorphingLoadingIndicator(size = 46.dp)
-                                    Text(
+                                    NitrogenText(
                                         (current as? ImportPhase.Busy)
                                             ?.message
                                             ?: "Reading profile file…",
@@ -4080,9 +4048,9 @@ private fun ImportProfileSheet(
                                         customName = it.take(60)
                                         customNameEdited = true
                                     },
-                                    label = { Text("Profile name") },
+                                    label = { NitrogenText("Profile name") },
                                     placeholder = {
-                                        Text("Keep the profile's own name")
+                                        NitrogenText("Keep the profile's own name")
                                     },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
@@ -4093,13 +4061,13 @@ private fun ImportProfileSheet(
                                 )
                             }
                             is ImportPhase.OvpnChoice -> {
-                                Text(
+                                NitrogenText(
                                     "Choose a config",
                                     style = MaterialTheme.typography
                                         .titleMedium,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                Text(
+                                NitrogenText(
                                     "Referenced files (ca, key, " +
                                         "ta.key, p12) are included " +
                                         "automatically.",
@@ -4137,7 +4105,7 @@ private fun ImportProfileSheet(
                                                 contentDescription = null,
                                                 tint = colors.primary,
                                             )
-                                            Text(
+                                            NitrogenText(
                                                 name.substringAfterLast('/'),
                                                 style = MaterialTheme
                                                     .typography.bodyLarge,
@@ -4177,7 +4145,7 @@ private fun ImportProfileSheet(
                                         showConfig = false,
                                     )
                                     form.error?.let {
-                                        Text(
+                                        NitrogenText(
                                             it,
                                             style = MaterialTheme
                                                 .typography.bodyMedium,
@@ -4220,7 +4188,7 @@ private fun ImportProfileSheet(
                                     )
                                 }
                                 textError?.let {
-                                    Text(
+                                    NitrogenText(
                                         it,
                                         style = MaterialTheme
                                             .typography.bodyMedium,
@@ -4262,7 +4230,7 @@ private fun ImportProfileSheet(
                                     )
                                 }
                                 textError?.let {
-                                    Text(
+                                    NitrogenText(
                                         it,
                                         style = MaterialTheme
                                             .typography.bodyMedium,
@@ -4284,9 +4252,9 @@ private fun ImportProfileSheet(
                                         customName = it.take(60)
                                         customNameEdited = true
                                     },
-                                    label = { Text("Profile name") },
+                                    label = { NitrogenText("Profile name") },
                                     placeholder = {
-                                        Text("Keep the profile's own name")
+                                        NitrogenText("Keep the profile's own name")
                                     },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
@@ -4306,7 +4274,7 @@ private fun ImportProfileSheet(
                                     identityKey = event.id,
                                     isError = passwordError != null,
                                     supportingText = passwordError?.let {
-                                        { Text(it) }
+                                        { NitrogenText(it) }
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -4324,7 +4292,7 @@ private fun ImportProfileSheet(
                                 }
                             }
                             is ImportPhase.Failed -> {
-                                Text(
+                                NitrogenText(
                                     current.message,
                                     style = MaterialTheme.typography
                                         .bodyLarge,
@@ -4388,7 +4356,7 @@ private fun ScreenHeader(title: String, subtitle: String) {
         NitrogenLogoPremium(42.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            NitrogenText(
                 title,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.ExtraBold,
@@ -4396,7 +4364,7 @@ private fun ScreenHeader(title: String, subtitle: String) {
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4414,7 +4382,7 @@ private fun SectionTitle(title: String, action: (@Composable () -> Unit)? = null
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
+        NitrogenText(
             title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
@@ -4472,7 +4440,7 @@ private fun StatusPill(state: TunnelState) {
                 },
                 label = "statusLabel",
             ) { text ->
-                Text(
+                NitrogenText(
                     text,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
@@ -4719,7 +4687,7 @@ private fun HomeScreen(
                         NitrogenLogoPremium(40.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 "Nitrogen Tunnel",
                                 style = MaterialTheme.typography
                                     .titleLarge.copy(fontSize = 19.sp),
@@ -4730,7 +4698,7 @@ private fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (!configured) {
-                                Text(
+                                NitrogenText(
                                     "No profile yet · set one up to connect",
                                     style = MaterialTheme.typography
                                         .bodySmall,
@@ -4740,7 +4708,7 @@ private fun HomeScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             } else if (locked) {
-                                Text(
+                                NitrogenText(
                                     "Locked profile · details hidden",
                                     style = MaterialTheme.typography
                                         .bodySmall,
@@ -4790,7 +4758,7 @@ private fun HomeScreen(
                                         colors.primary,
                                 ),
                             label = {
-                                Text(
+                                NitrogenText(
                                     "Servers",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -4833,7 +4801,7 @@ private fun HomeScreen(
                                         colors.primary,
                                 ),
                             label = {
-                                Text(
+                                NitrogenText(
                                     "My Profiles",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -4851,7 +4819,7 @@ private fun HomeScreen(
                     }
                     if (!configured) {
                         Spacer(Modifier.height(8.dp))
-                        Text(
+                        NitrogenText(
                             "Tap Servers and pick a country — " +
                                 "no setup needed.",
                             style = MaterialTheme.typography.bodySmall,
@@ -4972,7 +4940,7 @@ private fun HomeScreen(
                                 }
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(
+                                    NitrogenText(
                                         profile.name,
                                         style = MaterialTheme
                                             .typography.titleSmall,
@@ -4982,7 +4950,7 @@ private fun HomeScreen(
                                         overflow =
                                             TextOverflow.Ellipsis,
                                     )
-                                    Text(
+                                    NitrogenText(
                                         if (profile.serverProfileId ==
                                             "default-ovpn"
                                         ) {
@@ -5056,7 +5024,7 @@ private fun HomeScreen(
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text(
+                                NitrogenText(
                                     "Update v${availableUpdate.version} available",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
@@ -5089,7 +5057,7 @@ private fun HomeScreen(
                         },
                         label = "homeHeadline",
                     ) { text ->
-                        Text(
+                        NitrogenText(
                             text,
                             // Emphasized display type for the hero state.
                             style = MaterialTheme.typography.displaySmall,
@@ -5101,7 +5069,7 @@ private fun HomeScreen(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(
+                    NitrogenText(
                         when {
                             !configured ->
                                 "Add a profile — DNS, OpenVPN, " +
@@ -5157,7 +5125,7 @@ private fun HomeScreen(
                             onClick = onAddProfile,
                         )
                         Spacer(Modifier.height(10.dp))
-                        Text(
+                        NitrogenText(
                             "DNS · OpenVPN · SSH · Xray · WireGuard",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
@@ -5516,7 +5484,7 @@ private fun HomeScreen(
                     IconBadge(NitrogenIcons.Router)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
+                        NitrogenText(
                             "Hotspot share",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
@@ -5524,7 +5492,7 @@ private fun HomeScreen(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        NitrogenText(
                             "Share the tunnel with hotspot " +
                                 "clients via proxy (or root NAT) " +
                                 "— every profile type.",
@@ -5574,7 +5542,7 @@ private fun HomeScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 if (profile.recordTypes.isEmpty()) {
-                    Text(
+                    NitrogenText(
                         "None selected — pick at least one in the Records tab.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.error,
@@ -5610,7 +5578,7 @@ private fun HomeScreen(
                                         selectedBorderWidth = 1.dp,
                                     ),
                                 label = {
-                                    Text(
+                                    NitrogenText(
                                         name,
                                         style = MaterialTheme
                                             .typography.labelLarge,
@@ -5687,7 +5655,7 @@ private fun DiagSessionRow(
                 ),
         )
         Spacer(Modifier.width(10.dp))
-        Text(
+        NitrogenText(
             session.record.ifEmpty { "DNS" },
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.ExtraBold,
@@ -5697,7 +5665,7 @@ private fun DiagSessionRow(
         )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            NitrogenText(
                 pipe?.name ?: session.resolvers.joinToString(", "),
                 style = MaterialTheme.typography.bodyMedium,
                 color = onHero.copy(alpha = 0.9f),
@@ -5716,7 +5684,7 @@ private fun DiagSessionRow(
                 }
             }
             if (sub.isNotEmpty()) {
-                Text(
+                NitrogenText(
                     sub,
                     style = MaterialTheme.typography.labelSmall,
                     color = onHero.copy(alpha = 0.8f),
@@ -5725,7 +5693,7 @@ private fun DiagSessionRow(
                 )
             }
         }
-        Text(
+        NitrogenText(
             "↓ " + EngineDiagnostics.formatRate(
                 pipe?.downBps ?: session.throughputBps,
             ),
@@ -5775,7 +5743,7 @@ private fun SessionRow(session: SessionInfo) {
                 ),
         )
         Spacer(Modifier.width(10.dp))
-        Text(
+        NitrogenText(
             session.recordType,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.ExtraBold,
@@ -5784,7 +5752,7 @@ private fun SessionRow(session: SessionInfo) {
             softWrap = false,
         )
         Spacer(Modifier.width(10.dp))
-        Text(
+        NitrogenText(
             session.resolver,
             style = MaterialTheme.typography.bodyMedium,
             color = onHero.copy(alpha = 0.9f),
@@ -5793,7 +5761,7 @@ private fun SessionRow(session: SessionInfo) {
             modifier = Modifier.weight(1f),
         )
         if (session.mtu != null) {
-            Text(
+            NitrogenText(
                 "MTU ${session.mtu}",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
@@ -6140,7 +6108,7 @@ private fun ConnectButton(
                             },
                             label = "connectLabel",
                         ) { text ->
-                            Text(
+                            NitrogenText(
                                 text,
                                 style = MaterialTheme.typography
                                     .titleMedium,
@@ -6206,7 +6174,7 @@ private fun HeroStat(
                     )
                     Spacer(Modifier.width(4.dp))
                 }
-                Text(
+                NitrogenText(
                     label.uppercase(),
                     style = MaterialTheme.typography.labelSmall
                         .copy(letterSpacing = 0.2.sp),
@@ -6224,7 +6192,7 @@ private fun HeroStat(
                 },
                 label = "heroStatValue",
             ) { text ->
-                Text(
+                NitrogenText(
                     text,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -6285,7 +6253,7 @@ private fun InfoCard(
                 accent = colors.surface.copy(alpha = 0.35f),
             )
             Spacer(Modifier.height(12.dp))
-            Text(
+            NitrogenText(
                 label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
@@ -6293,7 +6261,7 @@ private fun InfoCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 value,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
@@ -6452,7 +6420,7 @@ private fun SummaryPill(icon: ImageVector, text: String, highlighted: Boolean) {
         ) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(7.dp))
-            Text(
+            NitrogenText(
                 text,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
@@ -6493,7 +6461,7 @@ private fun SelectorGroupHeader(
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            NitrogenText(
                 title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.ExtraBold,
@@ -6502,7 +6470,7 @@ private fun SelectorGroupHeader(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSecondaryContainer.copy(alpha = 0.85f),
@@ -6516,7 +6484,7 @@ private fun SelectorGroupHeader(
             color = colors.secondary,
             contentColor = colors.onSecondary,
         ) {
-            Text(
+            NitrogenText(
                 "$count types",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.ExtraBold,
@@ -6601,7 +6569,7 @@ private fun RecordCategoryTags(
                 ) {
                     Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(7.dp))
-                    Text(
+                    NitrogenText(
                         label,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.ExtraBold,
@@ -6761,7 +6729,7 @@ private fun RecordsScreen(
                         NitrogenIcons.Speed,
                     ),
                 )
-                Text(
+                NitrogenText(
                     if (quicMode) {
                         "Tap TXT or NULL for QUIC · other records are legacy/Smart"
                     } else if (smartMode) {
@@ -6827,7 +6795,7 @@ private fun RecordsScreen(
                     selectedIndex = category,
                     onSelect = { category = it },
                 )
-                Text(
+                NitrogenText(
                     when (category) {
                         1 -> "Text — biggest payloads, fastest when allowed."
                         2 -> "Raw binary — large payloads, sometimes filtered."
@@ -6974,7 +6942,7 @@ private fun RecordTile(
     ) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                NitrogenText(
                     type.name,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
@@ -7017,7 +6985,7 @@ private fun RecordTile(
                     )
                 }
             }
-            Text(
+            NitrogenText(
                 recordDescription(type),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isSelected) {
@@ -7049,7 +7017,7 @@ private fun RecordTile(
                         colors.onSurfaceVariant
                     },
                 ) {
-                    Text(
+                    NitrogenText(
                         carrierShortLabel(type.carrier),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
@@ -7077,7 +7045,7 @@ private fun RecordTile(
                                 modifier = Modifier.size(12.dp),
                             )
                             Spacer(Modifier.width(3.dp))
-                            Text(
+                            NitrogenText(
                                 "Best",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
@@ -7298,7 +7266,7 @@ private fun ResolversScreen(
                             }
                             Spacer(Modifier.width(16.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(
+                                NitrogenText(
                                     "PRIMARY · USED FIRST",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = onHero.copy(alpha = 0.8f),
@@ -7319,7 +7287,7 @@ private fun ResolversScreen(
                                     },
                                     label = "primaryResolver",
                                 ) { address ->
-                                    Text(
+                                    NitrogenText(
                                         address,
                                         style = MaterialTheme.typography
                                             .headlineMedium,
@@ -7330,7 +7298,7 @@ private fun ResolversScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Text(
+                                NitrogenText(
                                     primaryEntry?.name ?: "Custom resolver",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = onHero.copy(alpha = 0.85f),
@@ -7375,7 +7343,7 @@ private fun ResolversScreen(
                                             ),
                                     )
                                     Spacer(Modifier.width(7.dp))
-                                    Text(
+                                    NitrogenText(
                                         if (profile.selectedResolvers.size > 1) {
                                             "Failover on"
                                         } else {
@@ -7417,7 +7385,7 @@ private fun ResolversScreen(
                         }
                     }
                 }
-                Text(
+                NitrogenText(
                     "Long-press and drag to reorder. Tap to make primary; checkbox keeps " +
                         "it in the failover rotation if the primary fails.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -7585,7 +7553,7 @@ private fun ResolversScreen(
                         Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
+                        NitrogenText(
                             entry.name,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
@@ -7593,7 +7561,7 @@ private fun ResolversScreen(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        NitrogenText(
                             entry.address,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
@@ -7601,7 +7569,7 @@ private fun ResolversScreen(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        NitrogenText(
                             when {
                                 isPrimary -> "Primary · used first"
                                 entry.custom -> "Custom resolver"
@@ -7643,7 +7611,7 @@ private fun ResolversScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(
+                                NitrogenText(
                                     "Primary",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
@@ -7685,7 +7653,7 @@ private fun ResolversScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(5.dp))
-                                Text(
+                                NitrogenText(
                                     "Use",
                                     style = MaterialTheme.typography
                                         .labelLarge,
@@ -7728,12 +7696,12 @@ private fun ResolversScreen(
                     Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
+                    NitrogenText(
                         "Add custom resolver",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                     )
-                    Text(
+                    NitrogenText(
                         "It becomes the primary resolver immediately, so " +
                             "the next connect uses it first.",
                         style = MaterialTheme.typography.bodySmall,
@@ -7742,8 +7710,8 @@ private fun ResolversScreen(
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it; addError = null },
-                        label = { Text("Name (optional)") },
-                        placeholder = { Text("e.g. My ISP DNS") },
+                        label = { NitrogenText("Name (optional)") },
+                        placeholder = { NitrogenText("e.g. My ISP DNS") },
                         singleLine = true,
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
@@ -7751,12 +7719,12 @@ private fun ResolversScreen(
                     OutlinedTextField(
                         value = newAddress,
                         onValueChange = { newAddress = it; addError = null },
-                        label = { Text("IP address or hostname") },
-                        placeholder = { Text("e.g. 203.0.113.53 or dns.example.com") },
+                        label = { NitrogenText("IP address or hostname") },
+                        placeholder = { NitrogenText("e.g. 203.0.113.53 or dns.example.com") },
                         singleLine = true,
                         isError = addError != null,
                         supportingText = {
-                            Text(
+                            NitrogenText(
                                 addError
                                     ?: "Tap Fetch local to fill your " +
                                         "current network DNS",
@@ -7806,7 +7774,7 @@ private fun ResolversScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (localDnsOptions.isNotEmpty()) {
-                        Text(
+                        NitrogenText(
                             "Local DNS servers — tap one:",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -7851,7 +7819,7 @@ private fun ResolversScreen(
                                         )
                                     },
                                     label = {
-                                        Text(
+                                        NitrogenText(
                                             dns,
                                             style = MaterialTheme.typography
                                                 .labelLarge,
@@ -8051,7 +8019,7 @@ private fun PresetPreviewCard(
                         )
                     }
                 }
-                Text(
+                NitrogenText(
                     preset.label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.ExtraBold,
@@ -8163,7 +8131,7 @@ private fun HwidCard(
             ) {
                 IconBadge(NitrogenIcons.Lock, size = 44.dp, shapeKey = "hwid")
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         formatted,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
@@ -8172,7 +8140,7 @@ private fun HwidCard(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    NitrogenText(
                         "Share this HWID with whoever exports a profile " +
                             "for you — they can bind the profile to this " +
                             "device only.",
@@ -8210,12 +8178,12 @@ private fun HwidCard(
                     shapeKey = "device-code",
                 )
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         "Device code",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.ExtraBold,
                     )
-                    Text(
+                    NitrogenText(
                         if (deviceCode.isEmpty()) {
                             "Unavailable"
                         } else {
@@ -8228,7 +8196,7 @@ private fun HwidCard(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    NitrogenText(
                         "Give this code to your provider to assign " +
                             "servers or a plan to this device.",
                         style = MaterialTheme.typography.bodySmall,
@@ -8256,7 +8224,7 @@ private fun HwidCard(
                     }
                 },
             )
-            Text(
+            NitrogenText(
                 "HWID stays the same across app restarts and updates, " +
                     "but changes after a factory reset — HWID-bound " +
                     "profiles then need to be re-exported for the new HWID.",
@@ -8383,8 +8351,8 @@ private fun SettingsScreen(
                         }
                     }
                 },
-                label = { Text("Search settings") },
-                placeholder = { Text("Appearance, device, tools…") },
+                label = { NitrogenText("Search settings") },
+                placeholder = { NitrogenText("Appearance, device, tools…") },
                 singleLine = true,
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth(),
@@ -8453,12 +8421,12 @@ private fun SettingsScreen(
                     IconBadge(NitrogenIcons.Router)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
+                        NitrogenText(
                             "Hotspot share",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
-                        Text(
+                        NitrogenText(
                             "Android hotspot clients bypass " +
                                 "the VPN. Share the tunnel via " +
                                 "a local proxy, or root NAT " +
@@ -8569,7 +8537,7 @@ private fun SettingsScreen(
                         ) {
                             NitrogenLogoPremium(48.dp)
                             Column(Modifier.weight(1f)) {
-                                Text(
+                                NitrogenText(
                                     "No profile yet",
                                     style = MaterialTheme.typography
                                         .titleLarge,
@@ -8579,7 +8547,7 @@ private fun SettingsScreen(
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
+                                NitrogenText(
                                     "Add your own profile to " +
                                         "connect — DNS, OpenVPN, " +
                                         "SSH, Xray or WireGuard.",
@@ -8631,10 +8599,10 @@ private fun SettingsScreen(
                 OutlinedTextField(
                     value = profile.domain,
                     onValueChange = viewModel::setDomain,
-                    label = { Text("Tunnel domain") },
-                    placeholder = { Text("e.g. tunnel.example.com") },
+                    label = { NitrogenText("Tunnel domain") },
+                    placeholder = { NitrogenText("e.g. tunnel.example.com") },
                     supportingText = {
-                        Text(
+                        NitrogenText(
                             "Your server's tunnel domain — from your " +
                                 "provider or your own vaydns server.",
                         )
@@ -8646,10 +8614,10 @@ private fun SettingsScreen(
                 OutlinedTextField(
                     value = profile.publicKey,
                     onValueChange = viewModel::setPublicKey,
-                    label = { Text("Server public key (hex)") },
-                    placeholder = { Text("64 hex characters") },
+                    label = { NitrogenText("Server public key (hex)") },
+                    placeholder = { NitrogenText("64 hex characters") },
                     supportingText = {
-                        Text(
+                        NitrogenText(
                             when {
                                 profile.publicKey.isEmpty() ->
                                     "Paste the 64-character hex key " +
@@ -8672,7 +8640,7 @@ private fun SettingsScreen(
                     OutlinedTextField(
                         value = resolverText,
                         onValueChange = { resolverText = it },
-                        label = { Text("Primary resolver") },
+                        label = { NitrogenText("Primary resolver") },
                         shape = MaterialTheme.shapes.medium,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -8693,7 +8661,7 @@ private fun SettingsScreen(
                             },
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text(
+                    NitrogenText(
                         "${profile.selectedResolvers.size} resolver(s) in the " +
                             "failover rotation — manage them in the " +
                             "Resolvers tab. A new address typed here is " +
@@ -8713,7 +8681,7 @@ private fun SettingsScreen(
                     selectedIndex = Transport.entries.indexOf(profile.transport),
                     onSelect = { viewModel.setTransport(Transport.entries[it]) },
                 )
-                Text(
+                NitrogenText(
                     when (profile.transport) {
                         Transport.UDP ->
                             "DNS over UDP — fastest, works on most networks."
@@ -8760,11 +8728,11 @@ private fun SettingsScreen(
                     OutlinedTextField(
                         value = customMtuText,
                         onValueChange = { customMtuText = it.filter { c -> c.isDigit() }.take(4) },
-                        label = { Text("Custom MTU (512-1500)") },
-                        placeholder = { Text("e.g. 1280") },
+                        label = { NitrogenText("Custom MTU (512-1500)") },
+                        placeholder = { NitrogenText("e.g. 1280") },
                         isError = customMtuText.isNotEmpty() && !valid,
                         supportingText = {
-                            Text(
+                            NitrogenText(
                                 if (valid) "Cap $parsed — a resolver that fails " +
                                     "at this size steps down automatically."
                                 else "Enter 512 to 1500.",
@@ -8789,7 +8757,7 @@ private fun SettingsScreen(
                         onClick = { if (valid) viewModel.setMtu(parsed!!) },
                     )
                 }
-                Text(
+                NitrogenText(
                     if (profile.mtu == MTU_AUTO) {
                         "Auto: per resolver, trying 1400, 1232, 1000, " +
                             "then 512, and remembering what worked for " +
@@ -8817,7 +8785,7 @@ private fun SettingsScreen(
                         .coerceAtLeast(0),
                     onSelect = { viewModel.setBufferSizeKb(BUFFER_OPTIONS[it]) },
                 )
-                Text(
+                NitrogenText(
                     "Bigger buffer = smoother video/downloads on " +
                         "high-latency resolvers, uses more RAM. Auto " +
                         "is 1 MB. Applies on next connect.",
@@ -8838,7 +8806,7 @@ private fun SettingsScreen(
                         .coerceAtLeast(0),
                     onSelect = { viewModel.setDnsWorkers(DNS_WORKER_OPTIONS[it]) },
                 )
-                Text(
+                NitrogenText(
                     "How many DNS queries stay in flight at once. " +
                         "Auto is the proven setting. On a high-ping " +
                         "network speed can cap near 1 Mbps because " +
@@ -8874,7 +8842,7 @@ private fun SettingsScreen(
                         }
                     },
                 )
-                Text(
+                NitrogenText(
                     "Smart is the low-header transport with FEC; " +
                         "QUIC is quic-go over DNS fragments with " +
                         "Reed-Solomon FEC + NACK (TXT/NULL). Pick the " +
@@ -8899,7 +8867,7 @@ private fun SettingsScreen(
                     selectedIndex = TunnelMode.entries.indexOf(profile.mode),
                     onSelect = { viewModel.setMode(TunnelMode.entries[it]) },
                 )
-                Text(
+                NitrogenText(
                     if (profile.mode == TunnelMode.VPN) {
                         "VPN: all device traffic goes through the DNS tunnel."
                     } else {
@@ -8926,7 +8894,7 @@ private fun SettingsScreen(
                         }
                     },
                 )
-                Text(
+                NitrogenText(
                     "Stops the system from auto-disconnecting the tunnel " +
                         "in the background.",
                     style = MaterialTheme.typography.bodySmall,
@@ -8963,7 +8931,7 @@ private fun SettingsScreen(
         if (appearanceOpen) {
         item {
             SettingsCard {
-                Text(
+                NitrogenText(
                     "Theme",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -9007,13 +8975,13 @@ private fun SettingsScreen(
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 "Dynamic colour",
                                 style = MaterialTheme
                                     .typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                             )
-                            Text(
+                            NitrogenText(
                                 "Material You wallpaper colours " +
                                     "(Android 12+). Off by " +
                                     "default — Nitrogen brand " +
@@ -9040,12 +9008,12 @@ private fun SettingsScreen(
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
+                    NitrogenText(
                         "Color preset",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
-                    Text(
+                    NitrogenText(
                         "Nitrogen Emerald is the brand default. " +
                             "Picking a preset turns Dynamic " +
                             "colour off.",
@@ -9092,7 +9060,7 @@ private fun SettingsScreen(
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
                     colorPreset == ColorPreset.Dynamic
                 ) {
-                    Text(
+                    NitrogenText(
                         "Dynamic color needs Android 12+; Nitrogen " +
                             "Emerald is used on this device.",
                         style = MaterialTheme.typography.bodySmall,
@@ -9139,7 +9107,7 @@ private fun SettingsScreen(
                         )
                     }
                 }
-                Text(
+                NitrogenText(
                     "Network band / mode",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -9186,7 +9154,7 @@ private fun SettingsScreen(
                         highlighted = true,
                     )
                 }
-                Text(
+                NitrogenText(
                     "Android does not allow any app to change " +
                         "this directly — only you can, on the " +
                         "system Phone info page. Pick what you " +
@@ -9330,7 +9298,7 @@ private fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(
+                                        NitrogenText(
                                             option.title,
                                             style = MaterialTheme.typography
                                                 .titleSmall,
@@ -9340,7 +9308,7 @@ private fun SettingsScreen(
                                             overflow =
                                                 TextOverflow.Ellipsis,
                                         )
-                                        Text(
+                                        NitrogenText(
                                             option.plain,
                                             style = MaterialTheme.typography
                                                 .bodySmall,
@@ -9395,7 +9363,7 @@ private fun SettingsScreen(
                 ) { index ->
                     val option = modeOptions[index]
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
+                        NitrogenText(
                             option.detail,
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -9416,7 +9384,7 @@ private fun SettingsScreen(
                                         modifier = Modifier.size(20.dp),
                                     )
                                     Spacer(Modifier.width(10.dp))
-                                    Text(
+                                    NitrogenText(
                                         option.warning,
                                         style = MaterialTheme.typography
                                             .bodySmall,
@@ -9425,7 +9393,7 @@ private fun SettingsScreen(
                                 }
                             }
                         }
-                        Text(
+                        NitrogenText(
                             "How to set it:",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.ExtraBold,
@@ -9445,7 +9413,7 @@ private fun SettingsScreen(
                                         .background(colors.primary),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
+                                    NitrogenText(
                                         "${step + 1}",
                                         color = colors.onPrimary,
                                         style = MaterialTheme.typography
@@ -9454,7 +9422,7 @@ private fun SettingsScreen(
                                     )
                                 }
                                 Spacer(Modifier.width(10.dp))
-                                Text(
+                                NitrogenText(
                                     text,
                                     style = MaterialTheme.typography
                                         .bodyMedium,
@@ -9513,12 +9481,12 @@ private fun SettingsScreen(
                         )
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(
+                            NitrogenText(
                                 "Lost signal or calls? Go back to Auto",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold,
                             )
-                            Text(
+                            NitrogenText(
                                 "Choose Auto above, open Phone " +
                                     "info, and set \"NR/LTE/WCDMA/" +
                                     "GSM auto\". Signal usually " +
@@ -9608,7 +9576,7 @@ private fun SettingsScreen(
                     NitrogenLogoPremium(52.dp)
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
+                        NitrogenText(
                             "Nitrogen Tunnel",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
@@ -9616,7 +9584,7 @@ private fun SettingsScreen(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        NitrogenText(
                             "Version ${BuildConfig.VERSION_NAME} " +
                                 "(${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.bodySmall,
@@ -9690,13 +9658,13 @@ private fun CacheRow() {
         IconBadge(NitrogenIcons.Tune, size = 38.dp, shapeKey = "cache")
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            NitrogenText(
                 "App cache",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
             )
-            Text(
+            NitrogenText(
                 when {
                     cleared -> "Cleared"
                     cacheBytes < 0 -> "Calculating…"
@@ -9734,7 +9702,7 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
         IconBadge(icon, size = 38.dp, shapeKey = title)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            NitrogenText(
                 title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
@@ -9742,7 +9710,7 @@ private fun AboutRow(icon: ImageVector, title: String, body: String) {
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 body,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -9835,7 +9803,7 @@ private fun ProfileLibraryCard(
                 // exactly one Add profile CTA (the onboarding
                 // hero / the library footer below) — two on one
                 // screen read as a duplicate.
-                Text(
+                NitrogenText(
                     "No profiles yet. Add one to connect — importing " +
                         "another profile later adds it here instead " +
                         "of replacing this one.",
@@ -9866,14 +9834,14 @@ private fun ProfileLibraryCard(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
+                        NitrogenText(
                             entry.name,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        NitrogenText(
                             when {
                                 entry.locked ->
                                     "Details hidden · connect-only"
@@ -9897,7 +9865,7 @@ private fun ProfileLibraryCard(
                             color = colors.primary,
                             contentColor = colors.onPrimary,
                         ) {
-                            Text(
+                            NitrogenText(
                                 "Active",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
@@ -9931,7 +9899,7 @@ private fun ProfileLibraryCard(
                     }
                 }
                 if (entry.note.isNotBlank()) {
-                    Text(
+                    NitrogenText(
                         entry.note.replace(Regex("<[^>]*>"), " ")
                             .replace(Regex("\\s+"), " ").trim(),
                         style = MaterialTheme.typography.bodySmall,
@@ -10032,12 +10000,12 @@ private fun ProfileLibraryCard(
             shape = RoundedCornerShape(32.dp),
             containerColor = colors.surfaceContainerHigh,
             icon = { IconBadge(NitrogenIcons.Tune, size = 44.dp) },
-            title = { Text("Rename profile") },
+            title = { NitrogenText("Rename profile") },
             text = {
                 OutlinedTextField(
                     value = renameText,
                     onValueChange = { renameText = it },
-                    label = { Text("Profile name") },
+                    label = { NitrogenText("Profile name") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
@@ -10069,9 +10037,9 @@ private fun ProfileLibraryCard(
             shape = RoundedCornerShape(32.dp),
             containerColor = colors.surfaceContainerHigh,
             icon = { IconBadge(NitrogenIcons.Delete, size = 44.dp) },
-            title = { Text("Delete profile?") },
+            title = { NitrogenText("Delete profile?") },
             text = {
-                Text(
+                NitrogenText(
                     "\"${target.name}\" will be removed from this " +
                         "device. Exported .nit files are not affected.",
                 )
@@ -10158,14 +10126,14 @@ private fun EditProfileSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(
+            NitrogenText(
                 "Edit profile",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false,
             )
-            Text(
+            NitrogenText(
                 when {
                     entry.locked ->
                         "Locked profile — secrets stay hidden; " +
@@ -10206,7 +10174,7 @@ private fun EditProfileSheet(
                             value = dnsName,
                             onValueChange = { dnsName = it },
                             label = {
-                                Text(
+                                NitrogenText(
                                     "Profile name",
                                     maxLines = 1,
                                     softWrap = false,
@@ -10221,7 +10189,7 @@ private fun EditProfileSheet(
                                 value = dnsDomain,
                                 onValueChange = { dnsDomain = it },
                                 label = {
-                                    Text(
+                                    NitrogenText(
                                         "Tunnel domain",
                                         maxLines = 1,
                                         softWrap = false,
@@ -10235,7 +10203,7 @@ private fun EditProfileSheet(
                                 value = dnsKey,
                                 onValueChange = { dnsKey = it },
                                 label = {
-                                    Text(
+                                    NitrogenText(
                                         "Public key",
                                         maxLines = 1,
                                         softWrap = false,
@@ -10251,7 +10219,7 @@ private fun EditProfileSheet(
                                     dnsResolver = it
                                 },
                                 label = {
-                                    Text(
+                                    NitrogenText(
                                         "Resolver",
                                         maxLines = 1,
                                         softWrap = false,
@@ -10270,7 +10238,7 @@ private fun EditProfileSheet(
                                 }
                             },
                             label = {
-                                Text(
+                                NitrogenText(
                                     "MTU (blank = auto)",
                                     maxLines = 1,
                                     softWrap = false,
@@ -10284,7 +10252,7 @@ private fun EditProfileSheet(
                 }
             }
             error?.let {
-                Text(
+                NitrogenText(
                     it,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.error,
@@ -10689,7 +10657,7 @@ private fun ProfileFileCard(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader(NitrogenIcons.Share, "Profile file (.nit)")
         SettingsCard {
-            Text(
+            NitrogenText(
                 if (!profile.isConfigured) {
                     "No profile to export yet. Add a profile above " +
                         "or import a .nit file — export unlocks once " +
@@ -10761,7 +10729,7 @@ private fun ProfileFileCard(
                         ) {
                             if (!profile.locked) {
                                 DropdownMenuItem(
-                                    text = { Text("Export plain") },
+                                    text = { NitrogenText("Export plain") },
                                     leadingIcon = {
                                         Icon(
                                             NitrogenIcons.Export,
@@ -10778,7 +10746,7 @@ private fun ProfileFileCard(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Export locked") },
+                                text = { NitrogenText("Export locked") },
                                 leadingIcon = {
                                     Icon(
                                         NitrogenIcons.Lock,
@@ -10794,7 +10762,7 @@ private fun ProfileFileCard(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Import .nit / .ovpn") },
+                                text = { NitrogenText("Import .nit / .ovpn") },
                                 leadingIcon = {
                                     Icon(
                                         NitrogenIcons.Import,
@@ -10819,7 +10787,7 @@ private fun ProfileFileCard(
                 )
             }
             if (profile.expiresAtEpochMs > 0) {
-                Text(
+                NitrogenText(
                     if (profile.isExpired()) "Profile expired ${formatExpiry(profile.expiresAtEpochMs)} — connect is refused."
                     else "Profile expires ${formatExpiry(profile.expiresAtEpochMs)}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -10842,7 +10810,7 @@ private fun ProfileFileCard(
                 )
             }
             if (statusMessage != null) {
-                Text(
+                NitrogenText(
                     statusMessage!!,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.primary,
@@ -10860,7 +10828,7 @@ private fun ProfileFileCard(
             shape = RoundedCornerShape(32.dp),
             containerColor = colors.surfaceContainerHigh,
             icon = { IconBadge(NitrogenIcons.Export, size = 44.dp) },
-            title = { Text("Export profile (.nit)") },
+            title = { NitrogenText("Export profile (.nit)") },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
@@ -10872,9 +10840,9 @@ private fun ProfileFileCard(
                             exportFileNameInput = it
                             exportFileNameEdited = true
                         },
-                        label = { Text("File name") },
+                        label = { NitrogenText("File name") },
                         supportingText = {
-                            Text(
+                            NitrogenText(
                                 "Saved/shared as " + exportFileName() +
                                     " — .nit is added automatically.",
                             )
@@ -10911,11 +10879,11 @@ private fun ProfileFileCard(
                                 onClick = { exportLocked = false; exportServer = false },
                             )
                             Column(Modifier.weight(1f)) {
-                                Text(
+                                NitrogenText(
                                     "Plain",
                                     fontWeight = FontWeight.Bold,
                                 )
-                                Text(
+                                NitrogenText(
                                     when {
                                         profile.isOpenVpn ->
                                             "Readable file. Anyone " +
@@ -10987,11 +10955,11 @@ private fun ProfileFileCard(
                             onClick = { exportLocked = true; exportServer = false },
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 "Locked",
                                 fontWeight = FontWeight.Bold,
                             )
-                            Text(
+                            NitrogenText(
                                 "Opaque binary file. After import all info " +
                                     "is hidden, nothing is editable, and it " +
                                     "cannot be re-exported unlocked. Honest " +
@@ -11012,7 +10980,7 @@ private fun ProfileFileCard(
                             identityKey = profile.id
                                 .ifEmpty { profile.name },
                             supportingText = {
-                                Text(
+                                NitrogenText(
                                     "Leave empty to import without a " +
                                         "password. With a password, import " +
                                         "asks for it and a wrong password " +
@@ -11021,7 +10989,7 @@ private fun ProfileFileCard(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(
+                        NitrogenText(
                             "Password = strong protection. Without a " +
                                 "password, locked is an opaque binary " +
                                 "file that hides settings, but the app " +
@@ -11056,9 +11024,9 @@ private fun ProfileFileCard(
                             onClick = { exportServer = true; exportLocked = true },
                         )
                         Column(Modifier.weight(1f)) {
-                            Text("Locked (server) — strongest",
+                            NitrogenText("Locked (server) — strongest",
                                 fontWeight = FontWeight.Bold)
-                            Text(
+                            NitrogenText(
                                 "Key stays on the server, never in the file. " +
                                     "Receiver needs internet on first import; " +
                                     "profile binds to their device and can be " +
@@ -11077,7 +11045,7 @@ private fun ProfileFileCard(
                             secretName = "admin token",
                             identityKey = profile.id
                                 .ifEmpty { profile.name },
-                            supportingText = { Text(
+                            supportingText = { NitrogenText(
                                 "From the server token file. Stored encrypted " +
                                     "on this phone only, never in the profile.") },
                             modifier = Modifier.fillMaxWidth())
@@ -11085,13 +11053,13 @@ private fun ProfileFileCard(
                     OutlinedTextField(
                         value = exportNote,
                         onValueChange = { exportNote = it },
-                        label = { Text("Note for receiver (optional)") },
-                        placeholder = { Text("Text, or HTML/CSS/JS — renders on import") },
+                        label = { NitrogenText("Note for receiver (optional)") },
+                        placeholder = { NitrogenText("Text, or HTML/CSS/JS — renders on import") },
                         minLines = 2, maxLines = 5,
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("Valid for", fontWeight = FontWeight.Bold)
+                    NitrogenText("Valid for", fontWeight = FontWeight.Bold)
                     // Duration presets (v0.8.14): exact expiry
                     // timestamp = export time + duration.
                     FlowRow(
@@ -11116,7 +11084,7 @@ private fun ProfileFileCard(
                                             colors.onSurfaceVariant,
                                     ),
                                 label = {
-                                    Text(
+                                    NitrogenText(
                                         preset.label,
                                         maxLines = 1,
                                         softWrap = false,
@@ -11147,7 +11115,7 @@ private fun ProfileFileCard(
                                 labelColor = colors.onSurfaceVariant,
                             ),
                             label = {
-                                Text(
+                                NitrogenText(
                                     "Custom",
                                     maxLines = 1,
                                     softWrap = false,
@@ -11174,7 +11142,7 @@ private fun ProfileFileCard(
                                 OutlinedTextField(
                                     value = value,
                                     onValueChange = onChange,
-                                    label = { Text(label) },
+                                    label = { NitrogenText(label) },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Number,
@@ -11185,7 +11153,7 @@ private fun ProfileFileCard(
                             }
                         }
                     }
-                    Text(
+                    NitrogenText(
                         if (exportDurationMs() <= 0L) {
                             "Never expires."
                         } else {
@@ -11200,10 +11168,10 @@ private fun ProfileFileCard(
                     OutlinedTextField(
                         value = exportBindHwid,
                         onValueChange = { exportBindHwid = it },
-                        label = { Text("Bind to HWID (optional)") },
-                        placeholder = { Text("XXXX-XXXX-XXXX-…") },
+                        label = { NitrogenText("Bind to HWID (optional)") },
+                        placeholder = { NitrogenText("XXXX-XXXX-XXXX-…") },
                         supportingText = {
-                            Text(
+                            NitrogenText(
                                 "Paste the receiver's HWID (their Settings → " +
                                     "Device HWID) and this profile will only " +
                                     "import/connect on that device. Leave " +
@@ -11268,9 +11236,9 @@ private fun ProfileFileCard(
                     accent = colors.error,
                 )
             },
-            title = { Text("Remove locked profile?") },
+            title = { NitrogenText("Remove locked profile?") },
             text = {
-                Text(
+                NitrogenText(
                     "The locked profile is deleted and the default " +
                         "unlocked profile is restored. This cannot be undone.",
                 )
@@ -11491,16 +11459,16 @@ private fun LogsScreen(
                         Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
+                        NitrogenText(
                             "Smart telemetry · ${t.record}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
-                        Text(
+                        NitrogenText(
                             "Sent ${t.sentQps} qps · Received ${t.recvQps} qps",
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        Text(
+                        NitrogenText(
                             "Retransmits ${t.retransmits} · " +
                                 "Avg payload ${t.avgPayloadBytes} B/response",
                             style = MaterialTheme.typography.bodyMedium,
@@ -11643,7 +11611,7 @@ private fun LogsScreen(
                             selectedBorderColor = colors.primary,
                         ),
                         label = {
-                            Text(
+                            NitrogenText(
                                 "${LogFilter.titles[option]} · $count",
                                 style = MaterialTheme.typography
                                     .labelLarge,
@@ -11768,7 +11736,7 @@ private fun LogEntryRow(entry: LogEntry) {
                 .background(accent, RoundedCornerShape(2.dp)),
         )
         Spacer(Modifier.width(10.dp))
-        Text(
+        NitrogenText(
             entry.time.ifEmpty { "--:--:--" },
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
@@ -11786,7 +11754,7 @@ private fun LogEntryRow(entry: LogEntry) {
             contentColor = chipContent,
             modifier = Modifier.widthIn(max = 96.dp),
         ) {
-            Text(
+            NitrogenText(
                 if (entry.isError) {
                     "ERROR"
                 } else {
@@ -11806,7 +11774,7 @@ private fun LogEntryRow(entry: LogEntry) {
             )
         }
         Spacer(Modifier.width(10.dp))
-        Text(
+        NitrogenText(
             buildString {
                 append(entry.message)
                 if (entry.count > 1) append("  ×${entry.count}")
@@ -11882,7 +11850,7 @@ private fun SettingsJumpChip(
         ) {
             IconBadge(icon, size = 26.dp, shapeKey = text)
             Spacer(Modifier.width(6.dp))
-            Text(
+            NitrogenText(
                 text,
                 style = MaterialTheme.typography.labelLarge
                     .copy(letterSpacing = 0.sp),
@@ -11925,14 +11893,14 @@ private fun ExpandableSectionHeader(
             IconBadge(icon, size = 38.dp, shapeKey = title)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                NitrogenText(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -11981,7 +11949,7 @@ private fun SectionHeader(icon: ImageVector, title: String) {
     ) {
         IconBadge(icon, size = 38.dp, shapeKey = title)
         Spacer(Modifier.width(12.dp))
-        Text(
+        NitrogenText(
             title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.ExtraBold,
@@ -12225,7 +12193,7 @@ private fun AddProfileWizard(
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
+                        NitrogenText(
                             "Add profile",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
@@ -12233,7 +12201,7 @@ private fun AddProfileWizard(
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
+                        NitrogenText(
                             when (step) {
                                 WizardStep.Welcome -> "Choose how to start"
                                 WizardStep.Manual -> "Your domain and key"
@@ -12405,7 +12373,7 @@ private fun AddProfileWizard(
                             ) {
                                 SshFormFields(sshForm)
                                 if (error != null) {
-                                    Text(
+                                    NitrogenText(
                                         error!!,
                                         style = MaterialTheme
                                             .typography.bodyMedium,
@@ -12475,7 +12443,7 @@ private fun AddProfileWizard(
                                     },
                                 )
                                 if (error != null) {
-                                    Text(
+                                    NitrogenText(
                                         error!!,
                                         style = MaterialTheme
                                             .typography.bodyMedium,
@@ -12545,7 +12513,7 @@ private fun AddProfileWizard(
                                     },
                                 )
                                 if (error != null) {
-                                    Text(
+                                    NitrogenText(
                                         error!!,
                                         style = MaterialTheme
                                             .typography.bodyMedium,
@@ -12716,7 +12684,7 @@ private fun WizardWelcome(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             NitrogenLogoPremium(size = 96.dp, assemble = assemble)
-            Text(
+            NitrogenText(
                 "Welcome to Nitrogen",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.ExtraBold,
@@ -12725,7 +12693,7 @@ private fun WizardWelcome(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 "Nitrogen ships with no default profile. Add your " +
                     "own — DNS, OpenVPN, SSH, Xray or WireGuard.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -12741,7 +12709,7 @@ private fun WizardWelcome(
             contentColor = colors.onErrorContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(
+            NitrogenText(
                 error,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
@@ -12771,7 +12739,7 @@ private fun WizardWelcome(
         FilterChip(
             selected = profileType == type,
             onClick = { onProfileType(type) },
-            label = { Text(label, maxLines = 1, softWrap = false) },
+            label = { NitrogenText(label, maxLines = 1, softWrap = false) },
             leadingIcon = {
                 Icon(
                     icon,
@@ -12948,7 +12916,7 @@ private fun WizardWelcome(
             onClick = onOpenVpnPaste,
         )
     }
-    Text(
+    NitrogenText(
         "Your profile is stored only on this device.",
         style = MaterialTheme.typography.bodySmall,
         color = colors.onSurfaceVariant,
@@ -12988,7 +12956,7 @@ private fun WizardChoiceCard(
         ) {
             IconBadge(icon, size = 52.dp, shapeKey = title)
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
@@ -12997,7 +12965,7 @@ private fun WizardChoiceCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(3.dp))
-                Text(
+                NitrogenText(
                     body,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -13035,12 +13003,12 @@ private fun WizardManual(
         ) {
             IconBadge(NitrogenIcons.Globe, size = 46.dp, shapeKey = "wizard-domain")
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "Your server",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     "Domain + key must match the same server.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -13050,12 +13018,12 @@ private fun WizardManual(
         OutlinedTextField(
             value = domain,
             onValueChange = { onDomain(it.trimStart()) },
-            label = { Text("Tunnel domain") },
-            placeholder = { Text("e.g. tunnel.example.com") },
+            label = { NitrogenText("Tunnel domain") },
+            placeholder = { NitrogenText("e.g. tunnel.example.com") },
             singleLine = true,
             isError = domainClean.isNotEmpty() && !domainValid,
             supportingText = {
-                Text(
+                NitrogenText(
                     when {
                         domainClean.isEmpty() ->
                             "The domain delegated to your tunnel server."
@@ -13089,12 +13057,12 @@ private fun WizardManual(
         OutlinedTextField(
             value = publicKey,
             onValueChange = { onPublicKey(it.filter { c -> !c.isWhitespace() }) },
-            label = { Text("Server public key (hex)") },
-            placeholder = { Text("64 hex characters") },
+            label = { NitrogenText("Server public key (hex)") },
+            placeholder = { NitrogenText("64 hex characters") },
             singleLine = true,
             isError = keyClean.isNotEmpty() && !keyValid,
             supportingText = {
-                Text(
+                NitrogenText(
                     when {
                         keyClean.isEmpty() ->
                             "Paste the 64-character hex key for this domain."
@@ -13190,12 +13158,12 @@ private fun WizardHelpRow(icon: ImageVector, title: String, body: String) {
     ) {
         IconBadge(icon, size = 38.dp, shapeKey = title)
         Column(Modifier.weight(1f)) {
-            Text(
+            NitrogenText(
                 title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
             )
-            Text(
+            NitrogenText(
                 body,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -13236,12 +13204,12 @@ private fun WizardQuickPick(
                 shapeKey = "wizard-resolver",
             )
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "Primary resolver",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     "First tried on connect; change anytime in " +
                         "the Resolvers tab.",
                     style = MaterialTheme.typography.bodySmall,
@@ -13275,7 +13243,7 @@ private fun WizardQuickPick(
                         selectedBorderColor = colors.primary,
                     ),
                     label = {
-                        Text(
+                        NitrogenText(
                             "$name · $address",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -13308,12 +13276,12 @@ private fun WizardQuickPick(
                 shapeKey = "wizard-records",
             )
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "Record types",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     "Which DNS records carry the tunnel.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -13325,7 +13293,7 @@ private fun WizardQuickPick(
             selectedIndex = recordPick,
             onSelect = onRecordPick,
         )
-        Text(
+        NitrogenText(
             when (recordPick) {
                 0 -> "Recommended set (${RecordTypes.recommended.size} " +
                     "types) — best balance of speed and reach."
@@ -13347,12 +13315,12 @@ private fun WizardQuickPick(
                 shapeKey = "wizard-engine",
             )
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "Engine",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     "Legacy is proven; Smart and QUIC are " +
                         "experimental (fall back to legacy if they " +
                         "cannot connect).",
@@ -13372,7 +13340,7 @@ private fun WizardQuickPick(
             ),
         )
         if (enginePick != 0) {
-            Text(
+            NitrogenText(
                 if (enginePick == 2) {
                     "QUIC record — TXT or NULL (change anytime " +
                         "on the Records page)"
@@ -13414,7 +13382,7 @@ private fun WizardQuickPick(
                                 selectedBorderColor = colors.primary,
                             ),
                             label = {
-                                Text(
+                                NitrogenText(
                                     name,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
@@ -13480,7 +13448,7 @@ private fun WizardSummary(
             ) {
                 NitrogenLogoPremium(52.dp)
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         "My profile",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
@@ -13489,7 +13457,7 @@ private fun WizardSummary(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    NitrogenText(
                         "Ready to create",
                         style = MaterialTheme.typography.bodySmall,
                         color = heroForeground().copy(alpha = 0.85f),
@@ -13542,7 +13510,7 @@ private fun WizardSummary(
         )
     }
     if (error != null) {
-        Text(
+        NitrogenText(
             error,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Bold,
@@ -13631,7 +13599,7 @@ private fun WizardSuccess(name: String?, onDone: () -> Unit) {
                     )
                 }
             }
-            Text(
+            NitrogenText(
                 "Profile ready",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.ExtraBold,
@@ -13641,7 +13609,7 @@ private fun WizardSuccess(name: String?, onDone: () -> Unit) {
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 (name?.let { "$it is saved. " } ?: "") +
                     "Tap Connect on Home to start the tunnel.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -13833,7 +13801,7 @@ private fun UpdateSheet(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
                                         MorphingLoadingIndicator(size = 46.dp)
-                                        Text(
+                                        NitrogenText(
                                             "Asking both update channels…",
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = colors.onSurfaceVariant,
@@ -13863,7 +13831,7 @@ private fun UpdateSheet(
                                             NitrogenIcons.CheckCircle,
                                             size = 44.dp,
                                         )
-                                        Text(
+                                        NitrogenText(
                                             if (current.info == null) {
                                                 "No updates published yet — this is " +
                                                     "the latest build."
@@ -13900,7 +13868,7 @@ private fun UpdateSheet(
                                             content = colors.onErrorContainer,
                                             accent = colors.error,
                                         )
-                                        Text(
+                                        NitrogenText(
                                             current.message,
                                             style = MaterialTheme.typography.bodyLarge,
                                             color = colors.onSurfaceVariant,
@@ -13911,7 +13879,7 @@ private fun UpdateSheet(
                                 is UpdateUiState.Available -> {
                                     UpdateDetails(current.info)
                                     if (current.info.asset == null) {
-                                        Text(
+                                        NitrogenText(
                                             "No installable APK for this device " +
                                                 "in this release.",
                                             color = colors.error,
@@ -13928,7 +13896,7 @@ private fun UpdateSheet(
                                                 NitrogenIcons.Shield,
                                                 size = 44.dp,
                                             )
-                                            Text(
+                                            NitrogenText(
                                                 "Allow Nitrogen Tunnel to install " +
                                                     "apps, then come back and tap " +
                                                     "Download & Install.",
@@ -13961,7 +13929,7 @@ private fun UpdateSheet(
                                             content = colors.onErrorContainer,
                                             accent = colors.error,
                                         )
-                                        Text(
+                                        NitrogenText(
                                             "This build is signed with a different " +
                                                 "key than the app on your phone " +
                                                 "(production vs CI channel), so " +
@@ -14243,7 +14211,7 @@ private fun DownloadProgressExpressive(
                     label = "downloadPercent",
                     modifier = Modifier.weight(1f),
                 ) { text ->
-                    Text(
+                    NitrogenText(
                         text,
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.ExtraBold,
@@ -14252,7 +14220,7 @@ private fun DownloadProgressExpressive(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
+                NitrogenText(
                     if (sizeBytes > 0 && known) {
                         "%.1f of %.1f MB".format(
                             animatedProgress * sizeBytes / 1024.0 / 1024.0,
@@ -14276,7 +14244,7 @@ private fun DownloadProgressExpressive(
             )
         }
     }
-    Text(
+    NitrogenText(
         if (complete) {
             "Download complete — opening the installer…"
         } else {
@@ -14423,7 +14391,7 @@ private fun UpdateHero(
                 NitrogenLogoPremium(56.dp)
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         title,
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.ExtraBold,
@@ -14431,7 +14399,7 @@ private fun UpdateHero(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    NitrogenText(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = heroForeground().copy(alpha = 0.85f),
@@ -14603,7 +14571,7 @@ private fun UpdateDetails(info: UpdateInfo) {
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(
+                    NitrogenText(
                         "What's new",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
@@ -14628,7 +14596,7 @@ private fun UpdateDetails(info: UpdateInfo) {
                         IconBadge(whatsNewIcon(item.icon), size = 42.dp)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 item.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
@@ -14637,7 +14605,7 @@ private fun UpdateDetails(info: UpdateInfo) {
                             )
                             if (item.body.isNotBlank()) {
                                 Spacer(Modifier.height(2.dp))
-                                Text(
+                                NitrogenText(
                                     item.body,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,

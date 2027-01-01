@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,10 +79,27 @@ fun xrayComboLabel(combo: String): String =
     XRAY_COMBO_PRESETS.firstOrNull { it.first == combo }?.second
         ?: combo
 
+/** Non-secret underlay name for summaries (engine choice
+ *  only — never the tunnel domain/key/resolver). */
+fun xrayDnsUnderlayLabel(engine: String): String =
+    if (engine == "dnstt") {
+        "DNSTT (SlowDNS)"
+    } else {
+        // Blank/legacy over-DNS profiles ran the Nitrogen
+        // engine; anything unknown reads the same way.
+        "Nitrogen DNS engine"
+    }
+
 fun xraySummary(profile: TunnelProfile): String =
     if (profile.locked) {
-        // Locked: combo only, never protocol/host/link detail.
-        "Xray · ${xrayComboLabel(profile.xrayCombo)}"
+        // Locked: combo + underlay engine only, never
+        // protocol/host/link/domain/key detail.
+        "Xray · ${xrayComboLabel(profile.xrayCombo)}" +
+            if (profile.xrayOverDns) {
+                " · ${xrayDnsUnderlayLabel(profile.xrayDnsEngine)}"
+            } else {
+                ""
+            }
     } else {
         "Xray · ${XrayConfig.summary(profile)}"
     }
@@ -103,6 +119,32 @@ val XRAY_COMBO_PRESETS = listOf(
 private val UUID_RE = Regex(
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
         "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+)
+
+/** DNS underlay for Xray-over-DNS: direct = no DNS tunnel,
+ *  nitrogen = built-in engine, dnstt = stock SlowDNS. */
+val XRAY_DNS_UNDERLAYS = listOf(
+    "direct" to "Direct (no DNS tunnel)",
+    "nitrogen" to "Nitrogen DNS engine",
+    "dnstt" to "DNSTT (SlowDNS)",
+)
+
+val XRAY_DNS_TRANSPORTS = listOf(
+    "udp" to "UDP",
+    "doh" to "DoH",
+    "dot" to "DoT",
+)
+
+/** Nitrogen-engine record types. DNSTT is TXT-only (stock
+ *  dnstt), so it never offers this list — fixed TXT row. */
+val XRAY_DNS_RECORDS = listOf(
+    "auto" to "Auto",
+    "txt" to "TXT",
+    "null" to "NULL",
+    "cname" to "CNAME",
+    "caa" to "CAA",
+    "https" to "HTTPS",
+    "tlsa" to "TLSA",
 )
 
 val XRAY_PRESETS = listOf(
@@ -138,6 +180,30 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
     var proxyTls by mutableStateOf(profile.xrayProxyTls)
     var payload by mutableStateOf(profile.xrayPayload)
     var overDns by mutableStateOf(profile.xrayOverDns)
+    // DNS underlay (Xray over DNS tunnel). Engine/transport/
+    // record are non-secret and stay editable on locked
+    // profiles; domain/key/resolver are secrets, so locked
+    // values never enter form state (build() preserves the
+    // base profile's instead). Blank legacy values normalise
+    // to the Nitrogen engine / UDP / auto record.
+    var dnsEngine by mutableStateOf(
+        profile.xrayDnsEngine.ifBlank { "nitrogen" },
+    )
+    var dnsDomain by mutableStateOf(
+        if (profile.locked) "" else profile.xrayDnsDomain,
+    )
+    var dnsPublicKey by mutableStateOf(
+        if (profile.locked) "" else profile.xrayDnsPublicKey,
+    )
+    var dnsResolver by mutableStateOf(
+        if (profile.locked) "" else profile.xrayDnsResolver,
+    )
+    var dnsTransport by mutableStateOf(
+        profile.xrayDnsTransport.ifBlank { "udp" },
+    )
+    var dnsRecord by mutableStateOf(
+        profile.xrayDnsRecord.ifBlank { "auto" },
+    )
     var sni by mutableStateOf(profile.xraySni)
     var wsHost by mutableStateOf(profile.xrayWsHost)
     var wsPath by mutableStateOf(profile.xrayWsPath)
@@ -426,6 +492,26 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
             xrayProxyTls = proxyTls,
             xrayPayload = payload,
             xrayOverDns = overDns,
+            xrayDnsEngine = dnsEngine,
+            // Locked secrets never entered the form; keep the
+            // base profile's domain/key/resolver untouched.
+            xrayDnsDomain = if (base.locked) {
+                base.xrayDnsDomain
+            } else {
+                dnsDomain.trim()
+            },
+            xrayDnsPublicKey = if (base.locked) {
+                base.xrayDnsPublicKey
+            } else {
+                dnsPublicKey.trim()
+            },
+            xrayDnsResolver = if (base.locked) {
+                base.xrayDnsResolver
+            } else {
+                dnsResolver.trim()
+            },
+            xrayDnsTransport = dnsTransport,
+            xrayDnsRecord = dnsRecord,
             xraySni = sni.trim(),
             xrayWsHost = wsHost.trim(),
             xrayWsPath = wsPath.trim(),
@@ -922,6 +1008,7 @@ private fun XwField(
     keyboard: KeyboardType = KeyboardType.Text,
     placeholder: String = "",
     error: String? = null,
+    supporting: String = "",
 ) {
     // One fixed height/radius for every single-line field, so
     // paired boxes (DNS/MTU, proxy host/port) are identical
@@ -930,7 +1017,7 @@ private fun XwField(
         value = value,
         onValueChange = onChange,
         label = {
-            Text(
+            NitrogenText(
                 label,
                 maxLines = 1,
                 softWrap = false,
@@ -939,7 +1026,7 @@ private fun XwField(
         },
         placeholder = {
             if (placeholder.isNotEmpty()) {
-                Text(
+                NitrogenText(
                     placeholder,
                     maxLines = 1,
                     softWrap = false,
@@ -949,10 +1036,20 @@ private fun XwField(
         },
         singleLine = true,
         isError = error != null,
-        supportingText = error?.let { { Text(it) } },
+        supportingText = when {
+            error != null -> ({ NitrogenText(error) })
+            supporting.isNotEmpty() -> ({ NitrogenText(supporting) })
+            else -> null
+        },
         shape = MaterialTheme.shapes.medium,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        modifier = modifier.height(if (error == null) 64.dp else 84.dp),
+        modifier = modifier.height(
+            if (error == null && supporting.isEmpty()) {
+                64.dp
+            } else {
+                84.dp
+            },
+        ),
     )
 }
 
@@ -967,9 +1064,9 @@ private fun XwArea(
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
-        label = { Text(label) },
-        placeholder = { Text(placeholder) },
-        supportingText = { Text(supporting) },
+        label = { NitrogenText(label) },
+        placeholder = { NitrogenText(placeholder) },
+        supportingText = { NitrogenText(supporting) },
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
@@ -979,7 +1076,7 @@ private fun XwArea(
 
 @Composable
 private fun XwSectionLabel(text: String) {
-    Text(
+    NitrogenText(
         text,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.Bold,
@@ -997,7 +1094,7 @@ private fun XwSwitchRow(
         modifier = Modifier.fillMaxWidth().height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, modifier = Modifier.weight(1f))
+        NitrogenText(label, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
@@ -1124,7 +1221,7 @@ internal fun XwPillRows(
                                     }
                                     Spacer(Modifier.width(4.dp))
                                 }
-                                Text(
+                                NitrogenText(
                                     label,
                                     style = labelStyle,
                                     fontWeight = if (isSel) {
@@ -1173,10 +1270,10 @@ internal fun XwSheetSelect(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                NitrogenText(title, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                NitrogenText(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
-            Text("\u25BE", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
+            NitrogenText("\u25BE", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
         }
     }
     if (open) {
@@ -1186,7 +1283,7 @@ internal fun XwSheetSelect(
                     .padding(horizontal = 16.dp).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                NitrogenText(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(vertical = 8.dp))
                 options.forEach { (value, optLabel) ->
                     val isSel = value == selected
@@ -1201,7 +1298,7 @@ internal fun XwSheetSelect(
                             Modifier.padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(optLabel, modifier = Modifier.weight(1f),
+                            NitrogenText(optLabel, modifier = Modifier.weight(1f),
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium)
                             if (isSel) Icon(NitrogenIcons.Check, null, Modifier.size(20.dp))
                         }
@@ -1236,14 +1333,14 @@ fun XrayFormFields(
                 secretName = "Xray link",
                 summaryNoun = "Link saved",
                 placeholder = {
-                    Text(
+                    NitrogenText(
                         "vless://…  vmess://…  trojan://…  " +
                             "ss://…  hysteria2://…  " +
                             "socks5://…  http://…",
                     )
                 },
                 supportingText = {
-                    Text(
+                    NitrogenText(
                         when {
                             form.config.isBlank() ->
                                 "Paste a share link — protocol, " +
@@ -1272,8 +1369,7 @@ fun XrayFormFields(
         if (!locked) {
             XrayManualFields(form)
         }
-        XwSectionLabel("Combination")
-        XwPillRows(XRAY_COMBO_PRESETS, form.combo, 2) {
+        XwSheetSelect("Combination", XRAY_COMBO_PRESETS, form.combo) {
             form.combo = it
         }
         if (form.combo != "direct" && form.combo != "ws-payload") {
@@ -1318,8 +1414,99 @@ fun XrayFormFields(
                     "101/200 accepted.",
             )
         }
-        XwSwitchRow("Xray over DNS tunnel", form.overDns) {
-            form.overDns = it
+        // DNS underlay popup (panel style, not pills/switch):
+        // direct = no DNS tunnel; nitrogen/dnstt turn the
+        // tunnel on with that engine. Locked profiles keep
+        // the engine choice (non-secret) but never show the
+        // domain/key/resolver fields below.
+        val underlay = if (!form.overDns) {
+            "direct"
+        } else {
+            form.dnsEngine.ifBlank { "nitrogen" }
+        }
+        XwSheetSelect("DNS underlay", XRAY_DNS_UNDERLAYS, underlay) {
+            if (it == "direct") {
+                form.overDns = false
+            } else {
+                form.overDns = true
+                form.dnsEngine = it
+                // Stock dnstt is TXT-only; store it honestly.
+                if (it == "dnstt") form.dnsRecord = "txt"
+            }
+        }
+        if (!locked && underlay != "direct") {
+            XwField(
+                form.dnsDomain, { form.dnsDomain = it },
+                if (underlay == "dnstt") {
+                    "NS domain"
+                } else {
+                    "Tunnel domain"
+                },
+                placeholder = if (underlay == "dnstt") {
+                    "ns.example.com"
+                } else {
+                    "t.example.com"
+                },
+            )
+            SecretTextField(
+                value = form.dnsPublicKey,
+                onValueChange = { form.dnsPublicKey = it },
+                label = "Public key",
+                secretName = "DNS public key",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
+            )
+            XwField(
+                form.dnsResolver, { form.dnsResolver = it },
+                "Resolver",
+                placeholder = "Auto",
+                supporting = "Blank = auto resolver",
+            )
+            XwSheetSelect(
+                "Resolver transport",
+                XRAY_DNS_TRANSPORTS,
+                form.dnsTransport.ifBlank { "udp" },
+            ) { form.dnsTransport = it }
+            if (underlay == "dnstt") {
+                // Fixed, non-tappable row in the same tonal
+                // geometry as the selects: stock dnstt only
+                // speaks TXT, so there is nothing to pick.
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme
+                        .surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                ) {
+                    Column(
+                        Modifier.padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        NitrogenText(
+                            "Record type",
+                            style = MaterialTheme.typography
+                                .labelSmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                        NitrogenText(
+                            "TXT (DNSTT standard)",
+                            style = MaterialTheme.typography
+                                .bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                XwSheetSelect(
+                    "Record type",
+                    XRAY_DNS_RECORDS,
+                    form.dnsRecord.ifBlank { "auto" },
+                ) { form.dnsRecord = it }
+            }
         }
         // SNI/Host/Path live in the manual form above (one
         // state); locked profiles keep them editable here.
@@ -1419,7 +1606,7 @@ fun WireGuardFormFields(
                 secretName = "WireGuard config",
                 summaryNoun = "Config saved",
                 placeholder = {
-                    Text(
+                    NitrogenText(
                         "wg://…  or\n[Interface]\n" +
                             "PrivateKey = …\n" +
                             "Address = 10.0.0.2/32\n\n[Peer]\n" +
@@ -1429,7 +1616,7 @@ fun WireGuardFormFields(
                     )
                 },
                 supportingText = {
-                    Text(
+                    NitrogenText(
                         when {
                             form.config.isBlank() ->
                                 "Paste a wg:// link or .conf — " +
@@ -1514,7 +1701,7 @@ fun WireGuardFormFields(
             Spacer(Modifier.weight(1f))
         }
         if (form.peerCount > 1) {
-            Text(
+            NitrogenText(
                 "Fields edit the first peer; the other " +
                     "${form.peerCount - 1} peer(s) are kept " +
                     "as imported.",
@@ -1589,12 +1776,12 @@ private fun <F> XwSettingsSection(
                 )
             }
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     summary,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -1612,14 +1799,14 @@ private fun <F> XwSettingsSection(
             ) {
                 fields(form)
                 error?.let {
-                    Text(
+                    NitrogenText(
                         it,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.error,
                     )
                 }
                 if (saved) {
-                    Text(
+                    NitrogenText(
                         "Saved. Changes apply on next connect.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.primary,
@@ -1669,9 +1856,12 @@ private fun XrayManualFields(form: XrayForm) {
         block(); form.onManualChange()
     }
     val errors = form.fieldErrors()
-    XwSectionLabel("Pro editor — presets")
-    XwPillRows(XRAY_PRESETS, "", 2, showCheck = false) {
-        form.applyPreset(it)
+    XwSheetSelect(
+        "Pro editor — preset",
+        listOf("" to "Preset…") + XRAY_PRESETS,
+        "",
+    ) {
+        if (it.isNotEmpty()) form.applyPreset(it)
     }
     XwSheetSelect("Protocol", XRAY_PROTOCOLS, form.protocol) {
         form.onProtocolChange(it)
@@ -1993,7 +2183,7 @@ private fun XrayManualFields(form: XrayForm) {
                 value = json,
                 onValueChange = {},
                 readOnly = true,
-                label = { Text("Xray JSON config") },
+                label = { NitrogenText("Xray JSON config") },
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth().height(220.dp),

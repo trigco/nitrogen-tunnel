@@ -29,7 +29,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -345,12 +344,12 @@ fun XraySubscriptionSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     "Subscriptions",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
+                NitrogenText(
                     "Server lists from a subscription URL",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme
@@ -370,7 +369,7 @@ fun XraySubscriptionSection(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(
+                NitrogenText(
                     if (showAdd) "Close" else "Add",
                     maxLines = 1, softWrap = false,
                 )
@@ -427,7 +426,7 @@ fun XraySubscriptionSection(
         }
 
         message?.let { text ->
-            Text(
+            NitrogenText(
                 text,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -459,7 +458,7 @@ fun XraySubscriptionSection(
                             strokeWidth = 2.dp,
                         )
                         Spacer(Modifier.width(12.dp))
-                        Text(
+                        NitrogenText(
                             "Loading subscriptions…",
                             style = MaterialTheme.typography
                                 .bodyMedium,
@@ -659,7 +658,7 @@ private fun AddSubscriptionForm(
                 identityKey = "xray-sub-add",
                 isError = urlError != null,
                 supportingText = urlError?.let {
-                    { Text(it) }
+                    { NitrogenText(it) }
                 },
             )
             Row(
@@ -683,7 +682,7 @@ private fun AddSubscriptionForm(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Paste", maxLines = 1, softWrap = false)
+                    NitrogenText("Paste", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = { showAdvanced = !showAdvanced },
@@ -698,14 +697,14 @@ private fun AddSubscriptionForm(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Options", maxLines = 1, softWrap = false)
+                    NitrogenText("Options", maxLines = 1, softWrap = false)
                 }
             }
             if (showAdvanced) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Name (optional)") },
+                    label = { NitrogenText("Name (optional)") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
@@ -713,7 +712,7 @@ private fun AddSubscriptionForm(
                 OutlinedTextField(
                     value = userAgent,
                     onValueChange = { userAgent = it },
-                    label = { Text("User-Agent (optional)") },
+                    label = { NitrogenText("User-Agent (optional)") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
@@ -727,13 +726,13 @@ private fun AddSubscriptionForm(
                     identityKey = "xray-sub-headers",
                     isError = headerError != null,
                     supportingText = {
-                        Text(
+                        NitrogenText(
                             headerError
                                 ?: "One \"Name: value\" per line",
                         )
                     },
                 )
-                Text(
+                NitrogenText(
                     "Auto-refresh",
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -754,9 +753,9 @@ private fun AddSubscriptionForm(
                         strokeWidth = 2.dp,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Fetching…")
+                    NitrogenText("Fetching…")
                 } else {
-                    Text("Add subscription")
+                    NitrogenText("Add subscription")
                 }
             }
         }
@@ -844,7 +843,7 @@ private fun SubscriptionCard(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         sub.name,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
@@ -852,7 +851,7 @@ private fun SubscriptionCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (sub.description.isNotBlank()) {
-                        Text(
+                        NitrogenText(
                             sub.description,
                             style = MaterialTheme.typography
                                 .bodySmall,
@@ -861,7 +860,7 @@ private fun SubscriptionCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
+                    NitrogenText(
                         buildString {
                             // Never a fake 0: while the first
                             // fetch runs (or before it), say so;
@@ -929,7 +928,7 @@ private fun SubscriptionCard(
                         verticalArrangement =
                             Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
+                        NitrogenText(
                             "Auto-refresh",
                             style = MaterialTheme.typography
                                 .labelLarge,
@@ -967,7 +966,7 @@ private fun SubscriptionCard(
                     }
                 }
                 if (sub.servers.isEmpty() && !busy) {
-                    Text(
+                    NitrogenText(
                         "No servers yet — tap Refresh.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -988,7 +987,7 @@ private fun SubscriptionCard(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(
+                        NitrogenText(
                             "Remove subscription",
                             color = colors.error,
                         )
@@ -1080,7 +1079,7 @@ private fun SubscriptionActions(
                     )
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(label, maxLines = 1, softWrap = false)
+                NitrogenText(label, maxLines = 1, softWrap = false)
             }
             if (filled) {
                 Button(
@@ -1175,7 +1174,7 @@ private fun TrafficLine(sub: Subscription) {
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
+        NitrogenText(
             parts.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
             color = if (info.isExpired(nowSec)) {
@@ -1224,7 +1223,7 @@ private fun ServerRow(
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
+            NitrogenText(
                 // Distinct same-name servers: "AE-01 ·2"
                 // suffix only, never a host leak when locked.
                 displayLabel ?: identity.displayName,
@@ -1233,7 +1232,7 @@ private fun ServerRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            NitrogenText(
                 serverSubtitle(server, locked, identity.placeLabel),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -1254,7 +1253,7 @@ private fun ServerRow(
                     strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(
+                NitrogenText(
                     "… ms",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
@@ -1262,7 +1261,7 @@ private fun ServerRow(
                     softWrap = false,
                 )
             }
-        } else Text(
+        } else NitrogenText(
             when {
                 server.pingMs == null -> "… ms"
                 server.pingMs <= 0 -> "— ms"

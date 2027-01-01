@@ -786,8 +786,18 @@ class MainViewModel(
         val next = _profile.value.copy(
             id = "",
             name = template.name.trim().ifEmpty { "Xray profile" },
-            domain = "", publicKey = "",
-            profileSet = true, profileCustomized = true,
+            // Legacy underlay identity rides only while
+            // Xray-over-DNS is on (new fields below win).
+            domain = if (template.xrayOverDns) {
+                template.domain.trim()
+            } else {
+                ""
+            },
+            publicKey = if (template.xrayOverDns) {
+                template.publicKey.trim()
+            } else {
+                ""
+            },            profileSet = true, profileCustomized = true,
             locked = false, serverProfileId = "",
             note = "", expiresAtEpochMs = 0, boundHwid = "",
             smartTransport = false, quicTransport = false,
@@ -811,6 +821,29 @@ class MainViewModel(
             xrayPayload = template.xrayPayload,
             xrayExpectStatus = template.xrayExpectStatus,
             xrayOverDns = template.xrayOverDns,
+            xrayDnsEngine = template.xrayDnsEngine.trim()
+                .lowercase().ifEmpty { "nitrogen" },
+            // Underlay secrets only while over-DNS is on
+            // (same rule as withoutStaleEngineFields).
+            xrayDnsDomain = if (template.xrayOverDns) {
+                template.xrayDnsDomain.trim()
+            } else {
+                ""
+            },
+            xrayDnsPublicKey = if (template.xrayOverDns) {
+                template.xrayDnsPublicKey.trim()
+            } else {
+                ""
+            },
+            xrayDnsResolver = if (template.xrayOverDns) {
+                template.xrayDnsResolver.trim()
+            } else {
+                ""
+            },
+            xrayDnsTransport = template.xrayDnsTransport.trim()
+                .lowercase().ifEmpty { "udp" },
+            xrayDnsRecord = template.xrayDnsRecord.trim()
+                .lowercase().ifEmpty { "auto" },
             xraySni = template.xraySni.trim(),
             xrayWsHost = template.xrayWsHost.trim(),
             xrayWsPath = template.xrayWsPath.trim(),
@@ -900,6 +933,16 @@ class MainViewModel(
     fun createDefaultXrayProfile(
         xray: com.trigco.nitrogen.data.DefaultXrayProfile,
     ): Boolean {
+        // Panel dnsEngine direct|nitrogen|dnstt wins over the
+        // legacy overDns bool; blank/unknown falls back to the
+        // bool with Nitrogen. TunnelProfile engine itself is
+        // only ever nitrogen|dnstt.
+        val panelEngine = xray.dnsEngine.trim().lowercase()
+        val panelOverDns = when (panelEngine) {
+            "direct" -> false
+            "nitrogen", "dnstt" -> true
+            else -> xray.overDns
+        }
         val next = _profile.value.copy(
             id = "", name = xray.name,
             domain = "", publicKey = "",
@@ -926,7 +969,31 @@ class MainViewModel(
             xrayProxyTls = xray.proxyTls,
             xrayPayload = xray.payload,
             xrayExpectStatus = xray.expectStatus,
-            xrayOverDns = xray.overDns,
+            xrayOverDns = panelOverDns,
+            xrayDnsEngine = if (panelEngine == "dnstt") {
+                "dnstt"
+            } else {
+                "nitrogen"
+            },
+            xrayDnsDomain = if (panelOverDns) {
+                xray.dnsDomain.trim()
+            } else {
+                ""
+            },
+            xrayDnsPublicKey = if (panelOverDns) {
+                xray.dnsPublicKey.trim()
+            } else {
+                ""
+            },
+            xrayDnsResolver = if (panelOverDns) {
+                xray.dnsResolver.trim()
+            } else {
+                ""
+            },
+            xrayDnsTransport = xray.dnsTransport.trim()
+                .lowercase().ifEmpty { "udp" },
+            xrayDnsRecord = xray.dnsRecord.trim()
+                .lowercase().ifEmpty { "auto" },
             xraySni = xray.sni.trim(),
             xrayWsHost = xray.wsHost.trim(),
             xrayWsPath = xray.wsPath.trim(),

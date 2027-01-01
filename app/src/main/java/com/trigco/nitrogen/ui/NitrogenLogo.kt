@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -418,7 +417,7 @@ fun NitrogenLaunchScreen(
                     scaleY = 0.92f + textAlpha * 0.08f
                 },
             ) {
-                Text(
+                NitrogenText(
                     text = "Nitrogen",
                     fontFamily = NitrogenFontFamily,
                     fontWeight = FontWeight.ExtraBold,
@@ -426,7 +425,7 @@ fun NitrogenLaunchScreen(
                     color = Color.White,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
+                NitrogenText(
                     text = "TUNNEL",
                     fontFamily = NitrogenFontFamily,
                     fontWeight = FontWeight.SemiBold,

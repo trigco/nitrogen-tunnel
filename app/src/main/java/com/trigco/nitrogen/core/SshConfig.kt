@@ -669,6 +669,8 @@ object Redact {
             add(profile.xrayPayload)
             add(profile.xraySni)
             add(profile.xrayWsHost)
+            add(profile.xrayDnsDomain)
+            add(profile.xrayDnsPublicKey)
             // WireGuard private/preshared keys + endpoint host.
             profile.wgConfig.lines().forEach { line ->
                 val t = line.trim()

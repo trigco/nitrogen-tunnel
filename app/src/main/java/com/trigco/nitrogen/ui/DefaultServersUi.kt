@@ -40,7 +40,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -504,12 +503,12 @@ fun DefaultServersScreen(
                             )
                         }
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 "Servers",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.ExtraBold,
                             )
-                            Text(
+                            NitrogenText(
                                 list?.let {
                                     // Xray total includes
                                     // subscription servers (live
@@ -624,7 +623,7 @@ fun DefaultServersScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Text(
+                                NitrogenText(
                                     when {
                                         refreshing ->
                                             "Refreshing server list…"
@@ -645,7 +644,7 @@ fun DefaultServersScreen(
                                     FilterChip(
                                         selected = false,
                                         onClick = { load() },
-                                        label = { Text("Retry") },
+                                        label = { NitrogenText("Retry") },
                                     )
                                 }
                             }
@@ -666,7 +665,7 @@ fun DefaultServersScreen(
                         value = query,
                         onValueChange = { query = it },
                         placeholder = {
-                            Text(
+                            NitrogenText(
                                 when (effectiveTab) {
                                     1 -> "Search DNS server"
                                     2 -> "Search SSH server"
@@ -697,11 +696,11 @@ fun DefaultServersScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Spacer(Modifier.height(24.dp))
-                        Text(error!!, color = colors.error)
+                        NitrogenText(error!!, color = colors.error)
                         FilterChip(
                             selected = false,
                             onClick = { load() },
-                            label = { Text("Retry") },
+                            label = { NitrogenText("Retry") },
                         )
                     }
                 }
@@ -734,13 +733,13 @@ fun DefaultServersScreen(
                                 )
                                 Spacer(Modifier.width(14.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(
+                                    NitrogenText(
                                         "Access blocked",
                                         style = MaterialTheme
                                             .typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
                                     )
-                                    Text(
+                                    NitrogenText(
                                         current.subscription?.reason
                                             ?.takeIf { it.isNotBlank() }
                                             ?: "This device is blocked " +
@@ -914,13 +913,13 @@ fun DefaultServersScreen(
                                     tint = colors.onSurfaceVariant,
                                     modifier = Modifier.size(36.dp),
                                 )
-                                Text(
+                                NitrogenText(
                                     "No SSH server matches",
                                     style = MaterialTheme
                                         .typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
-                                Text(
+                                NitrogenText(
                                     "Try a different search.",
                                     style = MaterialTheme
                                         .typography.bodySmall,
@@ -986,13 +985,13 @@ fun DefaultServersScreen(
                                 // Tab is hidden when there are
                                 // no DNS profiles at all, so this
                                 // empty state is search-only.
-                                Text(
+                                NitrogenText(
                                     "No DNS server matches",
                                     style = MaterialTheme
                                         .typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
-                                Text(
+                                NitrogenText(
                                     "Try a different search.",
                                     style = MaterialTheme
                                         .typography.bodySmall,
@@ -1141,7 +1140,7 @@ fun DefaultServersScreen(
                                             null
                                         },
                                         label = {
-                                            Text(
+                                            NitrogenText(
                                                 label,
                                                 style = MaterialTheme
                                                     .typography
@@ -1211,7 +1210,7 @@ fun DefaultServersScreen(
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(
+                                        NitrogenText(
                                             "Auto",
                                             style = MaterialTheme
                                                 .typography.titleMedium,
@@ -1221,7 +1220,7 @@ fun DefaultServersScreen(
                                             overflow =
                                                 TextOverflow.Ellipsis,
                                         )
-                                        Text(
+                                        NitrogenText(
                                             autoStrategyLabel(
                                                 current.autoPool
                                                     .strategy,
@@ -1363,7 +1362,7 @@ fun DefaultServersScreen(
                         item(
                             key = "all-label-${activeFilter.name}",
                         ) {
-                            Text(
+                            NitrogenText(
                                 when (activeFilter) {
                                     ServerSourceFilter.ALL ->
                                         "All countries"
@@ -1401,13 +1400,13 @@ fun DefaultServersScreen(
                                     tint = colors.onSurfaceVariant,
                                     modifier = Modifier.size(36.dp),
                                 )
-                                Text(
+                                NitrogenText(
                                     "No server matches",
                                     style = MaterialTheme
                                         .typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
-                                Text(
+                                NitrogenText(
                                     "Try a different search or " +
                                         "source filter.",
                                     style = MaterialTheme
@@ -1656,7 +1655,7 @@ private fun ConnectSheet(
                 ServerFlagDisc(server, 52.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         if (autoPoolSize > 0) {
                             "Auto"
                         } else {
@@ -1665,7 +1664,7 @@ private fun ConnectSheet(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                     )
-                    Text(
+                    NitrogenText(
                         if (autoPoolSize > 0) {
                             "$autoStrategy · $autoPoolSize servers" +
                                 when {
@@ -1717,7 +1716,7 @@ private fun ConnectSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(
+                        NitrogenText(
                             server.description,
                             style = MaterialTheme
                                 .typography.bodySmall,
@@ -1727,7 +1726,7 @@ private fun ConnectSheet(
                     }
                 }
             }
-            Text(
+            NitrogenText(
                 "Connection mode",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.ExtraBold,
@@ -1741,7 +1740,7 @@ private fun ConnectSheet(
                         FilterChip(
                             selected = mode == entry,
                             onClick = { mode = entry; notice = null },
-                            label = { Text(ovpnModeLabel(entry), maxLines = 1) },
+                            label = { NitrogenText(ovpnModeLabel(entry), maxLines = 1) },
                             modifier = Modifier.weight(1f).height(44.dp),
                         )
                     }
@@ -1752,7 +1751,7 @@ private fun ConnectSheet(
                     OutlinedTextField(
                         value = proxyHost,
                         onValueChange = { proxyHost = it },
-                        label = { Text(if (mode == OvpnMode.SSL_SNI) "SSL proxy host" else "Proxy host") },
+                        label = { NitrogenText(if (mode == OvpnMode.SSL_SNI) "SSL proxy host" else "Proxy host") },
                         singleLine = true,
                         modifier = Modifier.weight(2f).height(64.dp),
                     )
@@ -1761,7 +1760,7 @@ private fun ConnectSheet(
                         onValueChange = {
                             proxyPort = it.filter { c -> c.isDigit() }
                         },
-                        label = { Text("Port") },
+                        label = { NitrogenText("Port") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
@@ -1775,7 +1774,7 @@ private fun ConnectSheet(
                     OutlinedTextField(
                         value = proxyUser,
                         onValueChange = { proxyUser = it },
-                        label = { Text("Proxy username") },
+                        label = { NitrogenText("Proxy username") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).height(64.dp),
                     )
@@ -1793,9 +1792,9 @@ private fun ConnectSheet(
                 OutlinedTextField(
                     value = payload,
                     onValueChange = { payload = it },
-                    label = { Text("Payload (optional)") },
+                    label = { NitrogenText("Payload (optional)") },
                     placeholder = {
-                        Text("[host_port] [crlf][crlf]")
+                        NitrogenText("[host_port] [crlf][crlf]")
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1804,8 +1803,8 @@ private fun ConnectSheet(
                 OutlinedTextField(
                     value = sni,
                     onValueChange = { sni = it },
-                    label = { Text("SNI host") },
-                    placeholder = { Text("example.com") },
+                    label = { NitrogenText("SNI host") },
+                    placeholder = { NitrogenText("example.com") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1817,7 +1816,7 @@ private fun ConnectSheet(
                     contentColor = colors.onErrorContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
+                    NitrogenText(
                         notice!!,
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Bold,
@@ -1881,7 +1880,7 @@ private fun ConnectSheet(
             ) {
                 Icon(NitrogenIcons.Power, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Connect", fontWeight = FontWeight.ExtraBold)
+                NitrogenText("Connect", fontWeight = FontWeight.ExtraBold)
             }
         }
     }
@@ -1897,7 +1896,7 @@ private fun autoStrategyLabel(
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(
+    NitrogenText(
         text,
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.ExtraBold,
@@ -1938,14 +1937,14 @@ private fun PingText(ping: Int?, protocol: String? = null) {
             }
         }
         Spacer(Modifier.width(6.dp))
-        Text(
+        NitrogenText(
             ping?.let { if (it > 0) "$it ms" else "— ms" } ?: "… ms",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )
         if (!protocol.isNullOrBlank()) {
             Spacer(Modifier.width(7.dp))
-            Text(
+            NitrogenText(
                 protocol,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
@@ -2030,7 +2029,7 @@ private fun FreeSourceBadge(text: String) {
         color = colors.primaryContainer,
         contentColor = colors.onPrimaryContainer,
     ) {
-        Text(
+        NitrogenText(
             text,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.ExtraBold,
@@ -2087,7 +2086,7 @@ private fun ServerRow(
             ServerFlagDisc(server)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     if (cityOnly && server.city.isNotBlank()) {
                         server.city
                     } else {
@@ -2176,7 +2175,7 @@ private fun CountryHeader(
             PremiumFlag(country = flagCountry ?: country)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     country,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -2187,7 +2186,7 @@ private fun CountryHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
+                    NitrogenText(
                         if (single) "1 server" else "$count cities",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -2267,7 +2266,7 @@ private fun DnsRow(
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     dns.name,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -2275,7 +2274,7 @@ private fun DnsRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (dns.description.isNotBlank()) {
-                    Text(
+                    NitrogenText(
                         dns.description,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
@@ -2339,14 +2338,14 @@ private fun SshRow(
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     ssh.name,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                NitrogenText(
                     listOf(ssh.description, "SSH · $modeLabel")
                         .filter { it.isNotBlank() }
                         .joinToString(" · "),
@@ -2390,12 +2389,12 @@ private fun LockedServersEmpty(
             tint = colors.onSurfaceVariant,
             modifier = Modifier.size(36.dp),
         )
-        Text(
+        NitrogenText(
             title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.ExtraBold,
         )
-        Text(
+        NitrogenText(
             "Try a different search.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
@@ -2443,14 +2442,14 @@ private fun LockedProfileRow(
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                NitrogenText(
                     name,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                NitrogenText(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,

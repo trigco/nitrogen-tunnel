@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -239,7 +238,7 @@ private fun OperatorDisc(spec: ProfileIconSpec.Operator, size: Dp) {
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
+        NitrogenText(
             text = spec.operator.mark,
             fontFamily = NitrogenFontFamily,
             fontWeight = FontWeight.ExtraBold,
@@ -288,7 +287,7 @@ private fun GlyphDisc(
             Canvas(Modifier.size(size * 0.36f)) {
                 drawProfileGlyph(glyph, glyphColor, accentColor)
             }
-            Text(
+            NitrogenText(
                 text = label,
                 fontFamily = NitrogenFontFamily,
                 fontWeight = FontWeight.ExtraBold,

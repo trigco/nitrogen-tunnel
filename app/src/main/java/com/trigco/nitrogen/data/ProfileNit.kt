@@ -978,6 +978,12 @@ object ProfileNit {
             "xrayPayload" to profile.xrayPayload,
             "xrayExpectStatus" to profile.xrayExpectStatus,
             "xrayOverDns" to profile.xrayOverDns,
+            "xrayDnsEngine" to profile.xrayDnsEngine,
+            "xrayDnsDomain" to profile.xrayDnsDomain,
+            "xrayDnsPublicKey" to profile.xrayDnsPublicKey,
+            "xrayDnsResolver" to profile.xrayDnsResolver,
+            "xrayDnsTransport" to profile.xrayDnsTransport,
+            "xrayDnsRecord" to profile.xrayDnsRecord,
             "xraySni" to profile.xraySni,
             "xrayWsHost" to profile.xrayWsHost,
             "xrayWsPath" to profile.xrayWsPath,
@@ -1023,9 +1029,84 @@ object ProfileNit {
                     "ws-socks5","socks4")) {
                 throw NitException("Unknown Xray combo mode in profile file.")
             }
+            val overDns = obj["xrayOverDns"] as? Boolean ?: false
+            // Unknown engine/transport/record refuses the file,
+            // never a silent downgrade to Nitrogen/UDP/auto.
+            val dnsEngine = str("xrayDnsEngine").lowercase()
+                .ifEmpty { "nitrogen" }
+            if (dnsEngine !in setOf("nitrogen", "dnstt")) {
+                throw NitException(
+                    "Unknown Xray DNS engine in profile file.",
+                )
+            }
+            val dnsTransport = str("xrayDnsTransport").lowercase()
+                .ifEmpty {
+                    // Legacy over-DNS rode profile transport.
+                    if (overDns) {
+                        str("transport").lowercase()
+                            .takeIf {
+                                it in setOf("udp", "doh", "dot")
+                            } ?: "udp"
+                    } else {
+                        "udp"
+                    }
+                }
+            if (dnsTransport !in setOf("udp", "doh", "dot")) {
+                throw NitException(
+                    "Unknown Xray DNS transport in profile file.",
+                )
+            }
+            val dnsRecord = str("xrayDnsRecord").lowercase()
+                .ifEmpty { "auto" }
+            if (dnsRecord != "auto" &&
+                dnsRecord.uppercase() !in
+                RecordTypes.all.map { it.name }
+            ) {
+                throw NitException(
+                    "Unknown Xray DNS record type in profile file.",
+                )
+            }
+            val legacyResolver = str("resolver").takeIf {
+                it.isNotEmpty() && it.none { c -> c.isWhitespace() }
+            }
+            val legacyRecords = strList("recordTypes")
+                .map { it.uppercase() }
+                .filter {
+                    it in RecordTypes.all.map { t -> t.name }
+                }
+                .toCollection(LinkedHashSet())
             return TunnelProfile(
                 name = str("name").ifEmpty { "Xray profile" },
                 profileType = ProfileType.XRAY,
+                // Legacy underlay identity (pre-xrayDns* files
+                // exported domain/key but import dropped them);
+                // only while over-DNS is on.
+                domain = if (overDns) str("domain") else "",
+                publicKey = if (overDns) str("publicKey") else "",
+                resolver = if (overDns && legacyResolver != null) {
+                    legacyResolver
+                } else {
+                    TunnelProfile().resolver
+                },
+                selectedResolvers = if (overDns) {
+                    strList("selectedResolvers")
+                        .toCollection(LinkedHashSet())
+                        .ifEmpty {
+                            linkedSetOf(
+                                legacyResolver
+                                    ?: TunnelProfile().resolver,
+                            )
+                        }
+                } else {
+                    TunnelProfile().selectedResolvers
+                },
+                recordTypes = if (overDns &&
+                    legacyRecords.isNotEmpty()
+                ) {
+                    legacyRecords
+                } else {
+                    TunnelProfile().recordTypes
+                },
                 xrayConfig = config,
                 xrayCombo = combo,
                 xrayProxyHost = str("xrayProxyHost"),
@@ -1035,7 +1116,13 @@ object ProfileNit {
                 xrayProxyTls = obj["xrayProxyTls"] as? Boolean ?: false,
                 xrayPayload = raw("xrayPayload"),
                 xrayExpectStatus = (obj["xrayExpectStatus"] as? Number)?.toInt() ?: 0,
-                xrayOverDns = obj["xrayOverDns"] as? Boolean ?: false,
+                xrayOverDns = overDns,
+                xrayDnsEngine = dnsEngine,
+                xrayDnsDomain = str("xrayDnsDomain"),
+                xrayDnsPublicKey = str("xrayDnsPublicKey"),
+                xrayDnsResolver = str("xrayDnsResolver"),
+                xrayDnsTransport = dnsTransport,
+                xrayDnsRecord = dnsRecord,
                 xraySni = str("xraySni"),
                 xrayWsHost = str("xrayWsHost"),
                 xrayWsPath = str("xrayWsPath"),

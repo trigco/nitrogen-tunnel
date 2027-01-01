@@ -15,7 +15,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,7 +29,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 
 /**
@@ -147,7 +145,7 @@ fun SecretTextField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label, maxLines = 1, softWrap = false) },
+        label = { NitrogenText(label, maxLines = 1, softWrap = false) },
         placeholder = placeholder,
         supportingText = supportingText,
         trailingIcon = {
@@ -161,8 +159,10 @@ fun SecretTextField(
         enabled = enabled,
         isError = isError,
         singleLine = true,
+        // Visible state still auto-fonts Bangla runs (Baloo Da 2);
+        // hidden state stays masked dots.
         visualTransformation = if (visible) {
-            VisualTransformation.None
+            BanglaVisualTransformation
         } else {
             PasswordVisualTransformation()
         },
@@ -215,7 +215,7 @@ fun SecretMultilineField(
     OutlinedTextField(
         value = if (shown) value else summary,
         onValueChange = { if (shown) onValueChange(it) },
-        label = { Text(label, maxLines = 1, softWrap = false) },
+        label = { NitrogenText(label, maxLines = 1, softWrap = false) },
         placeholder = placeholder,
         supportingText = supportingText,
         trailingIcon = {
@@ -229,6 +229,9 @@ fun SecretMultilineField(
         enabled = enabled,
         readOnly = !shown,
         isError = isError,
+        // Typed/pasted Bangla auto-fonts Baloo Da 2 (identity
+        // offset mapping; value itself never altered).
+        visualTransformation = BanglaVisualTransformation,
         keyboardOptions = KeyboardOptions(
             autoCorrectEnabled = false,
             capitalization = KeyboardCapitalization.None,

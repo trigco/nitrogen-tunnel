@@ -19,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -141,12 +140,12 @@ fun OpenVpnAuthSheet() {
                     )
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    NitrogenText(
                         title,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold,
                     )
-                    Text(
+                    NitrogenText(
                         prompt.profileName.ifBlank { "OpenVPN" },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
@@ -156,7 +155,7 @@ fun OpenVpnAuthSheet() {
             }
 
             if (plan.note.isNotBlank()) {
-                Text(
+                NitrogenText(
                     plan.note,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.error,
@@ -168,7 +167,7 @@ fun OpenVpnAuthSheet() {
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
+                    NitrogenText(
                         plan.challengeText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurface,
@@ -194,7 +193,7 @@ fun OpenVpnAuthSheet() {
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("Username") },
+                    label = { NitrogenText("Username") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(
@@ -228,7 +227,7 @@ fun OpenVpnAuthSheet() {
                     OutlinedTextField(
                         value = response,
                         onValueChange = { response = it },
-                        label = { Text("Verification code") },
+                        label = { NitrogenText("Verification code") },
                         singleLine = true,
                         shape = MaterialTheme.shapes.medium,
                         textStyle = MaterialTheme.typography.bodyLarge
@@ -270,7 +269,7 @@ fun OpenVpnAuthSheet() {
                     secretName = "key passphrase",
                     identityKey = prompt.id,
                     supportingText = {
-                        Text("Unlocks this profile's client key")
+                        NitrogenText("Unlocks this profile's client key")
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -300,13 +299,13 @@ fun OpenVpnAuthSheet() {
                             onCheckedChange = { saveEncrypted = it },
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            NitrogenText(
                                 "Save on this device (encrypted)",
                                 style =
                                     MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Text(
+                            NitrogenText(
                                 "Off = this session only. " +
                                     "One-time codes are never saved.",
                                 style =

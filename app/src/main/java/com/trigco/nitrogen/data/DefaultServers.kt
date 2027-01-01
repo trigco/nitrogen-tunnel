@@ -517,6 +517,21 @@ data class DefaultXrayProfile(
     val payload: String = "",
     val expectStatus: Int = 0,
     val overDns: Boolean = false,
+    /** DNS underlay: "direct" | "nitrogen" | "dnstt"
+     *  (connect-only secrets below, locked UI like the link
+     *  itself). Canonical after parse: direct <=> overDns
+     *  false, nitrogen/dnstt <=> overDns true. The default
+     *  stays "nitrogen" so a legacy overDns=true construction
+     *  without an engine still means Nitrogen. */
+    val dnsEngine: String = "nitrogen",
+    val dnsDomain: String = "",
+    val dnsPublicKey: String = "",
+    /** "" = auto (DNSTT 8.8.8.8; Nitrogen profile rotation). */
+    val dnsResolver: String = "",
+    /** "udp" | "doh" | "dot". */
+    val dnsTransport: String = "udp",
+    /** "auto" or one record name; DNSTT forces TXT. */
+    val dnsRecord: String = "auto",
     val sni: String = "",
     val wsHost: String = "",
     val wsPath: String = "",
@@ -1088,6 +1103,24 @@ object DefaultServers {
                         .put("payload", xp.payload)
                         .put("expectStatus", xp.expectStatus)
                         .put("overDns", xp.overDns)
+                        // Canonical panel form: inactive is
+                        // "direct", never nitrogen+overDns=false
+                        // (that would reparse as over-DNS on).
+                        .put(
+                            "dnsEngine",
+                            when {
+                                !xp.overDns -> "direct"
+                                xp.dnsEngine.trim().lowercase() in
+                                    setOf("nitrogen", "dnstt") ->
+                                    xp.dnsEngine.trim().lowercase()
+                                else -> "nitrogen"
+                            },
+                        )
+                        .put("dnsDomain", xp.dnsDomain)
+                        .put("dnsPublicKey", xp.dnsPublicKey)
+                        .put("dnsResolver", xp.dnsResolver)
+                        .put("dnsTransport", xp.dnsTransport)
+                        .put("dnsRecord", xp.dnsRecord)
                         .put("sni", xp.sni).put("wsHost", xp.wsHost)
                         .put("wsPath", xp.wsPath)
                         .put("pinnedPeerCertSha256", xp.pinnedPeerCertSha256)
@@ -2114,6 +2147,46 @@ object DefaultServers {
             if (combo !in setOf("direct","ws-payload","payload","proxy-connect",
                     "ws-proxy","proxy-payload","ws-proxy-payload","socks5",
                     "ws-socks5","socks4")) continue // unknown combo: reject
+            // Xray-over-DNS underlay. Panel dnsEngine is
+            // direct|nitrogen|dnstt and wins over the legacy
+            // overDns bool: direct => overDns false,
+            // nitrogen/dnstt => overDns true. No dnsEngine
+            // (legacy payload): overDns true => nitrogen,
+            // false => direct. Unknown engine / transport /
+            // record rejects the profile, like an unknown
+            // combo — never a silent downgrade.
+            val dnsEngineRaw = first("dnsEngine", "dns_engine")
+                .trim().lowercase()
+            if (dnsEngineRaw !in
+                setOf("", "direct", "nitrogen", "dnstt")
+            ) {
+                continue
+            }
+            val overDns = when (dnsEngineRaw) {
+                "direct" -> false
+                "nitrogen", "dnstt" -> true
+                else -> d.optBoolean("overDns", false)
+            }
+            val dnsEngine = when (dnsEngineRaw) {
+                "nitrogen", "dnstt" -> dnsEngineRaw
+                "direct" -> "direct"
+                else -> if (overDns) "nitrogen" else "direct"
+            }
+            val dnsTransport = first(
+                "dnsTransport", "dns_transport",
+            ).trim().lowercase().ifEmpty { "udp" }
+            if (dnsTransport !in setOf("udp", "doh", "dot")) {
+                continue
+            }
+            val dnsRecord = first("dnsRecord", "dns_record")
+                .trim().lowercase().ifEmpty { "auto" }
+            if (dnsRecord != "auto" &&
+                dnsRecord.uppercase() !in
+                com.trigco.nitrogen.model.RecordTypes.all
+                    .map { it.name }
+            ) {
+                continue
+            }
             out += DefaultXrayProfile(
                 id = first("id").ifEmpty { "xray-$i" },
                 name = first("name", "title").ifEmpty { "Xray server" },
@@ -2128,7 +2201,17 @@ object DefaultServers {
                 proxyTls = d.optBoolean("proxyTls", false),
                 payload = first("payload"),
                 expectStatus = d.optInt("expectStatus", 0),
-                overDns = d.optBoolean("overDns", false),
+                overDns = overDns,
+                dnsEngine = dnsEngine,
+                dnsDomain = first("dnsDomain", "dns_domain").trim(),
+                dnsPublicKey = first(
+                    "dnsPublicKey", "dns_public_key",
+                ).trim(),
+                dnsResolver = first(
+                    "dnsResolver", "dns_resolver",
+                ).trim(),
+                dnsTransport = dnsTransport,
+                dnsRecord = dnsRecord,
                 sni = first("sni").trim(),
                 wsHost = first("wsHost", "ws_host").trim(),
                 wsPath = first("wsPath", "ws_path").trim(),
