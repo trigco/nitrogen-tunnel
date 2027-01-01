@@ -11,6 +11,7 @@ import net.openvpn.ovpn3.ClientAPI_Event
 import net.openvpn.ovpn3.ClientAPI_LogInfo
 import net.openvpn.ovpn3.ClientAPI_OpenVPNClient
 import net.openvpn.ovpn3.ClientAPI_ProvideCreds
+import net.openvpn.ovpn3.ClientAPI_SessionToken
 
 /**
  * OpenVPN3 core adapter (v0.8.48) hosted inside Nitrogen's single
@@ -24,12 +25,24 @@ import net.openvpn.ovpn3.ClientAPI_ProvideCreds
 class OpenVpnClient(
     private val service: VpnService,
     private val profile: TunnelProfile,
+    private val prompt: (
+        OpenVpnAuth.PromptPlan,
+    ) -> OpenVpnAuth.PromptResult? = { plan ->
+        OpenVpnAuthPrompts.requestBlocking(profile.name, plan)
+    },
+    /** Persist a save-encrypted / session-only choice. */
+    private val onStoreProfile: (TunnelProfile) -> Unit = {},
     private val onStatus: (TunnelStatus) -> Unit,
 ) : ClientAPI_OpenVPNClient() {
 
     private var builder: VpnService.Builder? = null
     private var dnsServers = mutableListOf<String>()
     private var searchDomains = mutableListOf<String>()
+
+    /** Config-side dhcp-option DNS/search domains (fallback
+     *  when the server pushes none). */
+    private var configDns = emptyList<String>()
+    private var configSearchDomains = emptyList<String>()
     private var mtu = 0
     private var sessionName = "Nitrogen Tunnel"
 
@@ -51,9 +64,80 @@ class OpenVpnClient(
     @Volatile
     private var authFailed = false
 
-    /** True while a further credential pair remains to try. */
+    // ---- interactive auth state (slice C) ---------------------------
+    // Effective profile grows entered credentials for this session;
+    // the OTP response and CRV1 cookie live only in memory here,
+    // never in the profile, storage, logs or exports.
+
     @Volatile
-    private var authRetryPending = false
+    private var effective: TunnelProfile = profile
+
+    @Volatile
+    private var challengeResponse: String = ""
+
+    @Volatile
+    private var dynamicCookie: String = ""
+
+    /** CRV1 challenge captured from an AUTH_FAILED event. */
+    @Volatile
+    private var pendingDynamic: OpenVpnAuth.DynamicChallenge? = null
+
+    /**
+     * Session id / auth token from the server, memory only.
+     * With replacePasswordWithSessionID the core renegotiates
+     * with this instead of replaying a consumed OTP; we keep a
+     * copy only to know renegotiation is token-backed.
+     */
+    @Volatile
+    var hasSessionToken: Boolean = false
+        private set
+
+    /** Recent sanitized core lines, for stage classification only. */
+    private val recentLog = ArrayDeque<String>()
+
+    /** Stage already shown this attempt (fatal event + status dedupe). */
+    @Volatile
+    private var emittedStage: OpenVpnErrorStage? = null
+
+    private val secrets: List<String>
+        get() = listOf(
+            profile.ovpnPassword, profile.ovpnAltPassword,
+            profile.ovpnProxyPassword, profile.ovpnUsername,
+            profile.ovpnAltUsername, profile.ovpnProxyUsername,
+        ).filter { it.length >= 3 }
+
+    /**
+     * Emit one named, secret-free error: plain status line for Home,
+     * stage info for the sheet, stage code only in the log. Raw core
+     * text is classified in memory and never displayed or logged,
+     * locked or not.
+     */
+    private fun emitError(vararg raw: String?) {
+        val info = OpenVpnErrors.classify(
+            *raw, recentLog.joinToString("\n"),
+        )
+        if (emittedStage == info.stage) return
+        emittedStage = info.stage
+        AppLog.add("openvpn", info.logLine)
+        Log.w(TAG, info.logLine)
+        onStatus(
+            TunnelStatus(
+                TunnelState.ERROR,
+                message = info.statusLine,
+                ovpnError = info,
+            ),
+        )
+    }
+
+    /**
+     * Alt-pair retry only helps a plain login rejection. OTP,
+     * passphrase, cert or tls-crypt stages would fail identically
+     * with the second pair, so name the stage at once instead.
+     */
+    private fun retryWillHelp(vararg raw: String?): Boolean =
+        hasAltPair && OpenVpnErrors.classify(
+            *raw, recentLog.joinToString("\n"),
+        ).stage == OpenVpnErrorStage.AUTH_REJECTED
 
     private val hasAltPair: Boolean
         get() = profile.ovpnAltUsername.isNotBlank() &&
@@ -61,94 +145,242 @@ class OpenVpnClient(
             (profile.ovpnAltUsername != profile.ovpnUsername ||
                 profile.ovpnAltPassword != profile.ovpnPassword)
 
-    /**
-     * Blocking connect; run on a dedicated thread. On an auth
-     * failure with a second credential pair available, retries
-     * ONCE with that pair (fresh core instance) before any error
-     * reaches the UI.
-     */
-    fun run(relayPort: Int?) {
-        authRetryPending = hasAltPair
-        val firstAuthFailed = runAttempt(relayPort)
-        authRetryPending = false
-        if (!firstAuthFailed || userStopped || !hasAltPair) return
-        onStatus(
-            TunnelStatus(
-                TunnelState.CONNECTING,
-                message = connectingMessage(),
-            ),
-        )
-        val child = OpenVpnClient(
-            service,
-            profile.copy(
-                ovpnUsername = profile.ovpnAltUsername,
-                ovpnPassword = profile.ovpnAltPassword,
-                ovpnAltUsername = "",
-                ovpnAltPassword = "",
-            ),
-            onStatus,
-        )
-        activeChild = child
-        if (userStopped) {
-            child.stopClient()
-            onStatus(TunnelStatus(message = "Disconnected"))
-            return
-        }
-        child.runAttempt(relayPort)
+    private enum class Outcome {
+        DONE, AUTH_FAILED, DYNAMIC_CHALLENGE, CANCELLED,
+        KEY_PASSPHRASE_ERROR,
     }
 
-    /** One connect attempt. Returns true on auth failure. */
-    private fun runAttempt(relayPort: Int?): Boolean {
-        return try {
-            runInternal(relayPort)
-        } catch (t: Throwable) {
+    /**
+     * Blocking connect; run on a dedicated thread. Interactive
+     * auth loops here: missing username/password, a static
+     * challenge, an encrypted-key passphrase and dynamic CRV1
+     * OTP challenges prompt through [prompt] (the UI sheet);
+     * a plain auth failure with a second credential pair retries
+     * ONCE with that pair before any error reaches the UI.
+     */
+    fun run(relayPort: Int?) {
+        var dynamicRound = 0
+        var passphraseRetried = false
+        while (true) {
             if (userStopped) {
                 onStatus(TunnelStatus(message = "Disconnected"))
-                false
-            } else if (authFailed && authRetryPending) {
-                true
-            } else {
-                if (profile.locked) {
-                    // Locked: event/class name only, no detail
-                    // that could carry host or credential text.
-                    Log.e(TAG, "core failure: " +
-                        t.javaClass.simpleName)
-                } else {
-                    Log.e(TAG, "core failure", t)
-                }
-                onStatus(
-                    TunnelStatus(
-                        TunnelState.ERROR,
-                        message = if (profile.locked) {
-                            "OpenVPN connection failed."
+                return
+            }
+            when (attempt(relayPort)) {
+                Outcome.DONE, Outcome.CANCELLED -> return
+                Outcome.DYNAMIC_CHALLENGE -> {
+                    val challenge = pendingDynamic
+                    pendingDynamic = null
+                    if (!OpenVpnAuth.shouldAnswerDynamic(
+                            dynamicRound, challenge,
+                        )
+                    ) {
+                        onStatus(
+                            TunnelStatus(
+                                TunnelState.ERROR,
+                                message = "Server asked for a " +
+                                    "verification code too many " +
+                                    "times. Try connecting again.",
+                            ),
+                        )
+                        return
+                    }
+                    dynamicRound += 1
+                    val plan = OpenVpnAuth.plan(
+                        effective,
+                        needsAuthUserPass = true,
+                        dynamic = challenge,
+                        note = if (dynamicRound > 1) {
+                            "That code was not accepted. " +
+                                "Enter the new code."
                         } else {
-                            t.message
-                                ?: "OpenVPN core failed to start."
+                            ""
                         },
-                    ),
-                )
-                authFailed
+                    )
+                    onStatus(
+                        TunnelStatus(
+                            TunnelState.CONNECTING,
+                            message = "Verification required — " +
+                                "open Nitrogen to enter the code",
+                        ),
+                    )
+                    val result = prompt(plan)
+                    if (result == null || userStopped) {
+                        onStatus(
+                            TunnelStatus(
+                                message = "Sign-in cancelled",
+                            ),
+                        )
+                        return
+                    }
+                    challengeResponse = result.response
+                    dynamicCookie = challenge!!.cookie
+                    authFailed = false
+                }
+                Outcome.KEY_PASSPHRASE_ERROR -> {
+                    if (passphraseRetried || profile.locked) {
+                        onStatus(
+                            TunnelStatus(
+                                TunnelState.ERROR,
+                                message = "Key passphrase was " +
+                                    "not accepted. Check it and " +
+                                    "try again.",
+                            ),
+                        )
+                        return
+                    }
+                    passphraseRetried = true
+                    val plan = OpenVpnAuth.plan(
+                        effective,
+                        needsAuthUserPass = false,
+                        privateKeyPasswordRequired = true,
+                        forceKeyPassphrase = true,
+                        note = "That passphrase did not unlock " +
+                            "the client key.",
+                    )
+                    val result = prompt(plan)
+                    if (result == null || userStopped) {
+                        onStatus(
+                            TunnelStatus(
+                                message = "Sign-in cancelled",
+                            ),
+                        )
+                        return
+                    }
+                    effective = OpenVpnAuth.sessionProfile(
+                        effective, plan, result,
+                    )
+                    OpenVpnAuth.storedProfile(
+                        profile, plan, result,
+                    )?.let(onStoreProfile)
+                }
+                Outcome.AUTH_FAILED -> {
+                    if (!hasAltPair ||
+                        challengeResponse.isNotEmpty() ||
+                        dynamicCookie.isNotEmpty()
+                    ) {
+                        // Error status already surfaced.
+                        return
+                    }
+                    onStatus(
+                        TunnelStatus(
+                            TunnelState.CONNECTING,
+                            message = connectingMessage(),
+                        ),
+                    )
+                    val child = OpenVpnClient(
+                        service,
+                        profile.copy(
+                            ovpnUsername = profile.ovpnAltUsername,
+                            ovpnPassword = profile.ovpnAltPassword,
+                            ovpnAltUsername = "",
+                            ovpnAltPassword = "",
+                            ovpnKeyPassphrase =
+                                effective.ovpnKeyPassphrase,
+                        ),
+                        prompt,
+                        onStoreProfile,
+                        onStatus,
+                    )
+                    activeChild = child
+                    if (userStopped) {
+                        child.stopClient()
+                        onStatus(
+                            TunnelStatus(message = "Disconnected"),
+                        )
+                        return
+                    }
+                    child.run(relayPort)
+                    return
+                }
             }
         }
     }
 
-    private fun runInternal(relayPort: Int?): Boolean {
-        val config = ClientAPI_Config().apply {
-            content = OpenVpnConfig.prepareForCore(profile, relayPort)
+    /** One connect attempt, classified for the auth loop. */
+    private fun attempt(relayPort: Int?): Outcome {
+        authFailed = false
+        pendingDynamic = null
+        return try {
+            attemptInternal(relayPort)
+        } catch (t: Throwable) {
+            when {
+                userStopped -> {
+                    onStatus(TunnelStatus(message = "Disconnected"))
+                    Outcome.DONE
+                }
+                pendingDynamic != null ->
+                    Outcome.DYNAMIC_CHALLENGE
+                OpenVpnAuth.isKeyPassphraseError(t.message) ->
+                    Outcome.KEY_PASSPHRASE_ERROR
+                authFailed -> {
+                    if (!hasAltPair) authErrorStatus()
+                    Outcome.AUTH_FAILED
+                }
+                else -> {
+                    if (profile.locked) {
+                        // Locked: class name only, no detail that
+                        // could carry host or credential text.
+                        Log.e(TAG, "core failure: " +
+                            t.javaClass.simpleName)
+                    } else {
+                        Log.e(TAG, "core failure", t)
+                    }
+                    onStatus(
+                        TunnelStatus(
+                            TunnelState.ERROR,
+                            message = if (profile.locked) {
+                                "OpenVPN connection failed."
+                            } else {
+                                t.message
+                                    ?: "OpenVPN core failed to start."
+                            },
+                        ),
+                    )
+                    Outcome.DONE
+                }
+            }
+        }
+    }
+
+    private fun authErrorStatus() {
+        onStatus(
+            TunnelStatus(
+                TunnelState.ERROR,
+                message = if (challengeResponse.isNotEmpty()) {
+                    "Verification code not accepted. " +
+                        "Check the code and try again."
+                } else {
+                    "Server rejected the login " +
+                        "(auth failed). Try another city."
+                },
+            ),
+        )
+    }
+
+    private fun buildConfig(relayPort: Int?): ClientAPI_Config {
+        // Compat warnings + config-side DNS, parsed once.
+        runCatching {
+            OpenVpnConfig.parse(effective.ovpnConfig, effective.ovpnMode)
+        }.getOrNull()?.let { parsed ->
+            configDns = parsed.configDns
+            configSearchDomains = parsed.searchDomains
+            if (!profile.locked) {
+                parsed.warnings.forEach {
+                    AppLog.add("openvpn", it)
+                }
+            }
+        }
+        return ClientAPI_Config().apply {
+            content = OpenVpnConfig.prepareForCore(effective, relayPort)
             guiVersion = "Nitrogen Tunnel"
             // Compression follows the config (proven path):
-            // full only when the config asks for it, otherwise
+            // full when the config frames/allows it, refused
+            // when allow-compression no, otherwise
             // decompress-only so a pushed compress cannot break
             // framing the config never negotiated.
             setCompressionMode(
-                if (OpenVpnConfig.hasCompression(
-                        profile.ovpnConfig,
-                    )
-                ) {
-                    "yes"
-                } else {
-                    "asym"
-                },
+                OpenVpnConfig.compressionMode(effective.ovpnConfig),
             )
             setEnableLegacyAlgorithms(true)
             setEnableNonPreferredDCAlgorithms(true)
@@ -156,12 +388,24 @@ class OpenVpnClient(
             setGoogleDnsFallback(false)
             setSynchronousDnsLookup(true)
             connTimeout = 30
-            if (!OpenVpnConfig.hasClientCert(profile.ovpnConfig)) {
+            if (!OpenVpnConfig.hasClientCert(effective.ovpnConfig)) {
                 setDisableClientCert(true)
             }
+            val keyPass = effective.ovpnKeyPassphrase.ifBlank {
+                effective.ovpnKeyPassword
+            }
+            if (keyPass.isNotEmpty()) {
+                setPrivateKeyPassword(keyPass)
+            }
         }
-        val eval = eval_config(config)
+    }
+
+    private fun attemptInternal(relayPort: Int?): Outcome {
+        var eval = eval_config(buildConfig(relayPort))
         if (eval.error) {
+            if (OpenVpnAuth.isKeyPassphraseError(eval.message)) {
+                return Outcome.KEY_PASSPHRASE_ERROR
+            }
             onStatus(
                 TunnelStatus(
                     TunnelState.ERROR,
@@ -172,16 +416,121 @@ class OpenVpnClient(
                     },
                 ),
             )
-            return false
+            return Outcome.DONE
         }
-        if (!eval.autologin) {
+        val parsed = try {
+            OpenVpnConfig.parse(
+                effective.ovpnConfig, effective.ovpnMode,
+            )
+        } catch (_: Exception) {
+            null
+        }
+        // Prompt once for everything missing (username/password,
+        // static-challenge OTP, key passphrase). On a dynamic
+        // retry the code is already collected, so no re-prompt.
+        if (dynamicCookie.isEmpty()) {
+            val plan = OpenVpnAuth.plan(
+                effective,
+                needsAuthUserPass = !eval.autologin,
+                inlineUsername = parsed?.inlineUsername.orEmpty(),
+                inlinePassword = parsed?.inlinePassword.orEmpty(),
+                evalStaticChallenge = eval.staticChallenge,
+                evalStaticEcho = eval.staticChallengeEcho,
+                privateKeyPasswordRequired =
+                    eval.privateKeyPasswordRequired,
+            ).let { planned ->
+                // A static code already entered (passphrase retry)
+                // is not asked twice; OTPs are single-use but the
+                // first attempt never reached the server.
+                if (challengeResponse.isNotEmpty()) {
+                    planned.copy(
+                        fields = planned.fields -
+                            OpenVpnAuth.Field.CHALLENGE_RESPONSE,
+                    )
+                } else {
+                    planned
+                }
+            }
+            if (!plan.isEmpty) {
+                onStatus(
+                    TunnelStatus(
+                        TunnelState.CONNECTING,
+                        message = "Waiting for sign-in — " +
+                            "open Nitrogen to continue",
+                    ),
+                )
+                val result = prompt(plan)
+                if (result == null || userStopped) {
+                    onStatus(
+                        TunnelStatus(message = "Sign-in cancelled"),
+                    )
+                    return Outcome.CANCELLED
+                }
+                effective = OpenVpnAuth.sessionProfile(
+                    effective, plan, result,
+                )
+                OpenVpnAuth.storedProfile(profile, plan, result)
+                    ?.let(onStoreProfile)
+                if (OpenVpnAuth.Field.CHALLENGE_RESPONSE in
+                    plan.fields
+                ) {
+                    challengeResponse = result.response
+                }
+                if (OpenVpnAuth.Field.KEY_PASSPHRASE in plan.fields) {
+                    // Passphrase must be in the config the core
+                    // connects with: rebuild + re-evaluate.
+                    eval = eval_config(buildConfig(relayPort))
+                    if (eval.error) {
+                        return if (OpenVpnAuth.isKeyPassphraseError(
+                                eval.message,
+                            )
+                        ) {
+                            Outcome.KEY_PASSPHRASE_ERROR
+                        } else {
+                            onStatus(
+                                TunnelStatus(
+                                    TunnelState.ERROR,
+                                    message = if (profile.locked) {
+                                        "OpenVPN config error."
+                                    } else {
+                                        "OpenVPN config error: " +
+                                            eval.message
+                                    },
+                                ),
+                            )
+                            Outcome.DONE
+                        }
+                    }
+                }
+            }
+        }
+        if (!eval.autologin || dynamicCookie.isNotEmpty()) {
             val creds = ClientAPI_ProvideCreds().apply {
-                username = profile.ovpnUsername
-                password = profile.ovpnPassword
+                username = effective.ovpnUsername.ifBlank {
+                    parsed?.inlineUsername.orEmpty()
+                }
+                password = effective.ovpnPassword.ifEmpty {
+                    parsed?.inlinePassword.orEmpty()
+                }
+                // Static OTP -> core sends SCRV1; dynamic OTP ->
+                // core sends CRV1::<state>::<response>.
+                response = challengeResponse
+                dynamicChallengeCookie = dynamicCookie
+                // Cache for reconnects, and let the server's
+                // session id / auth token replace the password
+                // on renegotiation so a consumed OTP is never
+                // replayed and reneg never re-prompts.
                 cachePassword = true
+                replacePasswordWithSessionID = true
             }
             val status = provide_creds(creds)
             if (status.error) {
+                if (OpenVpnAuth.isKeyPassphraseError(
+                        status.message,
+                    )
+                ) {
+                    return Outcome.KEY_PASSPHRASE_ERROR
+                }
                 onStatus(
                     TunnelStatus(
                         TunnelState.ERROR,
@@ -193,7 +542,7 @@ class OpenVpnClient(
                         },
                     ),
                 )
-                return false
+                return Outcome.DONE
             }
         }
         onStatus(
@@ -203,28 +552,36 @@ class OpenVpnClient(
             ),
         )
         val status = connect()
+        if (userStopped) {
+            onStatus(TunnelStatus(message = "Disconnected"))
+            return Outcome.DONE
+        }
+        if (pendingDynamic != null) {
+            return Outcome.DYNAMIC_CHALLENGE
+        }
         val authError = authFailed ||
             status.status.contains("AUTH", true) ||
             status.message.contains("auth", true)
-        if (userStopped) {
-            onStatus(TunnelStatus(message = "Disconnected"))
-            return false
+        if (status.error &&
+            OpenVpnAuth.isKeyPassphraseError(status.message)
+        ) {
+            return Outcome.KEY_PASSPHRASE_ERROR
         }
-        if (status.error && authError && authRetryPending) {
-            // Second pair gets its chance; no error flash.
-            return true
+        if (status.error && authError) {
+            // Alt pair gets its chance with no error flash;
+            // otherwise surface the rejection now.
+            if (!hasAltPair || challengeResponse.isNotEmpty() ||
+                dynamicCookie.isNotEmpty()
+            ) {
+                authErrorStatus()
+            }
+            return Outcome.AUTH_FAILED
         }
         if (status.error) {
             onStatus(
                 TunnelStatus(
                     TunnelState.ERROR,
                     message = when {
-                        status.status.contains(
-                            "AUTH", true,
-                        ) || status.message.contains(
-                            "auth", true,
-                        ) -> "Server rejected the login " +
-                            "(auth failed). Try another city."
                         status.message.contains(
                             "timeout", true,
                         ) || status.status.contains(
@@ -244,11 +601,12 @@ class OpenVpnClient(
         } else {
             onStatus(TunnelStatus(message = "Disconnected"))
         }
-        return status.error && authError
+        return Outcome.DONE
     }
 
     fun stopClient() {
         userStopped = true
+        OpenVpnAuthPrompts.cancelPending()
         activeChild?.stopClient()
         try {
             stop()
@@ -288,12 +646,45 @@ class OpenVpnClient(
     override fun event(event: ClientAPI_Event) {
         val name = event.name.orEmpty()
         val info = event.info.orEmpty()
-        if (profile.locked) {
-            // Locked profile: event NAME only — info can carry
-            // host/credential detail and must never be logged.
+        if (profile.locked || info.startsWith("CRV1:")) {
+            // Locked profile / CRV1 cookie: event NAME only —
+            // info can carry host, credential or challenge-state
+            // detail and must never be logged.
             Log.i(TAG, "event=$name")
         } else {
-            Log.i(TAG, "event=$name info=$info error=${event.error}")
+            Log.i(
+                TAG,
+                Redact.safeMessage(
+                    profile,
+                    "event=$name info=$info " +
+                        "error=${event.error}",
+                    "openvpn event",
+                ),
+            )
+        }
+        // Dynamic OTP challenge: AUTH_FAILED whose info is a
+        // CRV1 cookie. Capture it for the auth loop; the cookie
+        // (state id + username) is never logged.
+        val dynamic = if (name.contains("AUTH_FAILED", true) ||
+            name.contains("DYNAMIC_CHALLENGE", true)
+        ) {
+            OpenVpnAuth.parseDynamicChallenge(info)
+        } else {
+            null
+        }
+        if (dynamic != null) {
+            pendingDynamic = dynamic
+            Log.i(TAG, "event=$name dynamic challenge")
+            if (!userStopped) {
+                onStatus(
+                    TunnelStatus(
+                        TunnelState.CONNECTING,
+                        message = "Verification required — " +
+                            "open Nitrogen to enter the code",
+                    ),
+                )
+            }
+            return
         }
         if (name.contains("AUTH_FAILED", true) ||
             (event.fatal && name.contains("AUTH", true))
@@ -314,21 +705,12 @@ class OpenVpnClient(
                 )
             }
             event.fatal -> {
-                if (!userStopped &&
-                    !(authFailed && authRetryPending)
+                if (!userStopped && pendingDynamic == null &&
+                    !(authFailed && retryWillHelp(name, info) &&
+                        challengeResponse.isEmpty() &&
+                        dynamicCookie.isEmpty())
                 ) {
-                    onStatus(
-                        TunnelStatus(
-                            TunnelState.ERROR,
-                            message = if (profile.locked) {
-                                "OpenVPN connection failed."
-                            } else {
-                                listOf(name, info)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(": ")
-                            },
-                        ),
-                    )
+                    emitError(name, info)
                 }
             }
             name == "RECONNECTING" || name == "CONNECTING" ||
@@ -356,12 +738,41 @@ class OpenVpnClient(
     override fun log(logInfo: ClientAPI_LogInfo) {
         val text = logInfo.text.orEmpty().trim()
         if (text.isEmpty()) return
-        if (profile.locked) {
+        // Sanitized copy feeds stage classification (e.g. an OTP
+        // challenge or tls-crypt HMAC line before AUTH_FAILED).
+        val safe = OpenVpnErrors.redact(text, secrets)
+        synchronized(recentLog) {
+            recentLog.addLast(safe)
+            while (recentLog.size > 12) recentLog.removeFirst()
+        }
+        if (profile.locked || text.contains("CRV1:") ||
+            text.contains("SCRV1:")) {
             Log.i(TAG, "core log (locked profile, hidden)")
         } else {
-            Log.i(TAG, text)
-            AppLog.add("openvpn", text)
+            Log.i(TAG, safe)
+            AppLog.add("openvpn", safe)
         }
+    }
+
+    /**
+     * Server session id / auth token. The core uses it for
+     * renegotiation (replacePasswordWithSessionID), so an OTP
+     * login renegotiates without re-asking the code. Value is
+     * never logged or persisted.
+     */
+    override fun session_token(
+        token: ClientAPI_SessionToken,
+    ): Boolean {
+        hasSessionToken = token.session_id.orEmpty().isNotEmpty()
+        if (hasSessionToken) {
+            Log.i(TAG, "session token received")
+            AppLog.add(
+                "openvpn",
+                "Session token received — renegotiation " +
+                    "uses the token, no code re-prompt",
+            )
+        }
+        return true
     }
 
     override fun socket_protect(
@@ -490,31 +901,54 @@ class OpenVpnClient(
         val b = builder ?: return -1
         b.setSession(sessionName)
         b.setBlocking(false)
+        // Profile MTU wins; else the core's tun-mtu (config or
+        // pushed, incl. >1500 jumbo) is honoured as-is instead
+        // of silently clamping to a size the server does not
+        // expect; 1400 only when neither says anything.
         val effectiveMtu = when {
             profile.ovpnMtu in 576..1500 -> profile.ovpnMtu
-            mtu in 576..1500 -> mtu
+            mtu in 256..9000 -> mtu
             else -> 1400
         }
         try {
             b.setMtu(effectiveMtu)
         } catch (_: Exception) {
         }
-        // DNS: profile override wins; else server-pushed; else a
-        // public resolver inside the tunnel (never carrier DNS).
+        // DNS: profile override wins; else server-pushed; else
+        // config dhcp-option DNS; else a public resolver inside
+        // the tunnel (never carrier DNS).
         val override = profile.ovpnDnsOverride.trim()
         val dns = when {
             override.isNotEmpty() -> listOf(override)
             dnsServers.isNotEmpty() -> dnsServers
+            configDns.isNotEmpty() -> configDns
             else -> listOf("8.8.8.8")
-        }
+        }.distinct()
         for (server in dns) {
             try {
                 b.addDnsServer(server)
             } catch (e: Exception) {
                 if (!profile.locked) Log.w(TAG, "addDnsServer $server: ${e.message}")
             }
+            // Host route for the resolver itself: on a split
+            // tunnel (route-only, no redirect-gateway) this is
+            // what actually keeps system DNS inside the tunnel
+            // — the honest Android equivalent of
+            // block-outside-dns. Harmless when a default route
+            // already covers it.
+            try {
+                when {
+                    OpenVpnConfig.parseIpv4(server) != null ->
+                        b.addRoute(server, 32)
+                    OpenVpnConfig.parseIpv6(server) != null ->
+                        b.addRoute(server, 128)
+                }
+            } catch (_: Exception) {
+            }
         }
-        for (domain in searchDomains) {
+        for (domain in (searchDomains + configSearchDomains)
+            .distinct()
+        ) {
             try {
                 b.addSearchDomain(domain)
             } catch (_: Exception) {

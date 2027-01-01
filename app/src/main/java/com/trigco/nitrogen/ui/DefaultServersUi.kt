@@ -134,6 +134,10 @@ fun DefaultServersScreen(
     onConnectDns: (DefaultDnsProfile) -> Unit = {},
     onConnectSsh: (DefaultSshProfile) -> Unit = {},
     onConnectXray: (DefaultXrayProfile) -> Unit = {},
+    onConnectXraySubscription: (
+        com.trigco.nitrogen.core.XraySubscription.Server,
+        Boolean,
+    ) -> Unit = { _, _ -> },
     onConnectWireGuard: (DefaultWireGuardProfile) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
@@ -400,7 +404,9 @@ fun DefaultServersScreen(
     // on an empty tab with no way back.
     val hasDnsProfiles = list?.dnsProfiles?.isNotEmpty() == true
     val hasSshProfiles = list?.sshProfiles?.isNotEmpty() == true
-    val hasXrayProfiles = list?.xrayProfiles?.isNotEmpty() == true
+    // Xray tab always shows: user subscriptions are added
+    // there even with no panel Xray profiles.
+    val hasXrayProfiles = true
     val hasWgProfiles =
         list?.wireguardProfiles?.isNotEmpty() == true
     // 0 = OpenVPN, 1 = DNS, 2 = SSH, 3 = Xray, 4 = WireGuard;
@@ -678,6 +684,13 @@ fun DefaultServersScreen(
                         }
                     }
                 effectiveTab == 3 -> {
+                    item(key = "xray-subscriptions") {
+                        XraySubscriptionSection(
+                            panelSubscriptions =
+                                current.xraySubscriptions,
+                            onConnect = onConnectXraySubscription,
+                        )
+                    }
                     // Xray profiles: icon/name/description/combo
                     // only — link/JSON/proxy stay hidden.
                     val xrayFiltered = current.xrayProfiles.filter {
@@ -690,7 +703,7 @@ fun DefaultServersScreen(
                         item(key = "xray-empty") {
                             LockedServersEmpty(
                                 NitrogenIcons.Bolt,
-                                "No Xray server matches",
+                                "No panel Xray server matches",
                             )
                         }
                     } else {

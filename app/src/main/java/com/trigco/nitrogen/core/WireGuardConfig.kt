@@ -23,6 +23,15 @@ import com.trigco.nitrogen.model.TunnelProfile
  */
 object WireGuardConfig {
 
+    /** Auto MTU (no profile/config value): safe on fragment-dropping carriers. */
+    const val DEFAULT_MTU = 1280
+
+    /** MTU clamp floor: below this IPv6 minimum-MTU assumptions break. */
+    const val MIN_MTU = 576
+
+    /** MTU clamp cap: 1500 path minus WireGuard/UDP/IP overhead. */
+    const val MAX_MTU = 1420
+
     data class Peer(
         val publicKey: String,
         val presharedKey: String = "",
@@ -84,122 +93,294 @@ object WireGuardConfig {
     /**
      * wireguard://<privateKey>@host[:port]?publicKey=&address=
      * &dns=&mtu=&presharedKey=&allowedIPs=&keepalive=#name
-     * (wg:// alias; key spellings case-insensitive). Also accepts
-     * a URL-encoded or base64 .conf after the scheme. Returns
-     * whitelist .conf text; null when malformed — never guess.
-     * A non-zero `reserved` (WARP) is rejected: the engine has
-     * no reserved-bytes support, importing it would not connect.
+     * (wg:// alias; key spellings case-insensitive, common
+     * aliases accepted: privateKey/peerPublicKey/psk/
+     * persistentKeepalive/endpoint/name params when the
+     * authority part is missing them). Also accepts a
+     * URL-encoded or base64 .conf after the scheme. Returns
+     * whitelist .conf text + fragment/param name; failure is a
+     * named reason via [parseLinkDetailed], never a guess.
+     * A non-zero `reserved` (WARP) is rejected by name: the
+     * engine has no reserved-bytes support, importing it
+     * would not connect.
      */
-    fun parseLink(raw: String): LinkResult? {
+    fun parseLink(raw: String): LinkResult? =
+        parseLinkDetailed(raw).getOrNull()
+
+    fun parseLinkDetailed(raw: String): Result<LinkResult> {
+        fun fail(reason: String): Result<LinkResult> =
+            Result.failure(IllegalArgumentException(reason))
         val text = raw.trim()
-        if (!looksLikeLink(text)) return null
+        if (!looksLikeLink(text)) {
+            return fail("Not a wireguard:// link.")
+        }
         val rest = text.substringAfter("://")
+        val fragmentName = rest.substringAfter('#', "")
+            .substringBefore('?')
+            .let { pctDecode(it).trim() }
         // Embedded .conf: try raw first (keys contain literal '+'),
         // then percent-decoded.
-        for (candidate in listOf(rest, pctDecode(rest))) {
-            if (looksLikeWg(candidate)) {
+        for (candidate in listOf(
+            rest, pctDecode(rest),
+            rest.substringBefore('#'),
+            pctDecode(rest.substringBefore('#')),
+        )) {
+            val confText = candidate
+            if (looksLikeWg(confText)) {
                 return try {
-                    parse(candidate)
-                    LinkResult(candidate.trim(), "")
-                } catch (e: Exception) {
-                    null
+                    parse(confText)
+                    Result.success(
+                        LinkResult(
+                            confText.trim(),
+                            if (confText.contains('#')) ""
+                            else fragmentName,
+                        ),
+                    )
+                } catch (e: IllegalArgumentException) {
+                    fail(e.message ?: "Invalid WireGuard config.")
                 }
             }
         }
         // Embedded base64 .conf (standard or URL-safe, padding optional).
         val b64raw = rest.substringBefore('#').substringBefore('?').trim()
-        val padded = b64raw + "=".repeat((4 - b64raw.length % 4) % 4)
-        for (decoder in listOf(
-            java.util.Base64.getDecoder(),
-            java.util.Base64.getUrlDecoder(),
-        )) {
-            val b64 = try {
-                String(decoder.decode(padded), Charsets.UTF_8)
-            } catch (e: Exception) {
-                continue
-            }
-            if (looksLikeWg(b64)) {
-                return try {
-                    parse(b64)
-                    LinkResult(b64.trim(), "")
+        if (b64raw.length >= 40 && !b64raw.contains('@')) {
+            val padded = b64raw + "=".repeat((4 - b64raw.length % 4) % 4)
+            for (decoder in listOf(
+                java.util.Base64.getDecoder(),
+                java.util.Base64.getUrlDecoder(),
+            )) {
+                val b64 = try {
+                    String(decoder.decode(padded), Charsets.UTF_8)
                 } catch (e: Exception) {
-                    null
+                    continue
+                }
+                if (looksLikeWg(b64)) {
+                    return try {
+                        parse(b64)
+                        Result.success(
+                            LinkResult(b64.trim(), fragmentName),
+                        )
+                    } catch (e: IllegalArgumentException) {
+                        fail(e.message ?: "Invalid WireGuard config.")
+                    }
                 }
             }
         }
+        // HTML-escaped separators from web panels (&amp;).
+        val uriText = text.replace("&amp;", "&")
         val uri = try {
-            java.net.URI(text)
+            java.net.URI(uriText)
         } catch (e: Exception) {
-            return null
+            return fail("WireGuard link is not a valid URL.")
         }
-        val host = uri.host ?: return null
-        val privateKey = pctDecode(uri.rawUserInfo ?: return null).trim()
-        if (!isValidKey(privateKey)) return null
         val params = mutableMapOf<String, String>()
-        uri.rawQuery?.split("&")?.forEach { part ->
-            val i = part.indexOf('=')
-            if (i > 0) {
-                params[part.substring(0, i).lowercase()] =
-                    pctDecode(part.substring(i + 1))
+        fun addParams(query: String?) {
+            query?.split("&")?.forEach { part ->
+                val i = part.indexOf('=')
+                if (i > 0) {
+                    params[part.substring(0, i).trim().lowercase()] =
+                        pctDecode(part.substring(i + 1))
+                }
             }
         }
+        addParams(uri.rawQuery)
+        // Query after the fragment (#name?dns=…): some panels
+        // emit it; the fragment before '?' stays the name.
+        val rawFragment = uri.rawFragment.orEmpty()
+        if (rawFragment.contains('?')) {
+            addParams(rawFragment.substringAfter('?'))
+        }
+        fun param(vararg names: String): String? =
+            names.firstNotNullOfOrNull { params[it] }
+                ?.takeIf { it.isNotBlank() }
         val reserved = params["reserved"].orEmpty()
         if (reserved.isNotBlank() &&
             reserved.split(",").any { it.trim() != "0" }
         ) {
-            return null
+            return fail(
+                "WireGuard link uses reserved bytes (WARP), " +
+                    "which this engine does not support.",
+            )
         }
-        val publicKey = params["publickey"] ?: params["public_key"]
-            ?: params["peerpublickey"] ?: return null
-        if (!isValidKey(publicKey.trim())) return null
-        val address = params["address"] ?: params["ip"]
-            ?: "10.0.0.2/32"
-        val port = if (uri.port > 0) uri.port else 51820
+        val privateKey = normalizeKey(
+            pctDecode(uri.rawUserInfo ?: "")
+                .ifBlank { param("privatekey", "private_key") ?: "" },
+        )
+        if (!isValidKey(privateKey)) {
+            return fail(
+                "WireGuard link PrivateKey is missing or not a " +
+                    "valid WireGuard key.",
+            )
+        }
+        val publicKey = normalizeKey(
+            param("publickey", "public_key", "peerpublickey")
+                ?: return fail(
+                    "WireGuard link is missing publicKey.",
+                ),
+        )
+        if (!isValidKey(publicKey)) {
+            return fail("WireGuard link publicKey is invalid.")
+        }
+        val presharedKey = param(
+            "presharedkey", "preshared_key", "psk",
+        )?.let { normalizeKey(it) }
+        if (presharedKey != null && !isValidKey(presharedKey)) {
+            return fail("WireGuard link presharedKey is invalid.")
+        }
+        val endpointParam = param("endpoint")
+        val host = uri.host
+        val endpoint = when {
+            host != null -> {
+                val port = if (uri.port > 0) uri.port else 51820
+                // URI.host may keep IPv6 brackets; normalise
+                // before re-wrapping or the endpoint becomes
+                // "[[addr]]:port".
+                val bare = host.trim('[', ']')
+                if (bare.contains(':')) "[$bare]:$port"
+                else "$bare:$port"
+            }
+            endpointParam != null -> endpointParam.trim()
+            else -> return fail(
+                "WireGuard link is missing the endpoint host.",
+            )
+        }
+        val address = param(
+            "address", "addresses", "ip", "interfaceaddress",
+        ) ?: "10.0.0.2/32"
+        val mtuRaw = param("mtu")
+        val mtu = mtuRaw?.toIntOrNull()
+        if (mtuRaw != null && mtu == null) {
+            return fail("WireGuard link MTU must be a number.")
+        }
+        val keepaliveRaw = param(
+            "keepalive", "persistentkeepalive",
+            "persistent_keepalive",
+        )
+        val keepalive = keepaliveRaw?.toIntOrNull()
+        if (keepaliveRaw != null && keepalive == null) {
+            return fail(
+                "WireGuard link keepalive must be a number.",
+            )
+        }
         val conf = buildString {
             append("[Interface]\n")
             append("PrivateKey = ").append(privateKey).append("\n")
             append("Address = ").append(address).append("\n")
-            params["dns"]?.takeIf { it.isNotBlank() }?.let {
+            param("dns")?.let {
                 append("DNS = ").append(it).append("\n")
             }
-            params["mtu"]?.toIntOrNull()?.let {
-                append("MTU = ").append(it).append("\n")
-            }
+            mtu?.let { append("MTU = ").append(it).append("\n") }
             append("\n[Peer]\n")
-            append("PublicKey = ").append(publicKey.trim()).append("\n")
-            (params["presharedkey"] ?: params["preshared_key"])
-                ?.takeIf { it.isNotBlank() }?.let {
-                    append("PresharedKey = ").append(it.trim())
-                        .append("\n")
-                }
-            append("Endpoint = ")
-            if (host.contains(':')) append('[').append(host).append(']')
-            else append(host)
-            append(':').append(port).append("\n")
+            append("PublicKey = ").append(publicKey).append("\n")
+            presharedKey?.let {
+                append("PresharedKey = ").append(it).append("\n")
+            }
+            append("Endpoint = ").append(endpoint).append("\n")
             append("AllowedIPs = ").append(
-                params["allowedips"] ?: params["allowed_ips"]
+                param("allowedips", "allowed_ips", "allowedip")
                     ?: "0.0.0.0/0, ::/0",
             ).append("\n")
-            (params["keepalive"] ?: params["persistentkeepalive"])
-                ?.toIntOrNull()?.takeIf { it > 0 }?.let {
-                    append("PersistentKeepalive = ").append(it)
-                        .append("\n")
-                }
+            keepalive?.takeIf { it > 0 }?.let {
+                append("PersistentKeepalive = ").append(it)
+                    .append("\n")
+            }
         }
         return try {
             parse(conf)
-            LinkResult(
-                conf,
-                uri.rawFragment?.let { pctDecode(it) }.orEmpty(),
+            Result.success(
+                LinkResult(
+                    conf,
+                    param("name")?.trim()
+                        ?: rawFragment.substringBefore('?')
+                            .let { pctDecode(it).trim() },
+                ),
             )
-        } catch (e: Exception) {
-            null
+        } catch (e: IllegalArgumentException) {
+            fail(e.message ?: "Invalid WireGuard link.")
+        }
+    }
+
+    /**
+     * Link or raw .conf -> whitelist .conf + name, with a named
+     * failure reason. .conf name comes only from an explicit
+     * leading "# Name: …" / "# Profile: …" comment; any other
+     * comment is not guessed into a profile name.
+     */
+    fun parseAnyDetailed(raw: String): Result<LinkResult> {
+        val text = raw.trim().trimStart('\uFEFF')
+        if (looksLikeLink(text)) return parseLinkDetailed(text)
+        if (!looksLikeWg(text)) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Not a WireGuard link or .conf " +
+                        "(needs [Interface] and [Peer]).",
+                ),
+            )
+        }
+        return try {
+            parse(text)
+            val name = text.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                ?.let { line ->
+                    Regex(
+                        "^#\\s*(?:name|profile)\\s*:\\s*(.+)$",
+                        RegexOption.IGNORE_CASE,
+                    ).find(line)?.groupValues?.get(1)?.trim()
+                }
+                .orEmpty()
+            Result.success(LinkResult(text, name))
+        } catch (e: IllegalArgumentException) {
+            Result.failure(e)
+        }
+    }
+
+    fun parseAny(raw: String): LinkResult? =
+        parseAnyDetailed(raw).getOrNull()
+
+    /** Canonical whitelist .conf text for a parsed config
+     *  (every peer + ListenPort preserved). */
+    fun toConf(cfg: Config): String = buildString {
+        append("[Interface]\n")
+        append("PrivateKey = ").append(cfg.privateKey).append("\n")
+        append("Address = ")
+            .append(cfg.addresses.joinToString(", ")).append("\n")
+        if (cfg.dns.isNotEmpty()) {
+            append("DNS = ")
+                .append(cfg.dns.joinToString(", ")).append("\n")
+        }
+        if (cfg.mtu > 0) append("MTU = ").append(cfg.mtu).append("\n")
+        if (cfg.listenPort > 0) {
+            append("ListenPort = ").append(cfg.listenPort)
+                .append("\n")
+        }
+        for (peer in cfg.peers) {
+            append("\n[Peer]\n")
+            append("PublicKey = ").append(peer.publicKey)
+                .append("\n")
+            if (peer.presharedKey.isNotEmpty()) {
+                append("PresharedKey = ").append(peer.presharedKey)
+                    .append("\n")
+            }
+            if (peer.endpoint.isNotBlank()) {
+                append("Endpoint = ").append(peer.endpoint)
+                    .append("\n")
+            }
+            append("AllowedIPs = ")
+                .append(peer.allowedIps.joinToString(", "))
+                .append("\n")
+            if (peer.keepalive > 0) {
+                append("PersistentKeepalive = ")
+                    .append(peer.keepalive).append("\n")
+            }
         }
     }
 
     fun looksLikeWg(text: String): Boolean {
         val t = text.trim().trimStart('\uFEFF')
-        return t.contains("[Interface]") && t.contains("[Peer]")
+        return Regex("""(?im)^\[\s*interface\s*]""")
+            .containsMatchIn(t) &&
+            Regex("""(?im)^\[\s*peer\s*]""").containsMatchIn(t)
     }
 
     private val interfaceKeys = setOf("privatekey", "address", "dns", "mtu", "listenport")
@@ -217,6 +398,7 @@ object WireGuardConfig {
         var listenPort = 0
         val peers = mutableListOf<MutableMap<String, String>>()
         var currentPeer: MutableMap<String, String>? = null
+        val seenInterfaceKeys = mutableSetOf<String>()
 
         for (rawLine in text.trimStart('\uFEFF').lineSequence()) {
             var line = rawLine.trim()
@@ -250,15 +432,32 @@ object WireGuardConfig {
                     if (key !in interfaceKeys)
                         throw IllegalArgumentException(
                             "Interface option '$key' is not supported (scripts are never run).")
+                    // Single-value keys twice is ambiguous
+                    // (which key wins?) — name it instead of
+                    // silently taking the last. Address/DNS
+                    // accumulate, as wg-quick allows.
+                    if (key in setOf("privatekey", "mtu", "listenport") &&
+                        !seenInterfaceKeys.add(key)
+                    ) {
+                        throw IllegalArgumentException(
+                            "Interface option '$key' appears twice " +
+                                "in WireGuard config.")
+                    }
                     when (key) {
-                        "privatekey" -> privateKey = value
+                        "privatekey" -> privateKey = normalizeKey(value)
                         // Repeated Address/DNS lines accumulate
                         // (wg-quick allows them); last-wins would
                         // silently drop an address family.
                         "address" -> addresses += splitList(value)
                         "dns" -> dns += splitList(value)
-                        "mtu" -> mtu = value.toIntOrNull()
-                            ?: throw IllegalArgumentException("MTU must be a number.")
+                        "mtu" -> {
+                            mtu = value.toIntOrNull()
+                                ?: throw IllegalArgumentException(
+                                    "MTU must be a number.")
+                            if (mtu !in 576..9000)
+                                throw IllegalArgumentException(
+                                    "MTU must be 576-9000.")
+                        }
                         "listenport" -> {
                             listenPort = value.toIntOrNull()
                                 ?: throw IllegalArgumentException("ListenPort must be a number.")
@@ -270,7 +469,21 @@ object WireGuardConfig {
                 "peer" -> {
                     if (key !in peerKeys)
                         throw IllegalArgumentException("Peer option '$key' is not supported.")
-                    currentPeer?.put(key, value)
+                    // AllowedIPs may repeat (accumulates, as in
+                    // wg-quick); other peer keys twice is
+                    // ambiguous and named instead of last-wins.
+                    if (key == "allowedips" &&
+                        currentPeer?.containsKey(key) == true
+                    ) {
+                        currentPeer[key] =
+                            currentPeer[key] + ", " + value
+                    } else if (currentPeer?.containsKey(key) == true) {
+                        throw IllegalArgumentException(
+                            "Peer option '$key' appears twice " +
+                                "in WireGuard config.")
+                    } else {
+                        currentPeer?.put(key, value)
+                    }
                 }
                 else -> throw IllegalArgumentException("WireGuard config must start with [Interface].")
             }
@@ -287,16 +500,21 @@ object WireGuardConfig {
             throw IllegalArgumentException("At least one [Peer] is required.")
         val seenPeerKeys = mutableSetOf<String>()
         val parsedPeers = peers.map { p ->
-            val pub = p["publickey"] ?: ""
+            val pub = normalizeKey(p["publickey"] ?: "")
             if (!isValidKey(pub))
                 throw IllegalArgumentException("Peer PublicKey is missing or invalid.")
             if (isAllZeroKey(pub))
                 throw IllegalArgumentException("Peer PublicKey is all zero.")
             if (!seenPeerKeys.add(pub))
                 throw IllegalArgumentException("Duplicate peer PublicKey in WireGuard config.")
-            val psk = p["presharedkey"] ?: ""
-            if (psk.isNotEmpty() && !isValidKey(psk))
+            val pskRaw = normalizeKey(p["presharedkey"] ?: "")
+            if (pskRaw.isNotEmpty() && !isValidKey(pskRaw))
                 throw IllegalArgumentException("Peer PresharedKey is invalid.")
+            // All-zero PresharedKey is wg's "none"; normalise it
+            // away so the field/UAPI never carry a fake secret.
+            val psk = if (pskRaw.isNotEmpty() &&
+                isAllZeroKey(pskRaw)
+            ) "" else pskRaw
             val endpoint = (p["endpoint"] ?: "").trim()
             if (endpoint.isNotEmpty()) validateEndpoint(endpoint)
             val allowedRaw = p["allowedips"]
@@ -351,8 +569,19 @@ object WireGuardConfig {
         return Config(
             privateKey = privateKey,
             addresses = normAddresses,
-            // Search domains dropped (see class doc); IP literals kept.
-            dns = dns.filter { isIpLiteral(it) }.distinct(),
+            // Search domains dropped (see class doc); IP literals
+            // kept. An entry that looks like an IPv4 address but
+            // is not one (999.1.1.1) is a typo, not a search
+            // domain — name it instead of dropping silently.
+            dns = dns.also { entries ->
+                entries.firstOrNull {
+                    it.all { c -> c.isDigit() || c == '.' } &&
+                        !isIpLiteral(it)
+                }?.let {
+                    throw IllegalArgumentException(
+                        "DNS entry '$it' is not a valid IP address.")
+                }
+            }.filter { isIpLiteral(it) }.distinct(),
             mtu = mtu,
             peers = parsedPeers,
             listenPort = listenPort,
@@ -361,6 +590,20 @@ object WireGuardConfig {
 
     private fun splitList(v: String): List<String> =
         v.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    /**
+     * URL-safe base64 (-/_ , padding optional) -> standard
+     * padded form when that yields a valid 32-byte key;
+     * anything else returns trimmed input unchanged so the
+     * caller's named validation reports it as-is.
+     */
+    fun normalizeKey(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty() || isValidKey(t)) return t
+        val std = t.replace('-', '+').replace('_', '/')
+        val padded = std + "=".repeat((4 - std.length % 4) % 4)
+        return if (isValidKey(padded)) padded else t
+    }
 
     fun isValidKey(b64: String): Boolean = try {
         val t = b64.trim()
@@ -443,6 +686,14 @@ object WireGuardConfig {
                 else -> (bytes[i].toInt() and (0xff shl (8 - bits))).toByte()
             }
         }
+        // All-zero must stay canonical "::" / "0.0.0.0":
+        // InetAddress expands v6 zero to 0:0:…:0 on some
+        // runtimes, which would break the default-route
+        // checks (contains("::/0")) and show ugly in fields.
+        if (bytes.all { it == 0.toByte() }) {
+            return (if (bytes.size == 16) "::" else "0.0.0.0") +
+                "/$prefix"
+        }
         val masked = try {
             java.net.InetAddress.getByAddress(bytes).hostAddress ?: ip
         } catch (e: Exception) {
@@ -483,23 +734,69 @@ object WireGuardConfig {
     }
 
     private fun validateEndpoint(endpoint: String) {
-        val host = endpoint.substringBeforeLast(":").trim('[', ']')
-        val port = endpoint.substringAfterLast(":").toIntOrNull()
-        if (host.isBlank() || host.any { it.isWhitespace() } ||
-            port == null || port !in 1..65535 ||
-            !endpoint.contains(":")
-        ) {
+        val host: String
+        val port: Int?
+        if (endpoint.startsWith("[")) {
+            val close = endpoint.indexOf(']')
+            host = if (close > 0) {
+                endpoint.substring(1, close)
+            } else {
+                ""
+            }
+            port = if (close > 0 &&
+                endpoint.getOrNull(close + 1) == ':'
+            ) {
+                endpoint.substring(close + 2).toIntOrNull()
+            } else {
+                null
+            }
+            if (!isIpLiteral(host)) {
+                throw IllegalArgumentException(
+                    "Peer Endpoint IPv6 host must be a valid " +
+                        "address in [brackets]:port.")
+            }
+        } else {
+            // Unbracketed host:port only. A bare IPv6 address
+            // here is ambiguous with the port — name it.
+            if (endpoint.count { it == ':' } != 1) {
+                throw IllegalArgumentException(
+                    "Peer Endpoint must be host:port " +
+                        "(IPv6 as [address]:port).")
+            }
+            host = endpoint.substringBefore(":")
+            port = endpoint.substringAfter(":").toIntOrNull()
+            if (host.isBlank() ||
+                !host.all {
+                    it.isLetterOrDigit() || it == '.' ||
+                        it == '-' || it == '_'
+                }
+            ) {
+                throw IllegalArgumentException(
+                    "Peer Endpoint host is not a valid " +
+                        "hostname or IP address.")
+            }
+        }
+        if (port == null || port !in 1..65535) {
             throw IllegalArgumentException(
-                "Peer Endpoint must be host:port with port 1-65535.")
+                "Peer Endpoint port must be 1-65535.")
         }
     }
 
     /** Validation error or null. */
     fun validate(profile: TunnelProfile): String? = try {
         val cfg = parse(profile.wgConfig)
-        if (cfg.peers.any { it.endpoint.isBlank() })
-            "Peer Endpoint is missing (host:port)."
-        else null
+        when {
+            cfg.peers.any { it.endpoint.isBlank() } ->
+                "Peer Endpoint is missing (host:port)."
+            profile.wgMtu != 0 && profile.wgMtu !in 576..9000 ->
+                "MTU must be 576-9000."
+            else -> profile.wgDnsOverride.split(",")
+                .map { it.trim() }.filter { it.isNotEmpty() }
+                .firstOrNull { !isIpLiteral(it) }
+                ?.let {
+                    "DNS entry '$it' is not a valid IP address."
+                }
+        }
     } catch (e: IllegalArgumentException) {
         e.message
     }
@@ -507,17 +804,31 @@ object WireGuardConfig {
     fun summary(profile: TunnelProfile): String = "WIREGUARD · UDP"
 
     /**
-     * Effective MTU: profile override > config > 1280 default,
+     * Effective MTU: profile override > config > 1280 Auto default,
      * clamped 576..1420. 1420 = 1500 path minus WG/UDP/IP overhead;
      * a larger TUN MTU (e.g. config 1500) fragments/blackholes on
      * carriers that drop fragments, so it is capped, not honoured.
+     *
+     * This value is applied ONLY via VpnService.Builder.setMtu()
+     * before establish() and handed to Go as the pinned device MTU.
+     * Go must never ioctl it into the interface: apps have no
+     * CAP_NET_ADMIN and SIOCSIFMTU returns EPERM ("failed to set
+     * MTU of TUN device: permission denied", API 27 screenshot).
+     * Mirrors clampWireGuardMTU in Go (mobile/wireguard_tun.go).
      */
     fun effectiveMtu(profile: TunnelProfile, cfg: Config): Int =
         when {
             profile.wgMtu > 0 -> profile.wgMtu
             cfg.mtu > 0 -> cfg.mtu
-            else -> 1280
-        }.coerceIn(576, 1420)
+            else -> DEFAULT_MTU
+        }.coerceIn(MIN_MTU, MAX_MTU)
+
+    /** Where effectiveMtu came from, for stage logs: profile/config/auto. */
+    fun mtuSource(profile: TunnelProfile, cfg: Config): String = when {
+        profile.wgMtu > 0 -> "profile"
+        cfg.mtu > 0 -> "config"
+        else -> "auto"
+    }
 
     /**
      * DNS servers safe to hand to Builder.addDnsServer: IP literals

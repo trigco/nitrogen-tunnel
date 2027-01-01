@@ -26,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -57,10 +59,13 @@ import com.trigco.nitrogen.model.TunnelProfile
  * always-present slot, so revealing never shifts layout.
  *
  * Override fields are populated live from the parsed link /
- * config (SNI, WS host/path, cert pin/verify; WG DNS/MTU) so
- * Edit never shows a pasted link beside blank overrides. A
- * value the user typed over an auto-filled one is a manual
+ * config (SNI, WS host/path, cert pin/verify; every
+ * WireGuard field — address/DNS/MTU/private/public/
+ * preshared/allowed IPs/endpoint/keepalive/name) so Edit
+ * never shows a pasted link beside blank fields. A value
+ * the user typed over an auto-filled one is a manual
  * override and is preserved when the link changes again.
+ * WireGuard private/preshared keys use SecretField eyes.
  */
 
 fun xrayComboLabel(combo: String): String =
@@ -85,6 +90,22 @@ val XRAY_COMBO_PRESETS = listOf(
     "proxy-payload" to "Proxy + payload",
     "socks5" to "SOCKS5 proxy",
     "socks4" to "SOCKS4 proxy",
+)
+
+private val UUID_RE = Regex(
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
+        "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+)
+
+val XRAY_PRESETS = listOf(
+    "reality-vision" to "Reality Vision",
+    "reality-grpc" to "Reality gRPC",
+    "ws-tls" to "WS + TLS",
+    "xhttp-tls" to "XHTTP + TLS",
+    "trojan-ws" to "Trojan WS",
+    "ss2022" to "SS 2022",
+    "hysteria2" to "Hysteria2",
+    "fragment-mux" to "Fragment + Mux",
 )
 
 class XrayForm(profile: TunnelProfile = TunnelProfile()) {
@@ -121,6 +142,164 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         if (profile.xrayMtu > 0) profile.xrayMtu.toString() else "",
     )
 
+    // ---- Manual (custom) fields: full structured form ----
+    // Two-way with [config]: pasting a link/JSON fills every
+    // field; editing any field regenerates the canonical link
+    // via XrayConfig.toLink (lossless: unknown params ride in
+    // extraParams). SNI/WS host/path/pin/verify above ARE the
+    // manual TLS fields (one state, no duplicate overrides).
+    var protocol by mutableStateOf("vless")
+    var address by mutableStateOf("")
+    var port by mutableStateOf("443")
+    var credential by mutableStateOf("") // UUID or password
+    var method by mutableStateOf("") // SS cipher / VMess cipher
+    var flow by mutableStateOf("")
+    var transport by mutableStateOf("tcp")
+    var security by mutableStateOf("none")
+    var serviceName by mutableStateOf("")
+    var mode by mutableStateOf("")
+    var alpn by mutableStateOf("")
+    var fingerprint by mutableStateOf("")
+    var publicKey by mutableStateOf("")
+    var shortId by mutableStateOf("")
+    var spiderX by mutableStateOf("")
+    var encryption by mutableStateOf("")
+    var headerType by mutableStateOf("")
+    var seed by mutableStateOf("")
+    var obfs by mutableStateOf("")
+    var obfsPassword by mutableStateOf("")
+    var finalMask by mutableStateOf("")
+    var fragment by mutableStateOf("")
+    var mux by mutableStateOf(false)
+    var muxConcurrency by mutableStateOf("")
+    private var extraParams: Map<String, String> = emptyMap()
+    private var alterId = 0
+    var echConfigList by mutableStateOf("")
+    var xhttpExtra by mutableStateOf("")
+    var headers by mutableStateOf("")
+    private var portHopping = ""
+    private var allowInsecureLegacy = false
+
+    private fun syncManualFromLink(link: XrayConfig.Link) {
+        protocol = link.protocol
+        address = link.host
+        port = link.port.toString()
+        credential = link.id
+        method = link.method
+        flow = link.flow
+        transport = link.network
+        security = link.security
+        serviceName = link.serviceName
+        mode = link.mode
+        alpn = link.alpn
+        fingerprint = link.fingerprint
+        publicKey = link.publicKey
+        shortId = link.shortId
+        spiderX = link.spiderX
+        encryption = link.encryption
+        headerType = link.headerType
+        seed = link.seed
+        obfs = link.obfs
+        obfsPassword = link.obfsPassword
+        finalMask = link.finalMask
+        fragment = link.fragment
+        mux = link.muxEnabled
+        muxConcurrency = if (link.muxConcurrency > 0) {
+            link.muxConcurrency.toString()
+        } else {
+            ""
+        }
+        extraParams = link.extraParams
+        alterId = link.alterId
+        echConfigList = link.echConfigList
+        xhttpExtra = link.extra
+        headers = link.headers
+        portHopping = link.portHopping
+        allowInsecureLegacy = link.allowInsecureLegacy
+    }
+
+    fun manualLink(): XrayConfig.Link = XrayConfig.Link(
+        protocol = protocol,
+        host = address.trim(),
+        port = port.toIntOrNull() ?: 443,
+        id = credential.trim(),
+        method = method.trim(),
+        network = if (protocol == "hysteria") {
+            "hysteria"
+        } else {
+            transport
+        },
+        security = if (protocol == "hysteria") {
+            "tls"
+        } else {
+            security
+        },
+        sni = sni.trim(),
+        hostHeader = wsHost.trim(),
+        path = wsPath.trim(),
+        serviceName = serviceName.trim(),
+        flow = flow.trim(),
+        fingerprint = fingerprint.trim(),
+        publicKey = publicKey.trim(),
+        shortId = shortId.trim(),
+        spiderX = spiderX.trim(),
+        alpn = alpn.trim(),
+        headerType = headerType.trim(),
+        seed = seed.trim(),
+        mode = mode.trim(),
+        name = name.trim(),
+        pinnedPeerCertSha256 = pinnedPeerCertSha256.trim(),
+        verifyPeerCertByName = verifyPeerCertByName.trim(),
+        allowInsecureLegacy = allowInsecureLegacy,
+        obfs = obfs.trim(),
+        obfsPassword = obfsPassword,
+        encryption = encryption.trim(),
+        alterId = alterId,
+        echConfigList = echConfigList.trim(),
+        extra = xhttpExtra.trim(),
+        headers = headers.trim(),
+        portHopping = portHopping,
+        finalMask = finalMask.trim(),
+        fragment = fragment.trim(),
+        muxEnabled = mux,
+        muxConcurrency = muxConcurrency.toIntOrNull() ?: 0,
+        // A manual edit supersedes a stale SIP003 plugin.
+        extraParams = extraParams - "plugin",
+    )
+
+    /** Manual field edit: regenerate the canonical link into
+     *  [config] (the stored profile value). Blank address or
+     *  credential leaves config untouched so a half-typed form
+     *  never destroys a pasted link. */
+    fun onManualChange() {
+        if (address.isBlank() || credential.isBlank()) return
+        config = XrayConfig.toLink(manualLink())
+    }
+
+    fun onProtocolChange(value: String) {
+        protocol = value
+        when (value) {
+            "hysteria" -> {
+                transport = "hysteria"; security = "tls"
+            }
+            "trojan" -> if (security == "none") security = "tls"
+            "shadowsocks" -> if (method.isBlank() ||
+                method in VMESS_CIPHERS
+            ) {
+                method = "aes-128-gcm"
+            }
+            "vmess" -> if (method.isBlank() ||
+                method in SS_METHODS
+            ) {
+                method = "auto"
+            }
+        }
+        if (transport == "hysteria" && value != "hysteria") {
+            transport = "tcp"
+        }
+        onManualChange()
+    }
+
     // Last values copied from the parsed link, per field. A
     // field still blank or still equal to its last auto value
     // follows the link; anything else is a manual override.
@@ -149,6 +328,7 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         val link = XrayConfig.parseLink(t)
             ?: XrayConfig.parseJsonLink(t)
             ?: return
+        syncManualFromLink(link)
         if (sni.isBlank() || sni == autoSni) sni = link.sni
         autoSni = link.sni
         if (wsHost.isBlank() || wsHost == autoWsHost) {
@@ -212,6 +392,136 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
             profileCustomized = true,
         )
 
+    /** Inline per-field errors for the pro editor (key =
+     *  field id). Empty = every visible field is valid. */
+    fun fieldErrors(): Map<String, String> {
+        val e = mutableMapOf<String, String>()
+        if (address.isBlank()) {
+            e["address"] = "Address is required"
+        } else if (address.any { it.isWhitespace() }) {
+            e["address"] = "No spaces in address"
+        }
+        val p = port.toIntOrNull()
+        if (p == null || p !in 1..65535) {
+            e["port"] = "1–65535"
+        }
+        if (credential.isBlank()) {
+            e["credential"] = "Required"
+        } else if (protocol in setOf("vless", "vmess") &&
+            !UUID_RE.matches(credential.trim())
+        ) {
+            e["credential"] = "UUID format expected"
+        }
+        if (protocol == "shadowsocks" && method.isBlank()) {
+            e["method"] = "Method is required"
+        }
+        if (security == "reality") {
+            if (publicKey.isBlank()) {
+                e["publicKey"] = "Reality public key required"
+            }
+            if (shortId.isNotBlank() &&
+                (shortId.length % 2 != 0 ||
+                    shortId.any {
+                        it !in '0'..'9' && it !in 'a'..'f' &&
+                            it !in 'A'..'F'
+                    })
+            ) {
+                e["shortId"] = "Even-length hex"
+            }
+        }
+        if (fragment.isNotBlank() &&
+            !Regex(
+                "^[A-Za-z0-9_-]+,\\d+(-\\d+)?,\\d+(-\\d+)?$",
+            ).matches(fragment.trim())
+        ) {
+            e["fragment"] = "packets,length,delay"
+        }
+        for ((key, value) in listOf(
+            "finalMask" to finalMask,
+            "headers" to headers,
+            "extra" to xhttpExtra,
+        )) {
+            if (value.isNotBlank() &&
+                runCatching {
+                    org.json.JSONObject(value)
+                }.isFailure
+            ) {
+                e[key] = "JSON object expected"
+            }
+        }
+        if (pinnedPeerCertSha256.isNotBlank() &&
+            XrayConfig.normalizePins(pinnedPeerCertSha256) == null
+        ) {
+            e["pin"] = "SHA-256 pin (64 hex or base64)"
+        }
+        if (obfs == "salamander" && obfsPassword.isBlank()) {
+            e["obfsPassword"] = "Required for salamander"
+        }
+        if (mux && muxConcurrency.isNotBlank() &&
+            (muxConcurrency.toIntOrNull() ?: -1) !in 1..1024
+        ) {
+            e["muxConcurrency"] = "1–1024"
+        }
+        return e
+    }
+
+    /** One-tap pro presets: set protocol/transport/security
+     *  shape only — address, credential and name are kept. */
+    fun applyPreset(id: String) {
+        when (id) {
+            "reality-vision" -> {
+                protocol = "vless"; transport = "tcp"
+                security = "reality"; flow = "xtls-rprx-vision"
+                fingerprint = "chrome"; alpn = "h2"
+                if (port.isBlank()) port = "443"
+            }
+            "reality-grpc" -> {
+                protocol = "vless"; transport = "grpc"
+                security = "reality"; flow = ""
+                fingerprint = "chrome"
+                if (serviceName.isBlank()) {
+                    serviceName = "grpc"
+                }
+            }
+            "ws-tls" -> {
+                if (protocol == "hysteria") protocol = "vless"
+                transport = "ws"; security = "tls"; flow = ""
+                if (wsPath.isBlank()) wsPath = "/"
+                if (alpn.isBlank()) alpn = "http/1.1"
+            }
+            "xhttp-tls" -> {
+                if (protocol == "hysteria") protocol = "vless"
+                transport = "xhttp"; security = "tls"; flow = ""
+                mode = "stream-up"
+                if (wsPath.isBlank()) wsPath = "/"
+            }
+            "trojan-ws" -> {
+                protocol = "trojan"; transport = "ws"
+                security = "tls"; flow = ""
+                if (wsPath.isBlank()) wsPath = "/"
+            }
+            "ss2022" -> {
+                protocol = "shadowsocks"; transport = "tcp"
+                security = "none"
+                method = "2022-blake3-aes-128-gcm"
+                if (port.isBlank()) port = "8388"
+            }
+            "hysteria2" -> {
+                protocol = "hysteria"; transport = "hysteria"
+                security = "tls"
+                if (port.isBlank()) port = "443"
+            }
+            "fragment-mux" -> {
+                fragment = "tlshello,100-200,10-20"
+                mux = true
+                if (muxConcurrency.isBlank()) {
+                    muxConcurrency = "8"
+                }
+            }
+        }
+        onManualChange()
+    }
+
     fun validationError(): String? = XrayConfig.validate(build())
 }
 
@@ -222,73 +532,253 @@ class WireGuardForm(profile: TunnelProfile = TunnelProfile()) {
     var config by mutableStateOf(
         if (profile.locked) "" else profile.wgConfig,
     )
+    // Every parsed field is visible/editable (Edit auto-fill):
+    // interface address/DNS/MTU/private key, peer endpoint/
+    // public/preshared/allowed IPs/keepalive. Locked profiles
+    // keep all of these out of UI state; only the non-secret
+    // DNS/MTU overrides are editable there.
+    var address by mutableStateOf("")
     var dnsOverride by mutableStateOf(profile.wgDnsOverride)
     var mtu by mutableStateOf(
         if (profile.wgMtu > 0) profile.wgMtu.toString() else "",
     )
+    var privateKey by mutableStateOf("")
+    var publicKey by mutableStateOf("")
+    var presharedKey by mutableStateOf("")
+    var allowedIps by mutableStateOf("")
+    var endpoint by mutableStateOf("")
+    var keepalive by mutableStateOf("")
 
-    // Same auto/manual rule as XrayForm: DNS/MTU follow the
-    // pasted .conf until the user types over them.
-    private var autoDns = ""
-    private var autoMtu = ""
+    /** Peers in the last good parse; fields edit peer 1,
+     *  extra peers are preserved verbatim on save. */
+    var peerCount by mutableStateOf(0)
+        private set
+
+    /** Named parse failure for the current config/link text,
+     *  shown live under the field; null when it parses. */
+    var parseError by mutableStateOf<String?>(null)
+        private set
+
+    private val lockedForm = profile.locked
+    private var parsed: WireGuardConfig.Config? = null
+
+    // Last auto-filled value per field. A field still blank or
+    // still equal to its auto value follows the config/link;
+    // anything the user typed over it is a manual override
+    // and wins when the config changes again.
+    private val autoValues = mutableMapOf<String, String>()
+    private var autoName = ""
 
     init {
-        syncOverridesFromConfig()
+        if (!lockedForm) {
+            syncFromConfig()
+            // Saved DNS/MTU overrides win over the config's own
+            // values (they were the user's manual choice).
+            if (profile.wgDnsOverride.isNotBlank()) {
+                dnsOverride = profile.wgDnsOverride
+            }
+            if (profile.wgMtu > 0) {
+                mtu = profile.wgMtu.toString()
+            }
+        }
     }
 
     fun onConfigChange(text: String) {
         config = text
-        syncOverridesFromConfig()
+        syncFromConfig()
     }
 
-    private fun syncOverridesFromConfig() {
+    private fun follow(
+        key: String,
+        current: String,
+        parsedValue: String,
+        set: (String) -> Unit,
+    ) {
+        if (current.isBlank() || current == autoValues[key]) {
+            set(parsedValue)
+        }
+        autoValues[key] = parsedValue
+    }
+
+    private fun syncFromConfig() {
         val t = config.trim()
-        if (t.isEmpty()) return
-        val parsed = runCatching { WireGuardConfig.parse(t) }
-            .getOrNull() ?: return
-        val dns = parsed.dns.joinToString(", ")
-        if (dnsOverride.isBlank() || dnsOverride == autoDns) {
-            dnsOverride = dns
+        if (t.isEmpty()) {
+            parseError = null
+            return
         }
-        autoDns = dns
-        val mtuText = if (parsed.mtu > 0) {
-            parsed.mtu.toString()
-        } else {
-            ""
+        val result = WireGuardConfig.parseAnyDetailed(t)
+        val link = result.getOrNull()
+        if (link == null) {
+            // Temporarily unparseable edit: keep the last good
+            // fields (no flicker), surface the named reason.
+            parseError = result.exceptionOrNull()?.message
+            return
         }
-        if (mtu.isBlank() || mtu == autoMtu) mtu = mtuText
-        autoMtu = mtuText
+        parseError = null
+        val cfg = WireGuardConfig.parse(link.config)
+        parsed = cfg
+        peerCount = cfg.peers.size
+        val peer = cfg.peers.first()
+        follow("address", address,
+            cfg.addresses.joinToString(", ")) { address = it }
+        follow("dns", dnsOverride,
+            cfg.dns.joinToString(", ")) { dnsOverride = it }
+        follow("mtu", mtu,
+            if (cfg.mtu > 0) cfg.mtu.toString() else "",
+        ) { mtu = it }
+        follow("privateKey", privateKey, cfg.privateKey) {
+            privateKey = it
+        }
+        follow("publicKey", publicKey, peer.publicKey) {
+            publicKey = it
+        }
+        follow("presharedKey", presharedKey, peer.presharedKey) {
+            presharedKey = it
+        }
+        follow("allowedIps", allowedIps,
+            peer.allowedIps.joinToString(", ")) { allowedIps = it }
+        follow("endpoint", endpoint, peer.endpoint) {
+            endpoint = it
+        }
+        follow("keepalive", keepalive,
+            if (peer.keepalive > 0) {
+                peer.keepalive.toString()
+            } else {
+                ""
+            },
+        ) { keepalive = it }
+        if (name.isBlank() || name == autoName) {
+            name = link.name
+        }
+        autoName = link.name
     }
 
     /** Prefill from wireguard:// link or raw .conf text. */
     fun applyText(text: String): Boolean {
         val t = text.trim()
-        if (WireGuardConfig.looksLikeLink(t)) {
-            val parsed = WireGuardConfig.parseLink(t) ?: return false
-            onConfigChange(parsed.config)
-            parsed.name.takeIf { it.isNotBlank() }?.let { name = it }
-            return true
+        if (!WireGuardConfig.looksLikeLink(t) &&
+            !WireGuardConfig.looksLikeWg(t)
+        ) {
+            return false
         }
-        if (WireGuardConfig.looksLikeWg(t)) {
-            onConfigChange(t)
-            return true
+        onConfigChange(t)
+        return true
+    }
+
+    /**
+     * Effective .conf: fields (auto or manual) over the last
+     * good parse, extra peers + ListenPort preserved. With no
+     * fields at all the raw config text is kept so validation
+     * can name what is wrong with it. Manual field entry with
+     * no config text builds a fresh single-peer config.
+     */
+    private fun effectiveConfig(): String {
+        val fieldsPresent = listOf(
+            address, privateKey, publicKey, presharedKey,
+            allowedIps, endpoint, keepalive,
+        ).any { it.isNotBlank() }
+        if (!fieldsPresent) return config.trim()
+        return buildString {
+            append("[Interface]\n")
+            append("PrivateKey = ")
+                .append(WireGuardConfig.normalizeKey(privateKey))
+                .append("\n")
+            append("Address = ").append(address.trim())
+                .append("\n")
+            if (dnsOverride.isNotBlank()) {
+                append("DNS = ").append(dnsOverride.trim())
+                    .append("\n")
+            }
+            if (mtu.isNotBlank()) {
+                append("MTU = ").append(mtu.trim()).append("\n")
+            }
+            parsed?.listenPort?.takeIf { it > 0 }?.let {
+                append("ListenPort = ").append(it).append("\n")
+            }
+            append("\n[Peer]\n")
+            append("PublicKey = ")
+                .append(WireGuardConfig.normalizeKey(publicKey))
+                .append("\n")
+            if (presharedKey.isNotBlank()) {
+                append("PresharedKey = ")
+                    .append(
+                        WireGuardConfig.normalizeKey(presharedKey),
+                    )
+                    .append("\n")
+            }
+            if (endpoint.isNotBlank()) {
+                append("Endpoint = ").append(endpoint.trim())
+                    .append("\n")
+            }
+            append("AllowedIPs = ").append(allowedIps.trim())
+                .append("\n")
+            if (keepalive.isNotBlank()) {
+                append("PersistentKeepalive = ")
+                    .append(keepalive.trim()).append("\n")
+            }
+            // Extra peers from the imported config, unchanged.
+            parsed?.peers?.drop(1)?.forEach { peer ->
+                append("\n[Peer]\n")
+                append("PublicKey = ").append(peer.publicKey)
+                    .append("\n")
+                if (peer.presharedKey.isNotEmpty()) {
+                    append("PresharedKey = ")
+                        .append(peer.presharedKey).append("\n")
+                }
+                if (peer.endpoint.isNotBlank()) {
+                    append("Endpoint = ").append(peer.endpoint)
+                        .append("\n")
+                }
+                append("AllowedIPs = ")
+                    .append(peer.allowedIps.joinToString(", "))
+                    .append("\n")
+                if (peer.keepalive > 0) {
+                    append("PersistentKeepalive = ")
+                        .append(peer.keepalive).append("\n")
+                }
+            }
         }
-        return false
     }
 
     fun build(base: TunnelProfile = TunnelProfile()): TunnelProfile =
         base.copy(
             name = name.trim().ifBlank { "WireGuard profile" },
             profileType = ProfileType.WIREGUARD,
-            wgConfig = config.trim(),
+            wgConfig = if (lockedForm) "" else effectiveConfig(),
             wgDnsOverride = dnsOverride.trim(),
             wgMtu = mtu.toIntOrNull() ?: 0,
             profileSet = true,
             profileCustomized = true,
         )
 
-    fun validationError(): String? =
-        WireGuardConfig.validate(build())
+    fun validationError(): String? {
+        if (lockedForm) {
+            // Only the non-secret overrides can be wrong here.
+            return when {
+                mtu.isNotBlank() &&
+                    (mtu.toIntOrNull() ?: 0) !in 576..9000 ->
+                    "MTU must be 576-9000."
+                else -> dnsOverride.split(",")
+                    .map { it.trim() }.filter { it.isNotEmpty() }
+                    .firstOrNull {
+                        !WireGuardConfig.isIpLiteral(it)
+                    }?.let {
+                        "DNS entry '$it' is not a valid " +
+                            "IP address."
+                    }
+            }
+        }
+        val error = WireGuardConfig.validate(build())
+        // Nothing ever parsed and the pasted text itself has a
+        // named problem (PostUp, reserved bytes, bad key):
+        // that reason beats the downstream field complaint.
+        if (error != null && parsed == null &&
+            config.isNotBlank() && parseError != null
+        ) {
+            return parseError
+        }
+        return error
+    }
 }
 
 /**
@@ -360,6 +850,7 @@ private fun XwField(
     modifier: Modifier = Modifier.fillMaxWidth(),
     keyboard: KeyboardType = KeyboardType.Text,
     placeholder: String = "",
+    error: String? = null,
 ) {
     // One fixed height/radius for every single-line field, so
     // paired boxes (DNS/MTU, proxy host/port) are identical
@@ -386,9 +877,11 @@ private fun XwField(
             }
         },
         singleLine = true,
+        isError = error != null,
+        supportingText = error?.let { { Text(it) } },
         shape = MaterialTheme.shapes.medium,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        modifier = modifier.height(64.dp),
+        modifier = modifier.height(if (error == null) 64.dp else 84.dp),
     )
 }
 
@@ -438,6 +931,111 @@ private fun XwSwitchRow(
     }
 }
 
+val XRAY_PROTOCOLS = listOf(
+    "vless" to "VLESS", "vmess" to "VMess",
+    "trojan" to "Trojan", "shadowsocks" to "Shadowsocks",
+    "hysteria" to "Hysteria2",
+)
+val XRAY_TRANSPORTS = listOf(
+    "tcp" to "TCP", "ws" to "WS", "grpc" to "gRPC",
+    "xhttp" to "XHTTP", "httpupgrade" to "HTTPUpgrade",
+    "kcp" to "KCP",
+)
+val XRAY_SECURITIES = listOf(
+    "none" to "None", "tls" to "TLS", "reality" to "Reality",
+)
+val SS_METHODS = listOf(
+    "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
+    "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+    "2022-blake3-chacha20-poly1305",
+)
+val VMESS_CIPHERS = listOf(
+    "auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero",
+)
+val XRAY_FINGERPRINTS = listOf(
+    "" to "Default", "chrome" to "Chrome",
+    "firefox" to "Firefox", "safari" to "Safari",
+    "ios" to "iOS", "android" to "Android",
+    "random" to "Random", "randomized" to "Randomized",
+)
+val XRAY_FLOWS = listOf(
+    "" to "None", "xtls-rprx-vision" to "Vision",
+    "xtls-rprx-vision-udp443" to "Vision UDP443",
+)
+
+/** Equal-geometry pill rows: every pill identical width
+ *  (weight), height and radius; check slot always present so
+ *  selection never shifts layout. Same system as combo chips. */
+@Composable
+private fun XwPillRows(
+    options: List<Pair<String, String>>,
+    selected: String,
+    perRow: Int,
+    onPick: (String) -> Unit,
+) {
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor =
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+        labelColor = MaterialTheme.colorScheme.onSurface,
+        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor =
+            MaterialTheme.colorScheme.secondaryContainer,
+        selectedLabelColor =
+            MaterialTheme.colorScheme.onSecondaryContainer,
+        selectedLeadingIconColor =
+            MaterialTheme.colorScheme.onSecondaryContainer,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.chunked(perRow).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { (value, label) ->
+                    val isSel = selected == value
+                    FilterChip(
+                        selected = isSel,
+                        onClick = { onPick(value) },
+                        colors = chipColors,
+                        border = FilterChipDefaults
+                            .filterChipBorder(
+                                enabled = true,
+                                selected = isSel,
+                                borderColor = MaterialTheme
+                                    .colorScheme.outlineVariant,
+                                selectedBorderColor = MaterialTheme
+                                    .colorScheme.secondaryContainer,
+                            ),
+                        shape = MaterialTheme.shapes.medium,
+                        leadingIcon = {
+                            if (isSel) {
+                                Icon(
+                                    NitrogenIcons.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Spacer(Modifier.size(18.dp))
+                            }
+                        },
+                        label = {
+                            Text(
+                                label, maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f).height(48.dp),
+                    )
+                }
+                repeat(perRow - row.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun XrayFormFields(
     form: XrayForm,
@@ -447,7 +1045,11 @@ fun XrayFormFields(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showName && !locked) {
-            XwField(form.name, { form.name = it }, "Profile name")
+            XwField(
+                form.name,
+                { form.name = it; form.onManualChange() },
+                "Profile name",
+            )
         }
         if (!locked && showConfig) {
             val link = XrayConfig.parseLink(form.config)
@@ -489,6 +1091,9 @@ fun XrayFormFields(
                     .fillMaxWidth()
                     .height(128.dp),
             )
+        }
+        if (!locked) {
+            XrayManualFields(form)
         }
         XwSectionLabel("Combination")
         // Equal geometry: two chips per row, identical
@@ -600,26 +1205,50 @@ fun XrayFormFields(
         XwSwitchRow("Xray over DNS tunnel", form.overDns) {
             form.overDns = it
         }
-        XwSectionLabel("Overrides (optional)")
-        XwField(form.sni, { form.sni = it }, "SNI")
-        XwField(form.wsHost, { form.wsHost = it }, "WS Host header")
-        XwField(
-            form.wsPath, { form.wsPath = it }, "WS path",
-            placeholder = "/",
+        // SNI/Host/Path live in the manual form above (one
+        // state); locked profiles keep them editable here.
+        XwSectionLabel(
+            if (locked) {
+                "Overrides (optional)"
+            } else {
+                "Certificate & network (optional)"
+            },
         )
+        if (locked) {
+            XwField(form.sni, { form.sni = it }, "SNI")
+            XwField(
+                form.wsHost, { form.wsHost = it },
+                "WS Host header",
+            )
+            XwField(
+                form.wsPath, { form.wsPath = it }, "WS path",
+                placeholder = "/",
+            )
+        }
         // Cert verification is always on; pin/verify only narrow
         // it (self-signed servers). No insecure toggle exists.
+        // Dynamic: TLS only — Reality/none never show them.
+        if (locked || form.security == "tls" ||
+            form.protocol == "hysteria"
+        ) {
         XwField(
             form.pinnedPeerCertSha256,
-            { form.pinnedPeerCertSha256 = it },
+            {
+                form.pinnedPeerCertSha256 = it
+                if (!locked) form.onManualChange()
+            },
             "Certificate pin (SHA-256)",
             placeholder = "64 hex characters",
         )
         XwField(
             form.verifyPeerCertByName,
-            { form.verifyPeerCertByName = it },
+            {
+                form.verifyPeerCertByName = it
+                if (!locked) form.onManualChange()
+            },
             "Verify certificate name",
         )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             XwField(
                 form.dnsOverride, { form.dnsOverride = it },
@@ -644,19 +1273,39 @@ fun WireGuardFormFields(
     showConfig: Boolean = true,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (showName && !locked) {
+        if (locked) {
+            // Locked: secret/config/endpoint never shown; only
+            // the non-secret DNS/MTU overrides stay editable.
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                XwField(
+                    form.dnsOverride, { form.dnsOverride = it },
+                    "DNS override", Modifier.weight(1f),
+                    placeholder = "1.1.1.1",
+                )
+                XwField(
+                    form.mtu,
+                    { form.mtu = it.filter { c -> c.isDigit() } },
+                    "MTU", Modifier.weight(1f),
+                    KeyboardType.Number,
+                    placeholder = "1280",
+                )
+            }
+            return@Column
+        }
+        if (showName) {
             XwField(form.name, { form.name = it }, "Profile name")
         }
-        if (!locked && showConfig) {
+        if (showConfig) {
             SecretMultilineField(
                 value = form.config,
                 onValueChange = { form.onConfigChange(it) },
-                label = "WireGuard config (.conf)",
+                label = "WireGuard link or config (.conf)",
                 secretName = "WireGuard config",
                 summaryNoun = "Config saved",
                 placeholder = {
                     Text(
-                        "[Interface]\nPrivateKey = …\n" +
+                        "wg://…  or\n[Interface]\n" +
+                            "PrivateKey = …\n" +
                             "Address = 10.0.0.2/32\n\n[Peer]\n" +
                             "PublicKey = …\n" +
                             "Endpoint = host:51820\n" +
@@ -665,8 +1314,26 @@ fun WireGuardFormFields(
                 },
                 supportingText = {
                     Text(
-                        "Paste or import the .conf. Scripts " +
-                            "(PostUp/PreDown) are never run.",
+                        when {
+                            form.config.isBlank() ->
+                                "Paste a wg:// link or .conf — " +
+                                    "every field below fills " +
+                                    "from it. Scripts " +
+                                    "(PostUp/PreDown) are " +
+                                    "never run."
+                            form.parseError != null ->
+                                form.parseError!!
+                            form.peerCount > 0 ->
+                                "Detected: WireGuard · " +
+                                    form.endpoint +
+                                    if (form.peerCount > 1) {
+                                        " · ${form.peerCount} peers"
+                                    } else {
+                                        ""
+                                    }
+                            else ->
+                                "Paste a wg:// link or .conf."
+                        },
                     )
                 },
                 modifier = Modifier
@@ -674,11 +1341,25 @@ fun WireGuardFormFields(
                     .height(128.dp),
             )
         }
-        // Paired equal geometry, same as the Xray form.
+        // All parsed fields visible; typing over an auto-filled
+        // value makes it a manual override that wins on save
+        // and survives re-pasting the config/link.
+        XwSectionLabel("Interface")
+        XwField(
+            form.address, { form.address = it },
+            "Address", placeholder = "10.0.0.2/32",
+        )
+        SecretTextField(
+            value = form.privateKey,
+            onValueChange = { form.privateKey = it },
+            label = "Private key",
+            secretName = "WireGuard private key",
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             XwField(
                 form.dnsOverride, { form.dnsOverride = it },
-                "DNS override", Modifier.weight(1f),
+                "DNS", Modifier.weight(1f),
                 placeholder = "1.1.1.1",
             )
             XwField(
@@ -687,6 +1368,42 @@ fun WireGuardFormFields(
                 "MTU", Modifier.weight(1f),
                 KeyboardType.Number,
                 placeholder = "1280",
+            )
+        }
+        XwSectionLabel("Peer")
+        XwField(
+            form.endpoint, { form.endpoint = it },
+            "Endpoint", placeholder = "host:51820",
+        )
+        XwField(form.publicKey, { form.publicKey = it }, "Public key")
+        SecretTextField(
+            value = form.presharedKey,
+            onValueChange = { form.presharedKey = it },
+            label = "Preshared key (optional)",
+            secretName = "WireGuard preshared key",
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+        )
+        XwField(
+            form.allowedIps, { form.allowedIps = it },
+            "Allowed IPs", placeholder = "0.0.0.0/0, ::/0",
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            XwField(
+                form.keepalive,
+                { form.keepalive = it.filter { c -> c.isDigit() } },
+                "Keepalive (seconds)", Modifier.weight(1f),
+                KeyboardType.Number,
+                placeholder = "25",
+            )
+            Spacer(Modifier.weight(1f))
+        }
+        if (form.peerCount > 1) {
+            Text(
+                "Fields edit the first peer; the other " +
+                    "${form.peerCount - 1} peer(s) are kept " +
+                    "as imported.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -844,5 +1561,336 @@ private fun <F> XwSettingsSection(
                 )
             }
         }
+    }
+}
+
+/**
+ * Full manual/custom Xray form: every protocol field grouped
+ * (Server / Credential / Transport / Security / Advanced).
+ * Editing regenerates the canonical link above; pasting a
+ * link fills these fields. Locked profiles never render it.
+ */
+@Composable
+private fun XrayManualFields(form: XrayForm) {
+    val clipboard = LocalClipboardManager.current
+    fun edit(block: () -> Unit) {
+        block(); form.onManualChange()
+    }
+    val errors = form.fieldErrors()
+    XwSectionLabel("Pro editor — presets")
+    XwPillRows(XRAY_PRESETS, "", 2) { form.applyPreset(it) }
+    XwSectionLabel("Manual — protocol")
+    XwPillRows(XRAY_PROTOCOLS, form.protocol, 3) {
+        form.onProtocolChange(it)
+    }
+    XwSectionLabel("Server")
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        XwField(
+            form.address, { v -> edit { form.address = v } },
+            "Address", Modifier.weight(1f),
+            placeholder = "example.com",
+            error = errors["address"],
+        )
+        XwField(
+            form.port,
+            { v ->
+                edit {
+                    form.port = v.filter { c -> c.isDigit() }
+                }
+            },
+            "Port", Modifier.weight(1f), KeyboardType.Number,
+            error = errors["port"],
+        )
+    }
+    XwSectionLabel("Credential")
+    SecretTextField(
+        value = form.credential,
+        onValueChange = { v -> edit { form.credential = v } },
+        label = when (form.protocol) {
+            "vless", "vmess" -> "UUID"
+            "hysteria" -> "Auth password"
+            else -> "Password"
+        },
+        secretName = "credential",
+        modifier = Modifier.fillMaxWidth().height(64.dp),
+    )
+    when (form.protocol) {
+        "shadowsocks" -> {
+            XwSectionLabel("Method")
+            XwPillRows(
+                SS_METHODS.map { it to it }, form.method, 2,
+            ) { v -> edit { form.method = v } }
+            XwField(
+                form.method, { v -> edit { form.method = v } },
+                "Method (custom)",
+            )
+        }
+        "vmess" -> {
+            XwSectionLabel("Cipher")
+            XwPillRows(
+                VMESS_CIPHERS.map { it to it }, form.method, 3,
+            ) { v -> edit { form.method = v } }
+        }
+        "vless" -> {
+            XwField(
+                form.encryption,
+                { v -> edit { form.encryption = v } },
+                "Encryption", placeholder = "none",
+            )
+            if (form.transport == "tcp") {
+                XwSectionLabel("Flow")
+                XwPillRows(XRAY_FLOWS, form.flow, 3) { v ->
+                    edit { form.flow = v }
+                }
+            }
+        }
+        "trojan" -> {
+            if (form.transport == "tcp") {
+                XwSectionLabel("Flow")
+                XwPillRows(XRAY_FLOWS, form.flow, 3) { v ->
+                    edit { form.flow = v }
+                }
+            }
+        }
+        "hysteria" -> {
+            XwSectionLabel("Obfs")
+            XwPillRows(
+                listOf("" to "None", "salamander" to "Salamander"),
+                form.obfs, 2,
+            ) { v -> edit { form.obfs = v } }
+            if (form.obfs == "salamander") {
+                SecretTextField(
+                    value = form.obfsPassword,
+                    onValueChange = { v ->
+                        edit { form.obfsPassword = v }
+                    },
+                    label = "Obfs password",
+                    secretName = "obfs password",
+                    modifier = Modifier
+                        .fillMaxWidth().height(64.dp),
+                )
+            }
+        }
+    }
+    if (form.protocol != "hysteria") {
+        XwSectionLabel("Transport")
+        XwPillRows(XRAY_TRANSPORTS, form.transport, 3) { v ->
+            edit { form.transport = v }
+        }
+        when (form.transport) {
+            "ws", "httpupgrade", "xhttp" -> {
+                XwField(
+                    form.wsHost, { v -> edit { form.wsHost = v } },
+                    "Host header",
+                )
+                XwField(
+                    form.wsPath, { v -> edit { form.wsPath = v } },
+                    "Path", placeholder = "/",
+                )
+                XwArea(
+                    form.headers, { v -> edit { form.headers = v } },
+                    "Custom headers JSON",
+                    "{\"User-Agent\": \"…\"}",
+                    "Optional. Host above stays separate.",
+                )
+                if (form.transport == "xhttp") {
+                    XwArea(
+                        form.xhttpExtra,
+                        { v -> edit { form.xhttpExtra = v } },
+                        "XHTTP extra JSON",
+                        "{\"xmux\": {\"maxConcurrency\": 4}}",
+                        "Optional raw extra object.",
+                    )
+                    XwSectionLabel("XHTTP mode")
+                    XwPillRows(
+                        listOf(
+                            "" to "Auto", "packet-up" to "Packet-up",
+                            "stream-up" to "Stream-up",
+                            "stream-one" to "Stream-one",
+                        ),
+                        form.mode, 2,
+                    ) { v -> edit { form.mode = v } }
+                }
+            }
+            "grpc" -> {
+                XwField(
+                    form.serviceName,
+                    { v -> edit { form.serviceName = v } },
+                    "Service name",
+                )
+                XwField(
+                    form.wsHost, { v -> edit { form.wsHost = v } },
+                    "Authority (host)",
+                )
+                XwSectionLabel("gRPC mode")
+                XwPillRows(
+                    listOf("" to "Gun", "multi" to "Multi"),
+                    form.mode, 2,
+                ) { v -> edit { form.mode = v } }
+            }
+            "tcp" -> {
+                XwSectionLabel("TCP header")
+                XwPillRows(
+                    listOf("" to "None", "http" to "HTTP"),
+                    form.headerType, 2,
+                ) { v -> edit { form.headerType = v } }
+                if (form.headerType == "http") {
+                    XwField(
+                        form.wsHost,
+                        { v -> edit { form.wsHost = v } },
+                        "Header Host",
+                    )
+                    XwField(
+                        form.wsPath,
+                        { v -> edit { form.wsPath = v } },
+                        "Header path", placeholder = "/",
+                    )
+                }
+            }
+            "kcp" -> {
+                XwSectionLabel("mKCP header")
+                XwPillRows(
+                    listOf(
+                        "" to "None", "srtp" to "SRTP",
+                        "utp" to "uTP",
+                        "wechat-video" to "WeChat",
+                        "dtls" to "DTLS",
+                        "wireguard" to "WireGuard",
+                    ),
+                    form.headerType, 3,
+                ) { v -> edit { form.headerType = v } }
+                XwField(
+                    form.seed, { v -> edit { form.seed = v } },
+                    "Seed",
+                )
+            }
+        }
+        XwSectionLabel("Security")
+        XwPillRows(XRAY_SECURITIES, form.security, 3) { v ->
+            edit { form.security = v }
+        }
+    }
+    if (form.security != "none" ||
+        form.protocol == "hysteria"
+    ) {
+        XwField(
+            form.sni, { v -> edit { form.sni = v } }, "SNI",
+        )
+        XwField(
+            form.alpn, { v -> edit { form.alpn = v } },
+            "ALPN", placeholder = "h2,http/1.1",
+        )
+        XwSectionLabel("Fingerprint")
+        XwPillRows(XRAY_FINGERPRINTS, form.fingerprint, 3) { v ->
+            edit { form.fingerprint = v }
+        }
+        if (form.security == "tls" ||
+            form.protocol == "hysteria"
+        ) {
+            XwField(
+                form.echConfigList,
+                { v -> edit { form.echConfigList = v } },
+                "ECH config list",
+                placeholder = "Optional",
+            )
+        }
+    }
+    if (form.security == "reality") {
+        XwSectionLabel("Reality")
+        XwField(
+            form.publicKey, { v -> edit { form.publicKey = v } },
+            "Public key", error = errors["publicKey"],
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            XwField(
+                form.shortId, { v -> edit { form.shortId = v } },
+                "Short ID", Modifier.weight(1f),
+                error = errors["shortId"],
+            )
+            XwField(
+                form.spiderX, { v -> edit { form.spiderX = v } },
+                "SpiderX", Modifier.weight(1f),
+                placeholder = "/",
+            )
+        }
+    }
+    XwSectionLabel("Advanced")
+    if (form.transport in setOf(
+            "tcp", "ws", "xhttp", "httpupgrade",
+        )
+    ) {
+        XwField(
+            form.fragment, { v -> edit { form.fragment = v } },
+            "Fragment (packets,length,delay)",
+            placeholder = "tlshello,100-200,10-20",
+            error = errors["fragment"],
+        )
+    }
+    XwArea(
+        form.finalMask, { v -> edit { form.finalMask = v } },
+        "FinalMask JSON",
+        "{\"tcp\":[{\"type\":\"fragment\",\"settings\":{…}}]}",
+        "Raw finalmask object; fragment above is the shorthand.",
+    )
+    XwSwitchRow("Mux", form.mux) { v -> edit { form.mux = v } }
+    if (form.mux) {
+        XwField(
+            form.muxConcurrency,
+            { v ->
+                edit {
+                    form.muxConcurrency =
+                        v.filter { c -> c.isDigit() }
+                }
+            },
+            "Mux concurrency (blank = 8)",
+            keyboard = KeyboardType.Number,
+        )
+    }
+    var showJson by remember { mutableStateOf(false) }
+    if (form.config.isNotBlank()) {
+        PillButton(
+            text = if (showJson) {
+                "Hide JSON preview"
+            } else {
+                "Show JSON preview"
+            },
+            height = 48.dp,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { showJson = !showJson },
+        )
+        if (showJson) {
+            val json = remember(form.config) {
+                runCatching {
+                    XrayConfig.fullJsonConfig(form.manualLink())
+                }.getOrElse { "Invalid — fix field errors above." }
+            }
+            OutlinedTextField(
+                value = json,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Xray JSON config") },
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth().height(220.dp),
+            )
+            PillButton(
+                text = "Copy JSON config",
+                icon = NitrogenIcons.Copy,
+                height = 48.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    clipboard.setText(AnnotatedString(json))
+                },
+            )
+        }
+        PillButton(
+            text = "Copy generated link",
+            icon = NitrogenIcons.Copy,
+            height = 48.dp,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                clipboard.setText(AnnotatedString(form.config))
+            },
+        )
     }
 }

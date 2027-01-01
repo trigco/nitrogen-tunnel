@@ -131,9 +131,13 @@ class OpenVpnConfigTest {
         val prepared = OpenVpnConfig.prepareForCore(legacy, null)
         assertTrue(prepared.contains("comp-lzo yes"))
         assertTrue(prepared.contains("cipher AES-128-CBC"))
+        // Modern-first NCP list containing the legacy cipher;
+        // the legacy cipher itself is the fallback (slice F:
+        // cipher-first would let a server downgrade to it).
         assertTrue(
             prepared.contains(
-                "data-ciphers AES-128-CBC:AES-256-GCM",
+                "data-ciphers AES-256-GCM:AES-128-GCM:" +
+                    "CHACHA20-POLY1305:AES-128-CBC",
             ),
         )
         assertTrue(
@@ -295,5 +299,158 @@ class OpenVpnProfileNitTest {
         )
         assertEquals("my-server", library.active?.name)
         assertFalse(ProfileMigration.isUntouchedFactory(profile))
+    }
+}
+
+/** Slice H security audit regressions. */
+class OpenVpnSecurityTest {
+    private val config = """
+        client
+        dev tun
+        proto tcp-client
+        remote hidden-vpn.example.com 443
+        auth-user-pass
+        <ca>
+        -----BEGIN CERTIFICATE-----
+        MIIB
+        -----END CERTIFICATE-----
+        </ca>
+    """.trimIndent()
+
+    private fun refused(text: String): String = try {
+        OpenVpnConfig.parse(text)
+        fail("must be refused")
+        ""
+    } catch (e: OpenVpnConfig.ConfigException) {
+        e.message.orEmpty()
+    }
+
+    @Test
+    fun scriptPluginManagementVariantsBlocked() {
+        for (line in listOf(
+            "up /tmp/evil.sh",
+            "down /tmp/evil.sh",
+            "down-pre /tmp/evil.sh",
+            "route-up /tmp/evil.sh",
+            "plugin /tmp/evil.so",
+            "script-security 2",
+            "management 127.0.0.1 7505",
+            "management-client",
+            "management-external-key",
+            "management-up-down",
+            "tls-verify /tmp/evil.sh",
+            "auth-user-pass-verify /tmp/evil.sh via-env",
+            "client-connect /tmp/evil.sh",
+            "learn-address /tmp/evil.sh",
+            "ipchange /tmp/evil.sh",
+            "--up /tmp/evil.sh",
+            "up=/tmp/evil.sh",
+            "config /sdcard/other.ovpn",
+            "cd /sdcard",
+            "log /sdcard/openvpn.log",
+            "status /sdcard/status.txt",
+            "engine /tmp/evil.so",
+            "pkcs11-providers /tmp/evil.so",
+            "askpass /sdcard/pass.txt",
+            "setenv FOO bar",
+        )) {
+            refused(config + "\n" + line)
+        }
+    }
+
+    @Test
+    fun connectionBlockInnerRulesApply() {
+        refused(
+            config + "\n<connection>\nremote a.example.com 443\n" +
+                "up /tmp/evil.sh\n</connection>",
+        )
+        val msg = refused(
+            config + "\n<connection>\nremote a.example.com 443\n" +
+                "auth-user-pass ../../secret.txt\n</connection>",
+        )
+        // File path is never echoed (locked-profile leak).
+        assertFalse(msg.contains("secret.txt"))
+        val msg2 = refused(
+            config.replace(
+                "<ca>", "ca ../../ca.crt\n<ca>",
+            ),
+        )
+        assertFalse(msg2.contains("ca.crt"))
+    }
+
+    @Test
+    fun prepareForCoreStripsDangerousDirectives() {
+        // Even a profile that bypassed parse() (panel payload,
+        // restored backup) never hands these to the core.
+        val profile = TunnelProfile(
+            profileType = ProfileType.OPENVPN,
+            locked = true,
+            ovpnConfig = config +
+                "\nup /tmp/evil.sh" +
+                "\nmanagement 127.0.0.1 7505" +
+                "\nca /sdcard/ca.crt" +
+                "\nkey ../../key.pem" +
+                "\nverb 9" +
+                "\n<connection>\nremote a.example.com 443\n" +
+                "down /tmp/evil.sh\nca /etc/ca.crt\n" +
+                "</connection>",
+            ovpnUsername = "hiddenuser",
+            ovpnPassword = "hiddenpass",
+        )
+        val prepared = OpenVpnConfig.prepareForCore(profile, null)
+        for (bad in listOf(
+            "evil.sh", "management", "/sdcard/ca.crt",
+            "key.pem", "verb 9", "/etc/ca.crt",
+        )) {
+            assertFalse(bad, prepared.contains(bad))
+        }
+        assertTrue(prepared.contains("verb 3"))
+        assertTrue(prepared.contains("remote a.example.com 443"))
+    }
+
+    @Test
+    fun serverLockedProfileCannotExportPlain() {
+        val profile = TunnelProfile(
+            name = "Server",
+            profileSet = true,
+            profileType = ProfileType.OPENVPN,
+            ovpnConfig = config,
+            ovpnUsername = "hiddenuser",
+            ovpnPassword = "hiddenpass",
+            // locked flag lost (restored/tampered store):
+            locked = false,
+            serverProfileId = "srv-123",
+        )
+        try {
+            ProfileNit.encode(profile, locked = false)
+            fail("plain export of server-locked must refuse")
+        } catch (e: ProfileNit.NitException) {
+            assertTrue(
+                e.message!!.contains("cannot be exported"),
+            )
+        }
+    }
+
+    @Test
+    fun redactStripsOpenVpnSecrets() {
+        val profile = TunnelProfile(
+            profileType = ProfileType.OPENVPN,
+            ovpnConfig = config,
+            ovpnUsername = "hiddenuser",
+            ovpnPassword = "hiddenpass",
+            ovpnProxyHost = "hidden-proxy.example.com",
+        )
+        val out = com.trigco.nitrogen.core.Redact.safeMessage(
+            profile,
+            "TLS to hidden-vpn.example.com:443 user hiddenuser " +
+                "pass hiddenpass via hidden-proxy.example.com",
+            "openvpn core",
+        )
+        for (secret in listOf(
+            "hidden-vpn", "hiddenuser", "hiddenpass",
+            "hidden-proxy",
+        )) {
+            assertFalse(secret, out.contains(secret))
+        }
     }
 }

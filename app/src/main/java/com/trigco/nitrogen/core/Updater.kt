@@ -428,7 +428,21 @@ object Updater {
         // pruning, each in-app update left another ~7MB APK in
         // cache forever (owner report). Keep only this download.
         dir.listFiles()?.forEach { it.delete() }
-        val target = File(dir, asset.name.ifBlank { "nitrogen-tunnel-update.apk" })
+        // Asset name is server-supplied: basename only, so a
+        // "../../" name can never write outside updates/.
+        val safeName = asset.name
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._-]"), "-")
+            .trim('.', ' ', '-')
+            .ifBlank { "nitrogen-tunnel-update" }
+            .let { if (it.endsWith(".apk", true)) it else "$it.apk" }
+        val target = File(dir, safeName)
+        require(
+            target.canonicalPath.startsWith(
+                dir.canonicalPath + File.separator,
+            ),
+        ) { "Invalid update file name" }
         val connection = (URL(asset.downloadUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 60_000

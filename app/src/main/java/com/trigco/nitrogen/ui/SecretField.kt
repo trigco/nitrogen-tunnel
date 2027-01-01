@@ -12,6 +12,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -132,6 +135,8 @@ fun SecretTextField(
     isError: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
     supportingText: (@Composable () -> Unit)? = null,
+    colors: TextFieldColors? = null,
+    shape: Shape? = null,
 ) {
     var visible by remember(identityKey, secretName) {
         mutableStateOf(false)
@@ -166,7 +171,8 @@ fun SecretTextField(
             autoCorrectEnabled = false,
             capitalization = KeyboardCapitalization.None,
         ),
-        shape = MaterialTheme.shapes.medium,
+        shape = shape ?: MaterialTheme.shapes.medium,
+        colors = colors ?: OutlinedTextFieldDefaults.colors(),
         modifier = modifier,
     )
 }
@@ -193,6 +199,8 @@ fun SecretMultilineField(
     isError: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
     supportingText: (@Composable () -> Unit)? = null,
+    colors: TextFieldColors? = null,
+    shape: Shape? = null,
 ) {
     var visible by remember(identityKey, secretName) {
         mutableStateOf(value.isBlank())
@@ -225,7 +233,8 @@ fun SecretMultilineField(
             autoCorrectEnabled = false,
             capitalization = KeyboardCapitalization.None,
         ),
-        shape = MaterialTheme.shapes.medium,
+        shape = shape ?: MaterialTheme.shapes.medium,
+        colors = colors ?: OutlinedTextFieldDefaults.colors(),
         modifier = modifier,
     )
 }

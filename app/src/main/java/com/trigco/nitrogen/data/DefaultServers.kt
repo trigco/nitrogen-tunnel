@@ -424,6 +424,25 @@ data class DefaultXrayProfile(
     val verifyPeerCertByName: String = "",
 )
 
+/**
+ * Panel Xray subscription (`xraySubscriptions[]`): either a
+ * subscription [url] the app fetches (token = connect-only
+ * secret, locked UI, Keystore-encrypted store) or inline
+ * [links] the panel pushes directly. [customHeaders] may carry
+ * auth and is treated as secret everywhere.
+ */
+data class DefaultXraySubscription(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val icon: String = "",
+    val url: String = "",
+    val links: List<String> = emptyList(),
+    val userAgent: String = "",
+    val customHeaders: String = "",
+    val updateIntervalHours: Long = 24,
+)
+
 /** Panel WireGuard profile (`wireguardProfiles[]`). Either a full
  *  .conf (per-device provisioned) or server fields for per-device
  *  keypair provisioning; never a shared private key. */
@@ -460,6 +479,8 @@ data class DefaultServerList(
     val dnsProfiles: List<DefaultDnsProfile> = emptyList(),
     val sshProfiles: List<DefaultSshProfile> = emptyList(),
     val xrayProfiles: List<DefaultXrayProfile> = emptyList(),
+    val xraySubscriptions: List<DefaultXraySubscription> =
+        emptyList(),
     val wireguardProfiles: List<DefaultWireGuardProfile> = emptyList(),
     /** Panel subscription for this device; null = unassigned. */
     val subscription: PanelSubscription? = null,
@@ -569,7 +590,25 @@ object DefaultServers {
                         "(${conn.responseCode}).",
                 )
             }
-            conn.inputStream.bufferedReader().readText()
+            // Bounded read: a broken/hostile endpoint must
+            // not OOM the app (170 configs fit far under this).
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            var total = 0
+            conn.inputStream.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > 16 * 1024 * 1024) {
+                        throw IllegalStateException(
+                            "Server list too large.",
+                        )
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+            out.toString(Charsets.UTF_8.name())
         } finally {
             conn.disconnect()
         }
@@ -608,23 +647,37 @@ object DefaultServers {
     }
 
     // Encrypted local cache (v0.8.51): instant list on open,
-    // background refresh replaces it. Same app key, AES-GCM,
-    // app-private file — never plaintext on disk.
+    // background refresh replaces it. Keystore-backed
+    // (CredentialCipher) — NOT the in-APK app key, so a copied
+    // cache file cannot be decrypted offline with the APK.
+    // Legacy app-key cache (iv.data) still loads once and is
+    // rewritten in the new form on the next fetch.
     private fun cacheFile(context: Context) =
         java.io.File(context.filesDir, "default-servers.cache")
 
     fun loadCache(context: Context): DefaultServerList? = try {
         val raw = cacheFile(context).readText()
-        val parts = raw.split(".", limit = 2)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE, key(),
-            GCMParameterSpec(128, Base64.decode(parts[0], Base64.DEFAULT)),
-        )
-        parseRoot(JSONObject(String(
-            cipher.doFinal(Base64.decode(parts[1], Base64.DEFAULT)),
-            Charsets.UTF_8,
-        )))
+        if (raw.startsWith("enc:v1:")) {
+            val plain = CredentialCipher.decrypt(raw)
+            if (plain.isEmpty()) null
+            else parseRoot(JSONObject(plain))
+        } else {
+            val parts = raw.split(".", limit = 2)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, key(),
+                GCMParameterSpec(
+                    128,
+                    Base64.decode(parts[0], Base64.DEFAULT),
+                ),
+            )
+            parseRoot(JSONObject(String(
+                cipher.doFinal(
+                    Base64.decode(parts[1], Base64.DEFAULT),
+                ),
+                Charsets.UTF_8,
+            )))
+        }
     } catch (_: Exception) { null }
 
     private fun saveCache(context: Context, list: DefaultServerList) {
@@ -745,6 +798,21 @@ object DefaultServers {
                             .put("pinnedPeerCertSha256", xp.pinnedPeerCertSha256)
                             .put("verifyPeerCertByName", xp.verifyPeerCertByName)) }
                 })
+                .put("xraySubscriptions", JSONArray().also { ja ->
+                    list.xraySubscriptions.forEach { xs -> ja.put(
+                        JSONObject().put("id", xs.id)
+                            .put("name", xs.name)
+                            .put("description", xs.description)
+                            .put("icon", xs.icon)
+                            .put("url", xs.url)
+                            .put("links", JSONArray(xs.links))
+                            .put("userAgent", xs.userAgent)
+                            .put("customHeaders", xs.customHeaders)
+                            .put(
+                                "updateIntervalHours",
+                                xs.updateIntervalHours,
+                            )) }
+                })
                 .put("wireguardProfiles", JSONArray().also { ja ->
                     list.wireguardProfiles.forEach { wp -> ja.put(
                         JSONObject().put("id", wp.id).put("name", wp.name)
@@ -769,12 +837,8 @@ object DefaultServers {
                         .put("usedBytes", sub.usedBytes)
                 } ?: JSONObject.NULL)
                 .put("fetchedAtMs", list.fetchedAtMs)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-            val enc = cipher.doFinal(root.toString().toByteArray())
             cacheFile(context).writeText(
-                Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + "." +
-                    Base64.encodeToString(enc, Base64.NO_WRAP),
+                CredentialCipher.encrypt(root.toString()),
             )
         } catch (_: Exception) { }
     }
@@ -848,13 +912,19 @@ object DefaultServers {
         val credArr = root.optJSONArray("credentials")
         val altCred = credArr?.optJSONObject(1)
         val subscription = parseSubscription(root)
-        // Banned/disabled: purge every usable default config at
-        // parse time, so neither the live list nor the encrypted
-        // cache keeps servers, credentials or DNS profiles a
-        // blocked device could still dial. The subscription
-        // marker itself stays (connect guard + Access blocked
-        // sheet); an unban refetch restores the catalogue.
-        val blocked = subscription?.accessBlocked == true
+        // Banned/disabled/expired/limit-reached: purge every
+        // usable default config at parse time, so neither the
+        // live list nor the encrypted cache keeps servers,
+        // credentials or profiles a blocked device could still
+        // dial. The subscription marker itself stays (connect
+        // guard + Access blocked sheet); an unban/renewal
+        // refetch restores the catalogue. (Server-side
+        // filtering is the real enforcement; this stops the
+        // cached catalogue outliving the assignment.)
+        val blocked = subscription?.let {
+            it.accessBlocked || it.isExpired() ||
+                it.limitReached
+        } == true
         return DefaultServerList(
             version = root.optInt("version", 1),
             servers = if (blocked) emptyList() else servers,
@@ -884,6 +954,11 @@ object DefaultServers {
                 parseSshProfiles(root)
             },
             xrayProfiles = if (blocked) emptyList() else parseXrayProfiles(root),
+            xraySubscriptions = if (blocked) {
+                emptyList()
+            } else {
+                parseXraySubscriptions(root)
+            },
             wireguardProfiles = if (blocked) emptyList() else parseWireGuardProfiles(root),
             subscription = subscription,
             fetchedAtMs = root.optLong("fetchedAtMs", 0L),
@@ -1394,6 +1469,60 @@ object DefaultServers {
                 verifyPeerCertByName = first(
                     "verifyPeerCertByName",
                 ).trim(),
+            )
+        }
+        return out
+    }
+
+    private fun parseXraySubscriptions(
+        root: JSONObject,
+    ): List<DefaultXraySubscription> {
+        val arr = root.optJSONArray("xraySubscriptions")
+            ?: root.optJSONArray("xray_subscriptions")
+            ?: return emptyList()
+        val out = ArrayList<DefaultXraySubscription>(arr.length())
+        for (i in 0 until arr.length()) {
+            val d = arr.optJSONObject(i) ?: continue
+            fun first(vararg keys: String): String =
+                keys.firstNotNullOfOrNull { k ->
+                    d.optString(k).takeIf { it.isNotBlank() }
+                }.orEmpty()
+            val url = first("url", "subscriptionUrl", "subUrl")
+            val links = ArrayList<String>()
+            d.optJSONArray("links")?.let { ja ->
+                for (j in 0 until ja.length()) {
+                    ja.optString(j).trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { links += it }
+                }
+            }
+            // Inline base64/plain body is also accepted.
+            first("body", "content").takeIf { it.isNotBlank() }
+                ?.let { links += it }
+            if (url.isBlank() && links.isEmpty()) continue
+            // A non-https panel URL is dropped, never fetched
+            // in clear (loopback/LAN http stays allowed).
+            if (url.isNotBlank() &&
+                com.trigco.nitrogen.core.XraySubscription
+                    .validateUrl(url) != null
+            ) {
+                continue
+            }
+            out += DefaultXraySubscription(
+                id = first("id").ifEmpty { "xray-sub-$i" },
+                name = first("name", "title")
+                    .ifEmpty { "Xray subscription" },
+                description = first("description", "desc"),
+                icon = first("icon"),
+                url = url,
+                links = links,
+                userAgent = first("userAgent", "user_agent"),
+                customHeaders = first(
+                    "customHeaders", "headers",
+                ),
+                updateIntervalHours = d.optLong(
+                    "updateIntervalHours", 24,
+                ).coerceIn(0, 24 * 30),
             )
         }
         return out

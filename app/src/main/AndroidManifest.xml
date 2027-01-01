@@ -195,9 +195,9 @@
                 <data android:scheme="file" />
                 <data android:mimeType="*/*" />
                 <data android:host="*" />
-                <data android:pathPattern=".*\.[Cc][Oo][Nn][Ff]" />
-                <data android:pathPattern=".*\..*\.[Cc][Oo][Nn][Ff]" />
-                <data android:pathPattern=".*\.[Cc][Oo][Nn][Ff].*" />
+                <data android:pathPattern=".*\\.[Cc][Oo][Nn][Ff]" />
+                <data android:pathPattern=".*\\..*\\.[Cc][Oo][Nn][Ff]" />
+                <data android:pathPattern=".*\\.[Cc][Oo][Nn][Ff].*" />
                 <data android:pathPattern=".*%2[Ee][Cc][Oo][Nn][Ff]" />
             </intent-filter>
             <intent-filter android:label="WireGuard profile">
@@ -207,9 +207,83 @@
                 <data android:scheme="https" />
                 <data android:scheme="http" />
                 <data android:host="*" />
-                <data android:pathPattern=".*\.[Cc][Oo][Nn][Ff]" />
-                <data android:pathPattern=".*\..*\.[Cc][Oo][Nn][Ff]" />
+                <data android:pathPattern=".*\\.[Cc][Oo][Nn][Ff]" />
+                <data android:pathPattern=".*\\..*\\.[Cc][Oo][Nn][Ff]" />
             </intent-filter>
+            <!-- .zip bundle of profiles (one or many .nit/.ovpn/
+                 .conf/link entries): expanded and queued into the
+                 same Home import sheet, one confirm per profile. -->
+            <!-- .zip OpenVPN bundle (config + ca/key/ta/p12). -->
+            <intent-filter android:label="OpenVPN bundle">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-zip" />
+            </intent-filter>
+            <intent-filter android:label="Nitrogen profiles (.zip)">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.[Zz][Ii][Pp]" />
+                <data android:pathPattern=".*\\..*\\.[Zz][Ii][Pp]" />
+                <data android:pathPattern=".*\\.[Zz][Ii][Pp].*" />
+                <data android:pathPattern=".*%2[Ee][Zz][Ii][Pp]" />
+            </intent-filter>
+            <intent-filter android:label="OpenVPN bundle">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.[Zz][Ii][Pp]" />
+                <data android:pathPattern=".*\\..*\\.[Zz][Ii][Pp]" />
+            </intent-filter>
+            <!-- Text fallback: messengers type .conf/.ovpn/link
+                 files text/plain (or JSON) and hide the real name
+                 behind an opaque content:// path, so no extension
+                 filter can match. Content detection in
+                 MainActivity sorts WireGuard vs OpenVPN vs Xray
+                 vs .nit; anything else gets a polite sheet, never
+                 a silent no-op. -->
+            <intent-filter android:label="Nitrogen profile">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+            <!-- .txt/.json link or config files typed as anything. -->
+            <intent-filter android:label="Nitrogen profile">
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.[Tt][Xx][Tt]" />
+                <data android:pathPattern=".*\\..*\\.[Tt][Xx][Tt]" />
+                <data android:pathPattern=".*\\.[Jj][Ss][Oo][Nn]" />
+                <data android:pathPattern=".*\\..*\\.[Jj][Ss][Oo][Nn]" />
+            </intent-filter>
+            <!-- Share-to-Nitrogen from any app: files (single and
+                 multiple), .zip bundles, and plain text (a link, a
+                 link list, or a pasted .conf/.ovpn config). -->
             <!-- Share-to-Nitrogen from any app. -->
             <intent-filter android:label="Nitrogen profile">
                 <action android:name="android.intent.action.SEND" />
@@ -218,9 +292,17 @@
                 <data android:mimeType="application/vnd.nitrogen.profile" />
                 <data android:mimeType="application/x-openvpn-profile" />
                 <data android:mimeType="application/x-wireguard-profile" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-zip" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="text/plain" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="binary/octet-stream" />
                 <data android:mimeType="application/x-binary" />
+                <data android:mimeType="application/unknown" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
         <service

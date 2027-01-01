@@ -126,14 +126,29 @@ data class ProfileLibrary(
     }
 
     private fun nameFor(profile: TunnelProfile, suggested: String?): TunnelProfile {
-        val fromFile = suggested?.trim()
-            ?.removeSuffix(".nit")?.removeSuffix(".NIT")
-            ?.removeSuffix(".ovpn")?.removeSuffix(".OVPN")
-            ?.replace('_', ' ')?.trim()
-            ?.takeIf { it.isNotBlank() && !it.all { c -> c.isDigit() || c == '-' } }
+        // Any known profile extension, any case (.conf/.zip/.txt/
+        // .json included — "home.conf" must not become the name).
+        var raw = suggested?.trim()
+            ?.substringAfterLast('/')?.substringAfterLast('\\')
+        for (ext in listOf(".nit", ".ovpn", ".conf", ".zip", ".txt", ".json")) {
+            if (raw?.endsWith(ext, ignoreCase = true) == true) {
+                raw = raw.dropLast(ext.length)
+                break
+            }
+        }
+        val fromFile = raw
+            ?.replace('_', ' ')?.trim()?.trim('.', ' ', '-')
+            ?.takeIf { it.isNotBlank() && !it.all { c -> c.isDigit() || c == '-' || c == ' ' } }
+        val generic = setOf(
+            "My profile", "OpenVPN profile", "WireGuard profile",
+            "Xray profile", "SSH profile",
+        )
         val base = when {
-            profile.name.isNotBlank() && profile.name != "My profile" -> profile.name
+            // A real/custom name always wins; a generic type label
+            // yields to the file's own name.
+            profile.name.isNotBlank() && profile.name !in generic -> profile.name
             fromFile != null -> fromFile
+            profile.name.isNotBlank() -> profile.name
             profile.locked -> "Locked profile"
             else -> "My profile"
         }

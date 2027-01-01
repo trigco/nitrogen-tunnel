@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Profile secrets are Keystore-encrypted and the key never
+     leaves the device, so backing the store up only ships
+     ciphertext + plain metadata (names, notes, HWID, panel
+     state) to cloud/adb and restores a broken profile shell.
+     Exclude every secret-bearing store; theme/UI prefs still
+     back up. -->
+<full-backup-content>
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="file" path="default-servers.cache" />
+    <exclude domain="file" path="last-crash.log" />
+    <exclude domain="sharedpref" path="server_key.xml" />
+    <exclude domain="sharedpref" path="panel_announce.xml" />
+    <exclude domain="sharedpref" path="panel_device_msg.xml" />
+    <exclude domain="sharedpref" path="default-servers.xml" />
+    <exclude domain="sharedpref" path="usage_reporter.xml" />
+    <exclude domain="sharedpref" path="nitrogen_vpn_service.xml" />
+</full-backup-content>

@@ -290,7 +290,13 @@ object ProfileNit {
             note = note, expiresAtEpochMs = clampedExpiry,
             boundHwid = bound,
         )
-        if (!locked && profile.locked) {
+        // Server-locked counts as locked even if a restored/
+        // tampered store lost the locked flag: plain export
+        // must never be the way its secrets come out.
+        if (!locked &&
+            (profile.locked ||
+                profile.serverProfileId.isNotEmpty())
+        ) {
             throw NitException(
                 "A locked profile cannot be exported unlocked.",
             )
@@ -934,6 +940,9 @@ object ProfileNit {
             "ovpnSni" to profile.ovpnSni,
             "ovpnUsername" to profile.ovpnUsername,
             "ovpnPassword" to profile.ovpnPassword,
+            "ovpnKeyPassword" to profile.ovpnKeyPassword,
+            "ovpnKeyPassphrase" to profile.ovpnKeyPassphrase,
+            "ovpnSaveCredentials" to profile.ovpnSaveCredentials,
             "ovpnDnsOverride" to profile.ovpnDnsOverride,
             "ovpnMtu" to profile.ovpnMtu,
             "sshMode" to profile.sshMode.name,
@@ -1161,6 +1170,10 @@ object ProfileNit {
                 ovpnSni = str("ovpnSni"),
                 ovpnUsername = raw("ovpnUsername"),
                 ovpnPassword = raw("ovpnPassword"),
+                ovpnKeyPassword = raw("ovpnKeyPassword"),
+                ovpnKeyPassphrase = raw("ovpnKeyPassphrase"),
+                ovpnSaveCredentials =
+                    (obj["ovpnSaveCredentials"] as? Boolean) ?: true,
                 ovpnDnsOverride = str("ovpnDnsOverride"),
                 ovpnMtu = ((obj["ovpnMtu"] as? Number)?.toInt() ?: 0)
                     .takeIf { it == 0 || it in 576..1500 } ?: 0,

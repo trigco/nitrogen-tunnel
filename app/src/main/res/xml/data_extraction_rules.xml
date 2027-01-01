@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Same exclusions as backup_rules.xml, for API 31+ cloud
+     backup and device-to-device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="default-servers.cache" />
+        <exclude domain="file" path="last-crash.log" />
+        <exclude domain="sharedpref" path="server_key.xml" />
+        <exclude domain="sharedpref" path="panel_announce.xml" />
+        <exclude domain="sharedpref" path="panel_device_msg.xml" />
+        <exclude domain="sharedpref" path="default-servers.xml" />
+        <exclude domain="sharedpref" path="usage_reporter.xml" />
+        <exclude domain="sharedpref" path="nitrogen_vpn_service.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="default-servers.cache" />
+        <exclude domain="file" path="last-crash.log" />
+        <exclude domain="sharedpref" path="server_key.xml" />
+        <exclude domain="sharedpref" path="panel_announce.xml" />
+        <exclude domain="sharedpref" path="panel_device_msg.xml" />
+        <exclude domain="sharedpref" path="default-servers.xml" />
+        <exclude domain="sharedpref" path="usage_reporter.xml" />
+        <exclude domain="sharedpref" path="nitrogen_vpn_service.xml" />
+    </device-transfer>
+</data-extraction-rules>

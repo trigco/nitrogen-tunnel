@@ -86,8 +86,8 @@ class ProfileStore(context: Context) {
         // so cleared factory values also leave storage.
         return ProfileMigration.migrate(TunnelProfile(
             name = prefs[Keys.name] ?: defaults.name,
-            domain = prefs[Keys.domain] ?: defaults.domain,
-            publicKey = prefs[Keys.publicKey] ?: defaults.publicKey,
+            domain = CredentialCipher.decrypt(prefs[Keys.domain] ?: defaults.domain),
+            publicKey = CredentialCipher.decrypt(prefs[Keys.publicKey] ?: defaults.publicKey),
             resolver = prefs[Keys.resolver] ?: defaults.resolver,
             resolvers = Resolvers.mergeBuiltIns(
                 decodeResolvers(prefs[Keys.resolversJson])
@@ -110,7 +110,7 @@ class ProfileStore(context: Context) {
             note = prefs[Keys.note] ?: "",
             expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
             serverProfileId = prefs[Keys.serverProfileId] ?: "",
-            boundHwid = prefs[Keys.boundHwid] ?: "",
+            boundHwid = CredentialCipher.decrypt(prefs[Keys.boundHwid] ?: ""),
             profileSet = prefs[Keys.profileSet] ?: false,
             profileCustomized = prefs[Keys.profileCustomized] ?: false,
             // Unknown legacy transport/mode: mark unusable,
@@ -143,8 +143,8 @@ class ProfileStore(context: Context) {
     private suspend fun saveLegacy(profile: TunnelProfile) {
         dataStore.edit { prefs ->
             prefs[Keys.name] = profile.name
-            prefs[Keys.domain] = profile.domain
-            prefs[Keys.publicKey] = profile.publicKey
+            prefs[Keys.domain] = CredentialCipher.encrypt(profile.domain)
+            prefs[Keys.publicKey] = CredentialCipher.encrypt(profile.publicKey)
             prefs[Keys.resolver] = profile.resolver
             prefs[Keys.resolversJson] = encodeResolvers(profile.resolvers)
             prefs[Keys.selectedResolvers] = profile.selectedResolvers
@@ -162,7 +162,7 @@ class ProfileStore(context: Context) {
             prefs[Keys.note] = profile.note
             prefs[Keys.expiresAt] = profile.expiresAtEpochMs
             prefs[Keys.serverProfileId] = profile.serverProfileId
-            prefs[Keys.boundHwid] = profile.boundHwid
+            prefs[Keys.boundHwid] = CredentialCipher.encrypt(profile.boundHwid)
             prefs[Keys.profileSet] = profile.profileSet
             prefs[Keys.profileCustomized] = profile.profileCustomized
             prefs[Keys.ovpnJson] = encodeProfile(profile).toString()
@@ -198,8 +198,8 @@ class ProfileStore(context: Context) {
         val defaults = TunnelProfile()
         return ProfileMigration.migrate(TunnelProfile(
             name = prefs[Keys.name] ?: defaults.name,
-            domain = prefs[Keys.domain] ?: defaults.domain,
-            publicKey = prefs[Keys.publicKey] ?: defaults.publicKey,
+            domain = CredentialCipher.decrypt(prefs[Keys.domain] ?: defaults.domain),
+            publicKey = CredentialCipher.decrypt(prefs[Keys.publicKey] ?: defaults.publicKey),
             resolver = prefs[Keys.resolver] ?: defaults.resolver,
             resolvers = Resolvers.mergeBuiltIns(
                 decodeResolvers(prefs[Keys.resolversJson]) ?: defaults.resolvers,
@@ -220,7 +220,7 @@ class ProfileStore(context: Context) {
             note = prefs[Keys.note] ?: "",
             expiresAtEpochMs = prefs[Keys.expiresAt] ?: 0L,
             serverProfileId = prefs[Keys.serverProfileId] ?: "",
-            boundHwid = prefs[Keys.boundHwid] ?: "",
+            boundHwid = CredentialCipher.decrypt(prefs[Keys.boundHwid] ?: ""),
             profileSet = prefs[Keys.profileSet] ?: false,
             profileCustomized = prefs[Keys.profileCustomized] ?: false,
             // Unknown legacy transport/mode: mark unusable,
@@ -261,8 +261,8 @@ class ProfileStore(context: Context) {
         JSONObject()
             .put("id", profile.id)
             .put("name", profile.name)
-            .put("domain", profile.domain)
-            .put("publicKey", profile.publicKey)
+            .put("domain", CredentialCipher.encrypt(profile.domain))
+            .put("publicKey", CredentialCipher.encrypt(profile.publicKey))
             .put("profileSet", profile.profileSet)
             .put("profileCustomized", profile.profileCustomized)
             .put("resolver", profile.resolver)
@@ -282,24 +282,33 @@ class ProfileStore(context: Context) {
             .put("note", profile.note)
             .put("expiresAt", profile.expiresAtEpochMs)
             .put("serverProfileId", profile.serverProfileId)
-            .put("boundHwid", profile.boundHwid)
+            .put("boundHwid", CredentialCipher.encrypt(profile.boundHwid))
             .put("icon", ProfileIcons.sanitize(profile.icon))
             .put("profileType", profile.profileType.name)
             .put("ovpnConfig", CredentialCipher.encrypt(profile.ovpnConfig))
             .put("ovpnMode", profile.ovpnMode.name)
-            .put("ovpnProxyHost", profile.ovpnProxyHost)
+            .put("ovpnProxyHost", CredentialCipher.encrypt(profile.ovpnProxyHost))
             .put("ovpnProxyPort", profile.ovpnProxyPort)
-            .put("ovpnProxyUsername", profile.ovpnProxyUsername)
+            .put("ovpnProxyUsername", CredentialCipher.encrypt(profile.ovpnProxyUsername))
             .put("ovpnProxyPassword", CredentialCipher.encrypt(profile.ovpnProxyPassword))
             .put("ovpnPayload", CredentialCipher.encrypt(profile.ovpnPayload))
-            .put("ovpnSni", profile.ovpnSni)
-            .put("ovpnUsername", profile.ovpnUsername)
+            .put("ovpnSni", CredentialCipher.encrypt(profile.ovpnSni))
+            .put("ovpnUsername", CredentialCipher.encrypt(profile.ovpnUsername))
             .put("ovpnPassword", CredentialCipher.encrypt(profile.ovpnPassword))
-            .put("ovpnAltUsername", profile.ovpnAltUsername)
+            .put("ovpnAltUsername", CredentialCipher.encrypt(profile.ovpnAltUsername))
             .put(
                 "ovpnAltPassword",
                 CredentialCipher.encrypt(profile.ovpnAltPassword),
             )
+            .put(
+                "ovpnKeyPassword",
+                CredentialCipher.encrypt(profile.ovpnKeyPassword),
+            )
+            .put(
+                "ovpnKeyPassphrase",
+                CredentialCipher.encrypt(profile.ovpnKeyPassphrase),
+            )
+            .put("ovpnSaveCredentials", profile.ovpnSaveCredentials)
             .put("ovpnDnsOverride", profile.ovpnDnsOverride)
             .put("ovpnMtu", profile.ovpnMtu)
             .put("sshMode", profile.sshMode.name)
@@ -312,7 +321,7 @@ class ProfileStore(context: Context) {
             .put("sshHostKeyFingerprint", profile.sshHostKeyFingerprint)
             .put("sshProxyHost", CredentialCipher.encrypt(profile.sshProxyHost))
             .put("sshProxyPort", profile.sshProxyPort)
-            .put("sshProxyUsername", profile.sshProxyUsername)
+            .put("sshProxyUsername", CredentialCipher.encrypt(profile.sshProxyUsername))
             .put("sshProxyPassword", CredentialCipher.encrypt(profile.sshProxyPassword))
             .put(
                 "sshSocks4UserId",
@@ -320,8 +329,8 @@ class ProfileStore(context: Context) {
             )
             .put("configError", profile.configError)
             .put("sshPayload", CredentialCipher.encrypt(profile.sshPayload))
-            .put("sshSni", profile.sshSni)
-            .put("sshWsHost", profile.sshWsHost)
+            .put("sshSni", CredentialCipher.encrypt(profile.sshSni))
+            .put("sshWsHost", CredentialCipher.encrypt(profile.sshWsHost))
             .put("sshWsPath", profile.sshWsPath)
             .put("sshDnsDomain", CredentialCipher.encrypt(profile.sshDnsDomain))
             .put("sshDnsPublicKey", CredentialCipher.encrypt(profile.sshDnsPublicKey))
@@ -333,14 +342,14 @@ class ProfileStore(context: Context) {
             .put("xrayCombo", profile.xrayCombo)
             .put("xrayProxyHost", CredentialCipher.encrypt(profile.xrayProxyHost))
             .put("xrayProxyPort", profile.xrayProxyPort)
-            .put("xrayProxyUsername", profile.xrayProxyUsername)
+            .put("xrayProxyUsername", CredentialCipher.encrypt(profile.xrayProxyUsername))
             .put("xrayProxyPassword", CredentialCipher.encrypt(profile.xrayProxyPassword))
             .put("xrayProxyTls", profile.xrayProxyTls)
             .put("xrayPayload", CredentialCipher.encrypt(profile.xrayPayload))
             .put("xrayExpectStatus", profile.xrayExpectStatus)
             .put("xrayOverDns", profile.xrayOverDns)
-            .put("xraySni", profile.xraySni)
-            .put("xrayWsHost", profile.xrayWsHost)
+            .put("xraySni", CredentialCipher.encrypt(profile.xraySni))
+            .put("xrayWsHost", CredentialCipher.encrypt(profile.xrayWsHost))
             .put("xrayWsPath", profile.xrayWsPath)
             .put("xrayPinnedPeerCertSha256", profile.xrayPinnedPeerCertSha256)
             .put("xrayVerifyPeerCertByName", profile.xrayVerifyPeerCertByName)
@@ -400,8 +409,8 @@ class ProfileStore(context: Context) {
         return TunnelProfile(
             id = obj.optString("id"),
             name = obj.optString("name", defaults.name),
-            domain = obj.optString("domain"),
-            publicKey = obj.optString("publicKey"),
+            domain = CredentialCipher.decrypt(obj.optString("domain")),
+            publicKey = CredentialCipher.decrypt(obj.optString("publicKey")),
             profileSet = obj.optBoolean("profileSet", true),
             profileCustomized = obj.optBoolean("profileCustomized", true),
             resolver = obj.optString("resolver", defaults.resolver),
@@ -425,7 +434,7 @@ class ProfileStore(context: Context) {
             note = obj.optString("note"),
             expiresAtEpochMs = obj.optLong("expiresAt", 0L),
             serverProfileId = obj.optString("serverProfileId"),
-            boundHwid = obj.optString("boundHwid"),
+            boundHwid = CredentialCipher.decrypt(obj.optString("boundHwid")),
             icon = ProfileIcons.sanitize(obj.optString("icon")),
             profileType = enumOrDefault(
                 obj.optString("profileType"), ProfileType.DNS,
@@ -434,17 +443,35 @@ class ProfileStore(context: Context) {
             ovpnMode = enumOrDefault(
                 obj.optString("ovpnMode"), OvpnMode.DIRECT,
             ),
-            ovpnProxyHost = obj.optString("ovpnProxyHost"),
+            ovpnProxyHost = CredentialCipher.decrypt(obj.optString("ovpnProxyHost")),
             ovpnProxyPort = obj.optInt("ovpnProxyPort", 0),
-            ovpnProxyUsername = obj.optString("ovpnProxyUsername"),
+            ovpnProxyUsername = CredentialCipher.decrypt(obj.optString("ovpnProxyUsername")),
             ovpnProxyPassword = CredentialCipher.decrypt(obj.optString("ovpnProxyPassword")),
             ovpnPayload = CredentialCipher.decrypt(obj.optString("ovpnPayload")),
-            ovpnSni = obj.optString("ovpnSni"),
-            ovpnUsername = obj.optString("ovpnUsername"),
+            ovpnSni = CredentialCipher.decrypt(obj.optString("ovpnSni")),
+            ovpnUsername = CredentialCipher.decrypt(obj.optString("ovpnUsername")),
             ovpnPassword = CredentialCipher.decrypt(obj.optString("ovpnPassword")),
-            ovpnAltUsername = obj.optString("ovpnAltUsername"),
+            ovpnAltUsername = CredentialCipher.decrypt(obj.optString("ovpnAltUsername")),
             ovpnAltPassword = CredentialCipher.decrypt(
                 obj.optString("ovpnAltPassword"),
+            ),
+            ovpnKeyPassword = CredentialCipher.decrypt(
+                obj.optString("ovpnKeyPassword"),
+            ).ifBlank {
+                CredentialCipher.decrypt(
+                    obj.optString("ovpnKeyPassphrase"),
+                )
+            },
+            ovpnKeyPassphrase = CredentialCipher.decrypt(
+                obj.optString("ovpnKeyPassphrase"),
+            ).ifBlank {
+                CredentialCipher.decrypt(
+                    obj.optString("ovpnKeyPassword"),
+                )
+            },
+            // Absent on old profiles: saving was the only choice.
+            ovpnSaveCredentials = obj.optBoolean(
+                "ovpnSaveCredentials", true,
             ),
             ovpnDnsOverride = obj.optString("ovpnDnsOverride"),
             ovpnMtu = obj.optInt("ovpnMtu", 0),
@@ -463,11 +490,11 @@ class ProfileStore(context: Context) {
                 ),
             sshProxyHost = CredentialCipher.decrypt(obj.optString("sshProxyHost")),
             sshProxyPort = obj.optInt("sshProxyPort", 0),
-            sshProxyUsername = obj.optString("sshProxyUsername"),
+            sshProxyUsername = CredentialCipher.decrypt(obj.optString("sshProxyUsername")),
             sshProxyPassword = CredentialCipher.decrypt(obj.optString("sshProxyPassword")),
             sshPayload = CredentialCipher.decrypt(obj.optString("sshPayload")),
-            sshSni = obj.optString("sshSni"),
-            sshWsHost = obj.optString("sshWsHost"),
+            sshSni = CredentialCipher.decrypt(obj.optString("sshSni")),
+            sshWsHost = CredentialCipher.decrypt(obj.optString("sshWsHost")),
             sshWsPath = obj.optString("sshWsPath"),
             sshDnsDomain = CredentialCipher.decrypt(obj.optString("sshDnsDomain")),
             sshDnsPublicKey = CredentialCipher.decrypt(obj.optString("sshDnsPublicKey")),
@@ -487,14 +514,14 @@ class ProfileStore(context: Context) {
             xrayCombo = obj.optString("xrayCombo", "direct"),
             xrayProxyHost = CredentialCipher.decrypt(obj.optString("xrayProxyHost")),
             xrayProxyPort = obj.optInt("xrayProxyPort", 0),
-            xrayProxyUsername = obj.optString("xrayProxyUsername"),
+            xrayProxyUsername = CredentialCipher.decrypt(obj.optString("xrayProxyUsername")),
             xrayProxyPassword = CredentialCipher.decrypt(obj.optString("xrayProxyPassword")),
             xrayProxyTls = obj.optBoolean("xrayProxyTls", false),
             xrayPayload = CredentialCipher.decrypt(obj.optString("xrayPayload")),
             xrayExpectStatus = obj.optInt("xrayExpectStatus", 0),
             xrayOverDns = obj.optBoolean("xrayOverDns", false),
-            xraySni = obj.optString("xraySni"),
-            xrayWsHost = obj.optString("xrayWsHost"),
+            xraySni = CredentialCipher.decrypt(obj.optString("xraySni")),
+            xrayWsHost = CredentialCipher.decrypt(obj.optString("xrayWsHost")),
             xrayWsPath = obj.optString("xrayWsPath"),
             // Legacy xrayAllowInsecure is dropped on purpose:
             // generated config always verifies certificates.

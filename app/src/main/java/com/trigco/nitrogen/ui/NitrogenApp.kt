@@ -213,6 +213,7 @@ import com.trigco.nitrogen.core.AppShortcuts
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.core.TunnelActionResult
 import com.trigco.nitrogen.core.OpenVpnConfig
+import com.trigco.nitrogen.core.ProfileImport
 import com.trigco.nitrogen.core.TunnelController
 import com.trigco.nitrogen.core.EngineDiagnostics
 import com.trigco.nitrogen.core.SessionDiag
@@ -284,6 +285,32 @@ import kotlinx.coroutines.withContext
  * [heroForeground] / [heroAccent] — never a fixed on-container
  * role, which is a dark tone in light schemes.
  */
+/**
+ * Read an imported profile file with the size cap enforced
+ * DURING the read: readBytes() first and checking after lets a
+ * huge picked/shared file OOM the app before the cap fires.
+ */
+private fun readBoundedProfileBytes(
+    input: java.io.InputStream,
+): ByteArray {
+    val limit = ProfileNit.MAX_FILE_BYTES
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > limit) {
+            throw ProfileNit.NitException(
+                "File is too large to be a profile.",
+            )
+        }
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
+}
+
 @Composable
 private fun heroStops(active: Boolean): List<Color> {
     val colors = MaterialTheme.colorScheme
@@ -765,11 +792,16 @@ internal fun PillButton(
     compact: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    // Press never changes radius (Md rule): shape is constant in
-    // every state; only the state layer/ripple responds to press.
-    val cornerPercent = 50f
-    // Chip/button shape is a personality token: presets reshape
-    // every button, resting and pressed alike.
+    // Expressive press morph: pill corners tighten while held.
+    val pressed by interaction.collectIsPressedAsState()
+    val cornerPercent by animateFloatAsState(
+        targetValue = if (pressed) 30f else 50f,
+        animationSpec = expressiveSpring(),
+        label = "pillMorph",
+    )
+    // Chip/button shape is a personality token: pill presets keep
+    // the morphing pill, leaf/arch/sharp presets reshape every
+    // button (press morph still tightens the corners).
     val personality = LocalPresetPersonality.current
     val morphShape = when (personality.chipShape) {
         ShapeKind.Pill, ShapeKind.Cookie ->
@@ -2115,6 +2147,40 @@ fun NitrogenApp(
         }
     }
 
+    // Named OpenVPN error sheet (slice I): once per failure, never
+    // while Auto/fallback rotation is handling the error itself.
+    var dismissedErrorKey by remember { mutableStateOf<String?>(null) }
+    val ovpnError = status.ovpnError
+    val errorKey = ovpnError?.let {
+        it.stage.code + "|" + (it.detail ?: "") + "|" + profile.id
+    }
+    LaunchedEffect(status.state) {
+        if (status.state != TunnelState.ERROR) {
+            dismissedErrorKey = null
+        }
+    }
+    if (status.state == TunnelState.ERROR && ovpnError != null &&
+        autoSession == null && fallbackAction == null &&
+        dismissedErrorKey != errorKey
+    ) {
+        OpenVpnErrorSheet(
+            error = ovpnError,
+            locked = profile.locked,
+            onRetry = {
+                dismissedErrorKey = errorKey
+                toggleConnection()
+            },
+            onEditProfile = {
+                dismissedErrorKey = errorKey
+                tab = 3
+            },
+            onOpenLogs = {
+                dismissedErrorKey = errorKey
+                tab = 4
+            },
+            onDismiss = { dismissedErrorKey = errorKey },
+        )
+    }
     PresetReveal(colorPreset)
     if (showUpdateSheet) {
         UpdateSheet(
@@ -2185,6 +2251,9 @@ fun NitrogenApp(
             },
         )
     }
+    // Interactive OpenVPN sign-in (OTP/passphrase/missing creds):
+    // posted by the core thread, shown over any tab.
+    OpenVpnAuthSheet()
     if (showEngineSheet) {
         EngineDownloadSheet(
             onDismiss = { showEngineSheet = false },
@@ -2333,6 +2402,51 @@ fun NitrogenApp(
                     Toast.makeText(
                         context,
                         "This Xray server is not available.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            },
+            onConnectXraySubscription = { server, locked ->
+                if (bannedSubscription != null && locked) {
+                    showServers = false
+                    tab = 0
+                    showBlockedSheet = true
+                    return@DefaultServersScreen
+                }
+                // Panel subscription = locked ephemeral slot
+                // (link/host hidden); user subscription = own
+                // editable Xray profile in the library.
+                val ok = if (locked) {
+                    viewModel.createDefaultXrayProfile(
+                        com.trigco.nitrogen.data
+                            .DefaultXrayProfile(
+                                id = "sub-" + server.id,
+                                name = server.name,
+                                description = "",
+                                icon = "",
+                                config = server.link,
+                            ),
+                    )
+                } else {
+                    viewModel.createXrayProfile(
+                        TunnelProfile(
+                            name = server.name,
+                            profileType = ProfileType.XRAY,
+                            xrayConfig = server.link,
+                            profileSet = true,
+                        ),
+                    )
+                }
+                if (ok) {
+                    autoSession = null
+                    showServers = false
+                    tab = 0
+                    fallbackAction = null
+                    viewModel.connectWhenInactive()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "This server is not available.",
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -3195,11 +3309,15 @@ private fun ResolverProviderIcon(name: String, group: String, modifier: Modifier
 }
 
 /**
- * .nit import queue (v0.8.19). Open-with / share / manual picks all
- * post here; NitrogenApp opens [ImportProfileSheet] over Home.
- * Process-level state + monotonic id: a cold-start intent posted
- * before composition is never lost, and a second file tapped while
- * the sheet is open replaces the first instead of being dropped.
+ * Profile import queue (v0.8.19, FIFO since external-import
+ * batch). Open-with / share / manual picks all post here;
+ * NitrogenApp opens [ImportProfileSheet] over Home for the head
+ * event, preselected by content type. Process-level state +
+ * monotonic id: a cold-start intent posted before composition is
+ * never lost. Multiple arrivals (SEND_MULTIPLE, multi-pick, a
+ * .zip bundle, a multi-link file) queue in order and the sheet
+ * steps through them one by one instead of the last file
+ * silently replacing the rest.
  */
 object PendingNitImport {
     data class Event(
@@ -3207,23 +3325,124 @@ object PendingNitImport {
         val bytes: ByteArray?,
         val fileName: String?,
         val error: String?,
+        /** ca.crt/client.key/ta.key/p12 picked with the .ovpn. */
+        val companions: Map<String, ByteArray> = emptyMap(),
+        /** Extra .ovpn configs from a multi-file pick. */
+        val altConfigs: List<Pair<String, String>> = emptyList(),
     )
 
     var event by mutableStateOf<Event?>(null)
         private set
+
+    /** Events waiting behind the one on screen. */
+    var waiting by mutableStateOf(0)
+        private set
+
+    private val queue = ArrayDeque<Event>()
     private var nextId = 0L
 
-    fun post(bytes: ByteArray, fileName: String? = null) {
-        event = Event(++nextId, bytes, fileName, null)
+    @Synchronized
+    private fun enqueue(e: Event) {
+        if (event == null) {
+            event = e
+        } else {
+            queue.addLast(e)
+            waiting = queue.size
+        }
+    }
+
+    fun post(
+        bytes: ByteArray,
+        fileName: String? = null,
+        companions: Map<String, ByteArray> = emptyMap(),
+        altConfigs: List<Pair<String, String>> = emptyList(),
+    ) {
+        synchronized(this) {
+            enqueue(Event(++nextId, bytes, fileName, null,
+                companions, altConfigs))
+        }
     }
 
     fun postError(fileName: String?, message: String) {
-        event = Event(++nextId, null, fileName, message)
+        synchronized(this) {
+            enqueue(Event(++nextId, null, fileName, message))
+        }
+    }
+
+    /**
+     * Expand one arrival (zip / multi-link / single file) and
+     * queue every profile inside it. Returns how many were
+     * queued; 0 = nothing importable (caller posts the error so
+     * the wording fits its surface). Zip expansion is CPU/IO —
+     * call off the main thread.
+     */
+    fun postExpanded(
+        bytes: ByteArray,
+        fileName: String? = null,
+        mimeType: String? = null,
+    ): Int {
+        val items = ProfileImport.expand(bytes, fileName, mimeType)
+        for (item in items) post(item.bytes, item.fileName)
+        return items.size
     }
 
     fun consume(id: Long) {
-        if (event?.id == id) event = null
+        synchronized(this) {
+            if (event?.id != id) return
+            event = queue.removeFirstOrNull()
+            waiting = queue.size
+        }
     }
+}
+
+/**
+ * Read one picked/shared document with a hard cap (a .zip bundle
+ * may be larger than one profile; expansion enforces the
+ * per-profile cap) plus its display name + mime for the
+ * content-detect tie-break. Blocking — call on Dispatchers.IO.
+ * Returns null when the provider gives no stream.
+ */
+private fun readImportDocument(
+    context: android.content.Context,
+    uri: Uri,
+): Triple<ByteArray, String?, String?>? {
+    val name = try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null, null, null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                cursor.getString(0)?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        }
+    } catch (_: Exception) {
+        null
+    } ?: uri.lastPathSegment?.substringAfterLast('/')
+        ?.takeIf { it.isNotBlank() }
+    val mime = try {
+        context.contentResolver.getType(uri)
+    } catch (_: Exception) {
+        null
+    }
+    val limit = ProfileImport.MAX_CONTAINER_BYTES + 1
+    val bytes = context.contentResolver.openInputStream(uri)
+        ?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (out.size() <= limit) {
+                val read = input.read(
+                    buffer, 0,
+                    minOf(buffer.size, limit - out.size()),
+                )
+                if (read < 0) break
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null
+    return Triple(bytes, name, mime)
 }
 
 private sealed interface ImportPhase {
@@ -3234,6 +3453,11 @@ private sealed interface ImportPhase {
     ) : ImportPhase
     data class Password(val meta: ProfileNit.Meta) : ImportPhase
     data class Ovpn(val configText: String) : ImportPhase
+    /** Zip / multi-pick with several .ovpn: user picks one. */
+    data class OvpnChoice(
+        val configs: List<Pair<String, String>>,
+        val files: Map<String, ByteArray>,
+    ) : ImportPhase
     data class Xray(val configText: String) : ImportPhase
     data class WireGuard(val configText: String) : ImportPhase
     data class Busy(val message: String) : ImportPhase
@@ -3325,6 +3549,39 @@ private fun ImportProfileSheet(
     var textError by remember(event.id) {
         mutableStateOf<String?>(null)
     }
+    // Custom name for .nit imports (the OpenVPN/WireGuard/Xray
+    // forms carry their own editable name field). Prefilled from
+    // the file name; only applied when the user actually edits
+    // it, so the profile's own name wins by default.
+    var customName by remember(event.id) {
+        mutableStateOf(ProfileImport.suggestedName(event.fileName) ?: "")
+    }
+    var customNameEdited by remember(event.id) { mutableStateOf(false) }
+
+    /** Form with companion files already inlined when present. */
+    fun ovpnFormFor(
+        fileName: String?,
+        text: String,
+        companions: Map<String, ByteArray>,
+    ): OvpnForm {
+        val form = OvpnForm(
+            name = fileName
+                ?.substringAfterLast('/')
+                ?.removeSuffix(".ovpn")
+                ?.removeSuffix(".OVPN")
+                ?: "OpenVPN profile",
+            config = text,
+        )
+        if (companions.isNotEmpty()) {
+            form.attachFiles(companions)
+        }
+        form.username = try {
+            OpenVpnConfig.parse(form.config).inlineUsername
+        } catch (_: Exception) {
+            form.username
+        }
+        return form
+    }
 
     fun fail(e: Exception) {
         phase = when (e) {
@@ -3343,7 +3600,14 @@ private fun ImportProfileSheet(
     }
 
     suspend fun succeed(profile: TunnelProfile) {
-        onImported(profile, replaceCurrent)
+        val named = if (customNameEdited &&
+            customName.isNotBlank()
+        ) {
+            profile.copy(name = customName.trim().take(60))
+        } else {
+            profile
+        }
+        onImported(named, replaceCurrent)
         phase = ImportPhase.Success
         delay(1150)
         onDismiss()
@@ -3359,78 +3623,108 @@ private fun ImportProfileSheet(
             )
             return@LaunchedEffect
         }
-        // Unified import: .ovpn text auto-detects into the same
-        // sheet with OpenVPN preselected (v0.8.48).
-        if (!ProfileNit.isNitBytes(bytes)) {
-            val text = bytes.toString(Charsets.UTF_8)
-            if (OpenVpnConfig.looksLikeOvpn(text)) {
-                val inlineUser = try {
-                    OpenVpnConfig.parse(text).inlineUsername
-                } catch (_: Exception) {
-                    ""
+        // Zip bundle: .ovpn + referenced ca/key/ta/p12 (slice D).
+        if (com.trigco.nitrogen.core.OvpnExternalFiles.isZip(bytes)) {
+            try {
+                val bundle = withContext(Dispatchers.Default) {
+                    com.trigco.nitrogen.core.OvpnExternalFiles
+                        .readZip(bytes)
                 }
-                ovpnForm = OvpnForm(
-                    name = event.fileName
-                        ?.removeSuffix(".ovpn")
-                        ?.removeSuffix(".OVPN")
-                        ?: "OpenVPN profile",
-                    config = text,
-                    username = inlineUser,
-                )
-                phase = ImportPhase.Ovpn(text)
-            } else if (com.trigco.nitrogen.core.WireGuardConfig
-                    .looksLikeWg(text) ||
-                com.trigco.nitrogen.core.WireGuardConfig
-                    .looksLikeLink(text)
-            ) {
-                // .conf / wireguard:// auto-detect.
-                val form = WireGuardForm()
-                if (form.applyText(text)) {
-                    if (form.name.isBlank()) {
-                        form.name = event.fileName
-                            ?.removeSuffix(".conf")
-                            ?.removeSuffix(".CONF")
-                            ?.replace('_', ' ')
-                            ?: "WireGuard profile"
-                    }
-                    wgForm = form
-                    phase = ImportPhase.WireGuard(text)
+                if (bundle.configs.size == 1) {
+                    val (name, cfg) = bundle.configs[0]
+                    ovpnForm = ovpnFormFor(
+                        name.substringAfterLast('/'), cfg,
+                        bundle.files,
+                    )
+                    phase = ImportPhase.Ovpn(cfg)
                 } else {
-                    phase = ImportPhase.Failed(
-                        "That WireGuard config could not be " +
-                            "parsed — check PrivateKey, " +
-                            "PublicKey and Endpoint.",
+                    phase = ImportPhase.OvpnChoice(
+                        bundle.configs, bundle.files,
                     )
                 }
-            } else if (com.trigco.nitrogen.core.XrayConfig
-                    .looksLikeLink(text) ||
-                com.trigco.nitrogen.core.XrayConfig
-                    .looksLikeJson(text)
-            ) {
-                // Share link / JSON auto-detect (generated
-                // config only; see XrayConfig).
-                val form = XrayForm()
-                if (form.applyText(text)) {
-                    if (form.name.isBlank()) {
-                        form.name = event.fileName
-                            ?.removeSuffix(".json")
-                            ?.removeSuffix(".JSON")
-                            ?.removeSuffix(".txt")
-                            ?.replace('_', ' ')
-                            ?: "Xray profile"
-                    }
-                    xrayForm = form
-                    phase = ImportPhase.Xray(text)
-                } else {
-                    phase = ImportPhase.Failed(
-                        "That Xray link or JSON could not " +
-                            "be parsed.",
-                    )
-                }
-            } else {
+            } catch (e: Exception) {
                 phase = ImportPhase.Failed(
-                    "That file is not a .nit, .ovpn, .conf, link or JSON profile.",
+                    e.message ?: "That .zip could not be read.",
                 )
+            }
+            return@LaunchedEffect
+        }
+        // Unified import: content decides the type (a .conf may
+        // be OpenVPN, a .ovpn may be WireGuard, an opaque
+        // text/plain share may be any of them) and the matching
+        // form is preselected. Detection + first parse run off
+        // the main thread so a large config never freezes Home.
+        val kind = withContext(Dispatchers.Default) {
+            ProfileImport.detect(bytes, event.fileName)
+        }
+        if (kind != ProfileImport.Kind.NIT) {
+            val text = withContext(Dispatchers.Default) {
+                ProfileImport.decodeText(bytes)
+            }
+            when {
+                kind == ProfileImport.Kind.OPENVPN && text != null -> {
+                    val inlineUser = withContext(Dispatchers.Default) {
+                        try {
+                            OpenVpnConfig.parse(text).inlineUsername
+                        } catch (_: Exception) {
+                            ""
+                        }
+                    }
+                    if (event.altConfigs.isNotEmpty()) {
+                        phase = ImportPhase.OvpnChoice(
+                            listOf(
+                                (event.fileName ?: "profile.ovpn") to text,
+                            ) + event.altConfigs,
+                            event.companions,
+                        )
+                    } else {
+                        ovpnForm = ovpnFormFor(
+                            event.fileName, text, event.companions,
+                        )
+                        phase = ImportPhase.Ovpn(text)
+                    }
+                }
+                kind == ProfileImport.Kind.WIREGUARD && text != null -> {
+                    val form = WireGuardForm()
+                    if (form.applyText(text)) {
+                        if (form.name.isBlank()) {
+                            form.name = ProfileImport
+                                .suggestedName(event.fileName)
+                                ?: "WireGuard profile"
+                        }
+                        wgForm = form
+                        phase = ImportPhase.WireGuard(text)
+                    } else {
+                        phase = ImportPhase.Failed(
+                            "That WireGuard config could not be " +
+                                "parsed — check PrivateKey, " +
+                                "PublicKey and Endpoint.",
+                        )
+                    }
+                }
+                kind == ProfileImport.Kind.XRAY && text != null -> {
+                    val form = XrayForm()
+                    if (form.applyText(text)) {
+                        if (form.name.isBlank()) {
+                            form.name = ProfileImport
+                                .suggestedName(event.fileName)
+                                ?: "Xray profile"
+                        }
+                        xrayForm = form
+                        phase = ImportPhase.Xray(text)
+                    } else {
+                        phase = ImportPhase.Failed(
+                            "That Xray link or JSON could not " +
+                                "be parsed.",
+                        )
+                    }
+                }
+                else -> {
+                    phase = ImportPhase.Failed(
+                        "That file is not a .nit, .ovpn, .conf, " +
+                            ".zip, link or JSON profile.",
+                    )
+                }
             }
             return@LaunchedEffect
         }
@@ -3638,6 +3932,8 @@ private fun ImportProfileSheet(
                             is ImportPhase.Ovpn ->
                                 "OpenVPN config — check mode and " +
                                     "credentials"
+                            is ImportPhase.OvpnChoice ->
+                                "OpenVPN bundle — pick a server"
                             is ImportPhase.Xray ->
                                 "Xray profile — check combination"
                             is ImportPhase.WireGuard ->
@@ -3673,6 +3969,19 @@ private fun ImportProfileSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            if (PendingNitImport.waiting > 0) {
+                Text(
+                    "${PendingNitImport.waiting} more profile" +
+                        if (PendingNitImport.waiting == 1) {
+                            " waiting after this one"
+                        } else {
+                            "s waiting after this one"
+                        },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.primary,
+                    fontWeight = FontWeight.Bold,
+                )
             }
             Box(
                 Modifier
@@ -3720,10 +4029,80 @@ private fun ImportProfileSheet(
                             is ImportPhase.Preview -> {
                                 MetaPills(current.meta)
                                 ProfileNoteView(current.meta.note, maxHeight = 440.dp)
+                                OutlinedTextField(
+                                    value = customName,
+                                    onValueChange = {
+                                        customName = it.take(60)
+                                        customNameEdited = true
+                                    },
+                                    label = { Text("Profile name") },
+                                    placeholder = {
+                                        Text("Keep the profile's own name")
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                                 ImportModeChoice(
                                     replaceCurrent = replaceCurrent,
                                     onChange = { replaceCurrent = it },
                                 )
+                            }
+                            is ImportPhase.OvpnChoice -> {
+                                Text(
+                                    "Choose a config",
+                                    style = MaterialTheme.typography
+                                        .titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "Referenced files (ca, key, " +
+                                        "ta.key, p12) are included " +
+                                        "automatically.",
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                current.configs.forEach { (name, cfg) ->
+                                    Surface(
+                                        onClick = {
+                                            ovpnForm = ovpnFormFor(
+                                                name, cfg,
+                                                current.files,
+                                            )
+                                            phase =
+                                                ImportPhase.Ovpn(cfg)
+                                        },
+                                        shape = MaterialTheme.shapes
+                                            .large,
+                                        color = colors
+                                            .surfaceContainerLow,
+                                        modifier = Modifier
+                                            .fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                            horizontalArrangement =
+                                                Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier
+                                                .padding(16.dp),
+                                        ) {
+                                            Icon(
+                                                NitrogenIcons.Shield,
+                                                contentDescription = null,
+                                                tint = colors.primary,
+                                            )
+                                            Text(
+                                                name.substringAfterLast('/'),
+                                                style = MaterialTheme
+                                                    .typography.bodyLarge,
+                                                maxLines = 1,
+                                                overflow =
+                                                    TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             is ImportPhase.Ovpn -> {
                                 FlowRow(
@@ -3752,6 +4131,15 @@ private fun ImportProfileSheet(
                                         form,
                                         showConfig = false,
                                     )
+                                    form.error?.let {
+                                        Text(
+                                            it,
+                                            style = MaterialTheme
+                                                .typography.bodyMedium,
+                                            color = colors.error,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                                 ImportModeChoice(
                                     replaceCurrent = replaceCurrent,
@@ -3845,6 +4233,19 @@ private fun ImportProfileSheet(
                             is ImportPhase.Password -> {
                                 MetaPills(current.meta)
                                 ProfileNoteView(current.meta.note, maxHeight = 440.dp)
+                                OutlinedTextField(
+                                    value = customName,
+                                    onValueChange = {
+                                        customName = it.take(60)
+                                        customNameEdited = true
+                                    },
+                                    label = { Text("Profile name") },
+                                    placeholder = {
+                                        Text("Keep the profile's own name")
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                                 ImportModeChoice(
                                     replaceCurrent = replaceCurrent,
                                     onChange = { replaceCurrent = it },
@@ -3906,13 +4307,20 @@ private fun ImportProfileSheet(
                             text = "Import",
                             icon = NitrogenIcons.Import,
                             height = 54.dp,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1.4f),
                             enabled = phase !is ImportPhase.Password ||
                                 password.isNotEmpty(),
                             onClick = ::importNow,
                         )
                     }
                 }
+                is ImportPhase.OvpnChoice -> PillButton(
+                    text = "Cancel",
+                    kind = PillKind.Outlined,
+                    height = 54.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                )
                 is ImportPhase.Failed -> PillButton(
                     text = "OK",
                     icon = NitrogenIcons.Check,
@@ -4603,7 +5011,11 @@ private fun HomeScreen(
                             locked && state == TunnelState.CONNECTING ->
                                 "Connecting locked profile…"
                             locked && state == TunnelState.ERROR ->
-                                "Connection failed. See Logs."
+                                // Status line is stage-only and
+                                // secret-free, safe when locked.
+                                message.ifEmpty {
+                                    "Connection failed. See Logs."
+                                }
                             diagSessions.isNotEmpty() ->
                                 "${diagSessions.size} session(s) · " +
                                     "↓ ${EngineDiagnostics.formatRate(diagSessions.sumOf { it.throughputBps })}"
@@ -7994,6 +8406,14 @@ private fun SettingsScreen(
                     )
                 }
             }
+            if (profile.isOpenVpn) {
+                item {
+                    OpenVpnSettingsSection(
+                        profile = profile,
+                        viewModel = viewModel,
+                    )
+                }
+            }
             item {
                 ProfileFileCard(
                     activeProfile = profile,
@@ -9680,6 +10100,7 @@ private fun EditProfileSheet(
                         ovpnForm,
                         showName = true,
                         showConfig = !entry.locked,
+                        locked = entry.locked,
                     )
                     else -> {
                         OutlinedTextField(
@@ -9782,7 +10203,7 @@ private fun EditProfileSheet(
                     text = "Save changes",
                     icon = NitrogenIcons.Check,
                     height = 52.dp,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1.4f),
                     onClick = {
                         val edited: TunnelProfile? = when {
                             entry.isXray -> {
@@ -9975,10 +10396,6 @@ private fun ProfileFileCard(
     // Manual pick routes to the same Home import sheet as
     // open-with (v0.8.19) — no Settings dialogs, no main-thread
     // decode freeze.
-    fun handleImportBytes(bytes: ByteArray) {
-        PendingNitImport.post(bytes)
-    }
-
     fun defaultExportFileName(): String = when {
         exportServer -> "nitrogen-server-profile.nit"
         exportLocked -> "nitrogen-locked-profile.nit"
@@ -10100,6 +10517,9 @@ private fun ProfileFileCard(
             try {
                 val file = withContext(Dispatchers.IO) {
                     val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                    // A plain export carries secrets: never let
+                    // earlier shared files linger in cache.
+                    dir.listFiles()?.forEach { it.delete() }
                     File(dir, fileName).apply { writeBytes(bytes) }
                 }
                 val uri = FileProvider.getUriForFile(
@@ -10121,24 +10541,45 @@ private fun ProfileFileCard(
         }
     }
 
+    // Multi-pick: .nit/.ovpn/.conf/.zip/link files, content-
+    // detected, queued into the Home import sheet in pick order.
+    // Capped reads + zip expansion on IO — no main-thread freeze,
+    // no unbounded readBytes() OOM on a huge pick.
     val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val data = input.readBytes()
-                        if (data.size > ProfileNit.MAX_FILE_BYTES) {
-                            throw ProfileNit.NitException(
-                                "File is too large to be a profile.",
+                withContext(Dispatchers.IO) {
+                    for (uri in uris) {
+                        val doc = readImportDocument(context, uri)
+                        if (doc == null) {
+                            PendingNitImport.postError(
+                                null, "Could not read that file.",
+                            )
+                            continue
+                        }
+                        val (bytes, name, mime) = doc
+                        if (bytes.size >
+                            ProfileImport.MAX_CONTAINER_BYTES
+                        ) {
+                            PendingNitImport.postError(
+                                name,
+                                "That file is too large to be a profile.",
+                            )
+                        } else if (PendingNitImport.postExpanded(
+                                bytes, name, mime,
+                            ) == 0
+                        ) {
+                            PendingNitImport.postError(
+                                name,
+                                "That file is not a .nit, .ovpn, " +
+                                    ".conf, .zip, link or JSON profile.",
                             )
                         }
-                        data
-                    } ?: throw IllegalStateException("Could not open file")
+                    }
                 }
-handleImportBytes(bytes)
             } catch (e: Exception) {
                 statusMessage = e.message ?: "Import failed."
                 AppLog.add("profile", "Import failed: ${e.message}")
@@ -10376,16 +10817,45 @@ handleImportBytes(bytes)
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    if (profile.isOpenVpn) {
-                                        "Readable file. Anyone can " +
-                                            "see the full .ovpn " +
-                                            "config, private key " +
-                                            "and saved password. " +
-                                            "Use Locked to hide them."
-                                    } else {
-                                        "Readable file. Anyone can " +
-                                            "see the domain, " +
-                                            "resolvers and settings."
+                                    when {
+                                        profile.isOpenVpn ->
+                                            "Readable file. Anyone " +
+                                                "can see the full " +
+                                                ".ovpn config, " +
+                                                "private key and " +
+                                                "saved password. " +
+                                                "Use Locked to " +
+                                                "hide them."
+                                        profile.isSsh ->
+                                            "Readable file. Anyone " +
+                                                "can see the SSH " +
+                                                "server, username, " +
+                                                "password and " +
+                                                "private key. Use " +
+                                                "Locked to hide " +
+                                                "them."
+                                        profile.isXray ->
+                                            "Readable file. Anyone " +
+                                                "can see the Xray " +
+                                                "link/config and " +
+                                                "its credentials. " +
+                                                "Use Locked to " +
+                                                "hide them."
+                                        profile.isWireGuard ->
+                                            "Readable file. Anyone " +
+                                                "can see the " +
+                                                "WireGuard config " +
+                                                "including the " +
+                                                "private key. Use " +
+                                                "Locked to hide it."
+                                        else ->
+                                            "Readable file. Anyone " +
+                                                "can see the " +
+                                                "domain, key, " +
+                                                "resolvers and " +
+                                                "settings. Use " +
+                                                "Locked to hide " +
+                                                "them."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
@@ -10737,11 +11207,12 @@ handleImportBytes(bytes)
 // locked profiles never see engine lines (redaction unchanged).
 // ---------------------------------------------------------------------------
 
-private enum class LogFilter(val label: String) {
-    All("All"),
-    Tunnel("Tunnel"),
-    Engine("Engine"),
-    Errors("Errors"),
+private object LogFilter {
+    const val All = 0
+    const val Tunnel = 1
+    const val Engine = 2
+    const val Errors = 3
+    val titles = listOf("All", "Tunnel", "Engine", "Errors")
 }
 
 private data class LogEntry(
@@ -10895,6 +11366,7 @@ private fun LogsScreen(
                 it.source == "engine" && !it.isError
             }
             LogFilter.Errors -> entries.filter { it.isError }
+            else -> entries
         }
     }
 
@@ -11026,7 +11498,7 @@ private fun LogsScreen(
                     rememberScrollState(),
                 ),
             ) {
-                LogFilter.entries.forEach { option ->
+                listOf(LogFilter.All, LogFilter.Tunnel, LogFilter.Engine, LogFilter.Errors).forEach { option ->
                     val count = when (option) {
                         LogFilter.All -> entries.size
                         LogFilter.Tunnel -> entries.count {
@@ -11036,6 +11508,7 @@ private fun LogsScreen(
                             it.source == "engine" && !it.isError
                         }
                         LogFilter.Errors -> entries.count { it.isError }
+                        else -> 0
                     }
                     FilterChip(
                         selected = filter == option,
@@ -11072,7 +11545,7 @@ private fun LogsScreen(
                         ),
                         label = {
                             Text(
-                                "${option.label} · $count",
+                                "${LogFilter.titles[option]} · $count",
                                 style = MaterialTheme.typography
                                     .labelLarge,
                                 fontWeight = FontWeight.Bold,
@@ -11095,7 +11568,7 @@ private fun LogsScreen(
                     when {
                         lines.isEmpty() -> "No log events yet"
                         filter == LogFilter.Errors -> "No errors logged"
-                        else -> "No ${filter.label.lowercase()} events yet"
+                        else -> "No ${LogFilter.titles[filter].lowercase()} events yet"
                     },
                     if (lines.isEmpty()) {
                         "Connect, or check for updates, and events " +
@@ -11455,6 +11928,17 @@ private enum class WizardStep {
     Welcome, Manual, QuickPick, Summary, Success, OpenVpn, Ssh,
     Xray, WireGuard,
 }
+private fun wizardStepIndex(step: WizardStep): Int = when (step) {
+    WizardStep.Welcome -> 0
+    WizardStep.Manual -> 1
+    WizardStep.QuickPick -> 2
+    WizardStep.Summary -> 3
+    WizardStep.Success -> 4
+    WizardStep.OpenVpn -> 5
+    WizardStep.Ssh -> 6
+    WizardStep.Xray -> 7
+    WizardStep.WireGuard -> 8
+}
 
 @Composable
 private fun AddProfileWizard(
@@ -11534,29 +12018,43 @@ private fun AddProfileWizard(
 
     // Import goes to the Home sheet (v0.8.19): close the wizard,
     // root effect switches to Home and opens the sheet.
-    fun handleImportBytes(bytes: ByteArray) {
-        PendingNitImport.post(bytes)
-        onClose()
-    }
-
+    // Multi-pick + .zip expansion queue every profile in order.
     val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        val data = it.readBytes()
-                        if (data.size > ProfileNit.MAX_FILE_BYTES) {
-                            throw ProfileNit.NitException(
-                                "File is too large to be a .nit or .ovpn profile.",
+                withContext(Dispatchers.IO) {
+                    for (uri in uris) {
+                        val doc = readImportDocument(context, uri)
+                        if (doc == null) {
+                            PendingNitImport.postError(
+                                null, "Could not read that file.",
+                            )
+                            continue
+                        }
+                        val (bytes, name, mime) = doc
+                        if (bytes.size >
+                            ProfileImport.MAX_CONTAINER_BYTES
+                        ) {
+                            PendingNitImport.postError(
+                                name,
+                                "That file is too large to be a profile.",
+                            )
+                        } else if (PendingNitImport.postExpanded(
+                                bytes, name, mime,
+                            ) == 0
+                        ) {
+                            PendingNitImport.postError(
+                                name,
+                                "That file is not a .nit, .ovpn, " +
+                                    ".conf, .zip, link or JSON profile.",
                             )
                         }
-                        data
-                    } ?: throw IllegalStateException("Could not open file")
+                    }
                 }
-                handleImportBytes(bytes)
+                onClose()
             } catch (e: Exception) {
                 error = e.message ?: "Import failed."
             }
@@ -11698,7 +12196,7 @@ private fun AddProfileWizard(
                     targetState = step,
                     transitionSpec = {
                         val forward =
-                            targetState.ordinal >= initialState.ordinal
+                            wizardStepIndex(targetState) >= wizardStepIndex(initialState)
                         (fadeIn(effectsSpring()) +
                             slideInHorizontally(expressiveSpring()) {
                                 if (forward) it / 5 else -it / 5
@@ -11758,7 +12256,7 @@ private fun AddProfileWizard(
                             ) {
                                 OvpnFormFields(ovpnForm)
                                 PillButton(
-                                    text = "Import .ovpn file instead",
+                                    text = "Import .ovpn / .zip / cert files",
                                     icon = NitrogenIcons.Import,
                                     kind = PillKind.Tonal,
                                     height = 52.dp,
@@ -11786,7 +12284,7 @@ private fun AddProfileWizard(
                                         text = "Create profile",
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.weight(1.4f),
                                         onClick = {
                                             val built = ovpnForm.build(
                                                 "OpenVPN profile",
@@ -11834,7 +12332,7 @@ private fun AddProfileWizard(
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
                                         modifier =
-                                            Modifier.weight(1f),
+                                            Modifier.weight(1.4f),
                                         onClick = {
                                             val validation =
                                                 sshForm
@@ -11904,7 +12402,7 @@ private fun AddProfileWizard(
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
                                         modifier =
-                                            Modifier.weight(1f),
+                                            Modifier.weight(1.4f),
                                         onClick = {
                                             val validation =
                                                 xrayForm
@@ -11974,7 +12472,7 @@ private fun AddProfileWizard(
                                         icon = NitrogenIcons.Check,
                                         height = 54.dp,
                                         modifier =
-                                            Modifier.weight(1f),
+                                            Modifier.weight(1.4f),
                                         onClick = {
                                             val validation =
                                                 wgForm
@@ -12153,9 +12651,17 @@ private fun WizardWelcome(
         }
     }
     // One Add/Import system: pick the profile type, the form
-    // below swaps to match. Equal geometry: three chips per
-    // row, same width/height; the spare slot keeps row 2 chips
-    // the same size as row 1 (never stretched).
+    // below swaps to match. Adaptive equal-geometry grid: as
+    // many columns as fit the LONGEST label whole, never a
+    // fixed 3. Measured on the bundled font: "WireGuard" is
+    // 80.9dp at labelLarge (15sp ExtraBold) and FilterChip
+    // chrome (8 start + 18 icon + 8 gap + 16 end) adds 50dp,
+    // so a chip needs ~131dp at fontScale 1. The old fixed
+    // 3-column rows gave each chip only 88-124dp on 320-430dp
+    // screens and clipped OpenVPN/WireGuard (Md screenshot).
+    // Spare slots in the last row keep every chip the same
+    // width; heightIn keeps one height that grows with the
+    // font instead of clipping it.
     @Composable
     fun TypeChip(
         type: ProfileType,
@@ -12174,40 +12680,48 @@ private fun WizardWelcome(
                     modifier = Modifier.size(18.dp),
                 )
             },
-            modifier = modifier,
+            modifier = modifier.heightIn(min = 44.dp),
         )
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            TypeChip(
-                ProfileType.DNS, "DNS", NitrogenIcons.Globe,
-                Modifier.weight(1f),
-            )
-            TypeChip(
-                ProfileType.OPENVPN, "OpenVPN",
-                NitrogenIcons.Shield, Modifier.weight(1f),
-            )
-            TypeChip(
-                ProfileType.SSH, "SSH", NitrogenIcons.Lock,
-                Modifier.weight(1f),
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            TypeChip(
-                ProfileType.XRAY, "Xray", NitrogenIcons.Bolt,
-                Modifier.weight(1f),
-            )
-            TypeChip(
-                ProfileType.WIREGUARD, "WireGuard",
-                NitrogenIcons.Shield, Modifier.weight(1f),
-            )
-            Spacer(Modifier.weight(1f))
+    val typeOptions = listOf(
+        Triple(ProfileType.DNS, "DNS", NitrogenIcons.Globe),
+        Triple(
+            ProfileType.OPENVPN, "OpenVPN", NitrogenIcons.Shield,
+        ),
+        Triple(ProfileType.SSH, "SSH", NitrogenIcons.Lock),
+        Triple(ProfileType.XRAY, "Xray", NitrogenIcons.Bolt),
+        Triple(
+            ProfileType.WIREGUARD, "WireGuard",
+            NitrogenIcons.Shield,
+        ),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val fontScale =
+            androidx.compose.ui.platform.LocalDensity.current
+                .fontScale
+        // 84dp label allowance (80.9dp measured + slack) scales
+        // with the font; the 50dp chip chrome does not.
+        val minChipWidth = 50.dp + 84.dp * fontScale
+        val columns = ((maxWidth + 8.dp) / (minChipWidth + 8.dp))
+            .toInt().coerceIn(1, 3)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            typeOptions.chunked(columns).forEach { rowOptions ->
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    rowOptions.forEach { (type, label, icon) ->
+                        TypeChip(
+                            type, label, icon,
+                            Modifier.weight(1f),
+                        )
+                    }
+                    repeat(columns - rowOptions.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
         }
     }
     if (profileType == ProfileType.DNS) {
@@ -12562,7 +13076,7 @@ private fun WizardManual(
             icon = NitrogenIcons.Check,
             height = 54.dp,
             enabled = domainValid && keyValid,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1.4f),
             onClick = onNext,
         )
     }
@@ -12826,7 +13340,7 @@ private fun WizardQuickPick(
             text = "Review",
             icon = NitrogenIcons.Check,
             height = 54.dp,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1.4f),
             onClick = onNext,
         )
     }
@@ -12948,7 +13462,7 @@ private fun WizardSummary(
             text = "Create profile",
             icon = NitrogenIcons.Check,
             height = 56.dp,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1.6f),
             onClick = onCreate,
         )
     }

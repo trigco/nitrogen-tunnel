@@ -1,5 +1,7 @@
 package com.trigco.nitrogen.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -38,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.core.OpenVpnConfig
+import com.trigco.nitrogen.core.OvpnExternalFiles
 import com.trigco.nitrogen.core.OpenVpnEngineManager
 import com.trigco.nitrogen.core.TunnelController
 import com.trigco.nitrogen.model.OvpnMode
@@ -106,6 +110,9 @@ class OvpnForm(
     sni: String = "",
     username: String = "",
     password: String = "",
+    keyPassword: String = "",
+    keyPassphrase: String = "",
+    saveCredentials: Boolean = true,
     dnsOverride: String = "",
     mtu: Int = 0,
 ) {
@@ -122,30 +129,128 @@ class OvpnForm(
     var sni by mutableStateOf(sni)
     var username by mutableStateOf(username)
     var password by mutableStateOf(password)
-    var savePassword by mutableStateOf(password.isNotEmpty())
+    // One save choice for password + key passphrase, remembered
+    // on the profile; off = session-only, prompt at connect.
+    var savePassword by mutableStateOf(
+        saveCredentials && password.isNotEmpty() ||
+            saveCredentials && keyPassphrase.isNotEmpty() ||
+            saveCredentials && keyPassword.isNotEmpty() ||
+            saveCredentials,
+    )
+    var keyPassword by mutableStateOf(
+        keyPassword.ifBlank { keyPassphrase },
+    )
+    var keyPassphrase by mutableStateOf(
+        keyPassphrase.ifBlank { keyPassword },
+    )
     var dnsOverride by mutableStateOf(dnsOverride)
     var mtu by mutableStateOf(if (mtu > 0) mtu.toString() else "")
+
+    /** Files inlined by attachFiles, shown as included rows. */
+    var attachedFiles by mutableStateOf<List<String>>(emptyList())
+        private set
+    var attachError by mutableStateOf<String?>(null)
+        private set
+
+    /** Required external files still missing, by display name. */
+    fun missingFiles(): List<OvpnExternalFiles.Ref> =
+        OvpnExternalFiles.missing(config, emptyMap())
+
+    /**
+     * Inline picked companion files (or a zip's contents) into
+     * the config. Returns true when everything resolved; on
+     * failure attachError names the exact file(s) still needed
+     * and the config text is left untouched.
+     */
+    fun attachFiles(files: Map<String, ByteArray>): Boolean {
+        attachError = null
+        val expanded = files.toMutableMap()
+        // A picked .zip expands to its entries.
+        files.entries.firstOrNull {
+            OvpnExternalFiles.isZip(it.value)
+        }?.let { zip ->
+            try {
+                val bundle = OvpnExternalFiles.readZip(zip.value)
+                expanded.remove(zip.key)
+                expanded.putAll(bundle.files)
+                if (config.isBlank() &&
+                    bundle.configs.size == 1) {
+                    config = bundle.configs[0].second
+                }
+            } catch (e: Exception) {
+                attachError = e.message
+                return false
+            }
+        }
+        return try {
+            val resolved = OvpnExternalFiles.resolve(config, expanded)
+            config = resolved.config
+            attachedFiles = (attachedFiles + resolved.inlinedFiles)
+                .distinct()
+            true
+        } catch (e: OpenVpnConfig.ConfigException) {
+            attachError = e.message
+            false
+        }
+    }
+
+    fun reportAttachError(message: String) {
+        attachError = message
+    }
 
     /** Parsed config info line, or the validation error. */
     fun configInfo(): String {
         if (config.isBlank()) return "Paste or import your .ovpn config."
+        val missing = missingFiles()
+        if (missing.isNotEmpty()) {
+            return "Needs " + missing.joinToString(", ") {
+                it.fileName
+            } + " — add the files below."
+        }
         return try {
             val parsed = OpenVpnConfig.parse(config, mode)
             val primary = parsed.primary
-            val auth = if (parsed.needsAuthUserPass) {
-                " · username/password needed"
+            val auth = when (parsed.authKind) {
+                OpenVpnConfig.AuthKind.CERT_ONLY ->
+                    " · certificate login"
+                OpenVpnConfig.AuthKind.PKCS12 ->
+                    " · PKCS#12 login"
+                OpenVpnConfig.AuthKind.CERT_AND_USER_PASS ->
+                    " · certificate + username/password"
+                OpenVpnConfig.AuthKind.PKCS12_AND_USER_PASS ->
+                    " · PKCS#12 + username/password"
+                OpenVpnConfig.AuthKind.USER_PASS ->
+                    " · username/password needed"
+                OpenVpnConfig.AuthKind.NONE -> ""
+            } + if (parsed.needsKeyPassword) {
+                " · key password needed"
             } else {
                 ""
             }
+            val warning = parsed.warnings.firstOrNull()?.let {
+                " · Warning: $it"
+            }.orEmpty()
             if (primary == null) {
-                "OpenVPN config$auth"
+                "OpenVPN config$auth$warning"
             } else {
                 "${primary.host}:${primary.port} · " +
-                    "${parsed.proto.uppercase()}$auth"
+                    "${parsed.proto.uppercase()}$auth$warning"
             }
         } catch (e: OpenVpnConfig.ConfigException) {
             e.message ?: "Invalid .ovpn config."
         }
+    }
+
+    /** Show the key/PKCS#12 password field only when the
+     *  config can need one (or one is already saved). */
+    fun needsKeyPasswordField(): Boolean {
+        if (keyPassword.isNotEmpty()) return true
+        val parsed = try {
+            OpenVpnConfig.parse(config, mode)
+        } catch (_: Exception) {
+            return false
+        }
+        return parsed.needsKeyPassword || parsed.hasPkcs12
     }
 
     fun isConfigValid(): Boolean = try {
@@ -170,11 +275,37 @@ class OvpnForm(
             error = e.message ?: "Invalid .ovpn config."
             return null
         }
-        if (parsed.needsAuthUserPass && username.isBlank()) {
+        // Inline <auth-user-pass> pair fills blank fields
+        // atomically (import only pre-fills the username).
+        val effectiveUsername = username.ifBlank {
+            parsed.inlineUsername
+        }
+        // Import pre-fills only the username, so a blank
+        // password with a matching inline pair still takes
+        // the inline password (pair stays atomic).
+        val effectivePassword = when {
+            password.isNotEmpty() -> password
+            parsed.inlineUsername.isNotBlank() &&
+                effectiveUsername == parsed.inlineUsername ->
+                parsed.inlinePassword
+            else -> password
+        }
+        if (parsed.needsAuthUserPass &&
+            effectiveUsername.isBlank()
+        ) {
             error = "This config needs a username (auth-user-pass). " +
                 "Enter it below."
             return null
         }
+        if (parsed.needsKeyPassword &&
+            keyPassword.isBlank() && keyPassphrase.isBlank()) {
+            error = "This config's key is password-protected " +
+                "(askpass / encrypted key). Enter the key " +
+                "password below."
+            return null
+        }
+        // Missing username/password is fine: connect prompts for
+        // them (and any OTP/passphrase) in the sign-in sheet.
         val profile = TunnelProfile(
             name = name.trim().ifEmpty { fallbackName },
             profileSet = true,
@@ -188,8 +319,25 @@ class OvpnForm(
             ovpnProxyPassword = proxyPassword,
             ovpnPayload = payload,
             ovpnSni = sni.trim(),
-            ovpnUsername = username,
-            ovpnPassword = if (savePassword) password else "",
+            ovpnUsername = effectiveUsername,
+            ovpnPassword = if (savePassword) {
+                effectivePassword
+            } else {
+                ""
+            },
+            ovpnKeyPassword =
+                if (savePassword) {
+                    keyPassword.ifBlank { keyPassphrase }
+                } else {
+                    ""
+                },
+            ovpnKeyPassphrase =
+                if (savePassword) {
+                    keyPassphrase.ifBlank { keyPassword }
+                } else {
+                    ""
+                },
+            ovpnSaveCredentials = savePassword,
             ovpnDnsOverride = dnsOverride.trim(),
             ovpnMtu = mtu.trim().toIntOrNull()
                 ?.takeIf { it in 576..1500 } ?: 0,
@@ -221,9 +369,145 @@ class OvpnForm(
             sni = profile.ovpnSni,
             username = profile.ovpnUsername,
             password = profile.ovpnPassword,
+            keyPassword = profile.ovpnKeyPassword,
+            keyPassphrase = profile.ovpnKeyPassphrase,
+            saveCredentials = profile.ovpnSaveCredentials,
             dnsOverride = profile.ovpnDnsOverride,
             mtu = profile.ovpnMtu,
         )
+    }
+}
+
+/**
+ * Referenced-files card (slice D): each ca/cert/key/ta/p12 the
+ * config names, missing or included, with one multi-file picker.
+ * Tonal grouped surface, one accent, no nested cards.
+ */
+@Composable
+private fun OvpnExternalFilesCard(form: OvpnForm) {
+    val missing = form.missingFiles()
+    if (missing.isEmpty() && form.attachedFiles.isEmpty() &&
+        form.attachError == null) {
+        return
+    }
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val files = OvpnImportFiles.readAll(context, uris)
+                form.attachFiles(files)
+            } catch (e: Exception) {
+                form.reportAttachError(
+                    e.message ?: "Could not read those files.",
+                )
+            }
+        }
+    }
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = colors.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(16.dp),
+        ) {
+            Text(
+                "Referenced files",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            form.attachedFiles.forEach { name ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp),
+                ) {
+                    Icon(
+                        NitrogenIcons.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "Included · encrypted",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            missing.forEach { ref ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp),
+                ) {
+                    Icon(
+                        NitrogenIcons.Import,
+                        contentDescription = null,
+                        tint = colors.error,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        ref.fileName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        ref.directive + " · missing",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                    )
+                }
+            }
+            form.attachError?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
+            if (missing.isNotEmpty()) {
+                Text(
+                    "Select them together — or pick the .zip " +
+                        "your provider gave you. Files are saved " +
+                        "inside the profile, encrypted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                FilledTonalButton(
+                    onClick = { picker.launch(arrayOf("*/*")) },
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                ) {
+                    Icon(
+                        NitrogenIcons.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        "  Add files",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -234,6 +518,14 @@ fun OvpnFormFields(
     showName: Boolean = true,
     showConfig: Boolean = true,
     identityKey: Any? = form,
+    /**
+     * Locked/default profile: config AND the auth-user-pass
+     * username/password are hidden entirely (no field, no eye)
+     * — only non-secret transport options render. The form
+     * state still carries them for build()/merge, which freeze
+     * them; they must never reach a rendered surface.
+     */
+    locked: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -247,7 +539,7 @@ fun OvpnFormFields(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (showConfig) {
+        if (showConfig && !locked) {
             SecretMultilineField(
                 value = form.config,
                 onValueChange = { form.config = it },
@@ -266,6 +558,7 @@ fun OvpnFormFields(
                     .heightIn(min = 120.dp, max = 220.dp),
             )
         }
+        OvpnExternalFilesCard(form)
         Text(
             "Connection mode",
             style = MaterialTheme.typography.labelLarge,
@@ -412,6 +705,7 @@ fun OvpnFormFields(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        if (!locked) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 value = form.username,
@@ -438,9 +732,23 @@ fun OvpnFormFields(
                 onCheckedChange = { form.savePassword = it },
             )
             Text(
-                "Save password on this device (encrypted)",
+                "Save password & passphrase on this device " +
+                    "(encrypted). Off = ask at connect.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
+            )
+        }
+        if (form.needsKeyPasswordField()) {
+            SecretTextField(
+                value = form.keyPassword,
+                onValueChange = {
+                    form.keyPassword = it
+                    form.keyPassphrase = it
+                },
+                label = "Key / PKCS#12 password",
+                secretName = "key password",
+                identityKey = identityKey,
+                modifier = Modifier.fillMaxWidth().height(64.dp),
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -475,6 +783,7 @@ fun OvpnFormFields(
                 color = colors.error,
             )
         }
+    }
     }
 }
 
@@ -742,8 +1051,9 @@ fun EngineSettingsRow(tunnelActive: Boolean) {
 
 /**
  * Settings OpenVPN section: same form as Add/Import, saved through
- * the ViewModel setters (locked profiles never reach here), plus
- * engine version/size/delete.
+ * the ViewModel setters. Locked profiles render transport options
+ * only (config/credentials hidden, frozen on save), plus engine
+ * version/size/delete.
  */
 @Composable
 fun OpenVpnSettingsSection(
@@ -802,6 +1112,7 @@ fun OpenVpnSettingsSection(
                 OvpnFormFields(
                     form,
                     identityKey = profile.id.ifEmpty { form },
+                    locked = profile.locked,
                 )
                 if (saved) {
                     Text(
@@ -817,7 +1128,55 @@ fun OpenVpnSettingsSection(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         val built = form.build(profile.name)
-                        if (built != null) {
+                        if (built != null && profile.locked) {
+                            // Locked: ONLY non-secret transport
+                            // options save; config/username/
+                            // password setters never run, and a
+                            // blank field never wipes a stored
+                            // option (mergeLockedEdit rule).
+                            viewModel.setOvpnMode(built.ovpnMode)
+                            if (built.ovpnProxyHost.isNotEmpty()) {
+                                viewModel.setOvpnProxyHost(
+                                    built.ovpnProxyHost,
+                                )
+                            }
+                            if (built.ovpnProxyPort > 0) {
+                                viewModel.setOvpnProxyPort(
+                                    built.ovpnProxyPort,
+                                )
+                            }
+                            if (built.ovpnProxyUsername
+                                    .isNotEmpty()
+                            ) {
+                                viewModel.setOvpnProxyUsername(
+                                    built.ovpnProxyUsername,
+                                )
+                            }
+                            if (built.ovpnProxyPassword
+                                    .isNotEmpty()
+                            ) {
+                                viewModel.setOvpnProxyPassword(
+                                    built.ovpnProxyPassword,
+                                )
+                            }
+                            if (built.ovpnPayload.isNotEmpty()) {
+                                viewModel.setOvpnPayload(
+                                    built.ovpnPayload,
+                                )
+                            }
+                            if (built.ovpnSni.isNotEmpty()) {
+                                viewModel.setOvpnSni(built.ovpnSni)
+                            }
+                            if (built.ovpnDnsOverride
+                                    .isNotEmpty()
+                            ) {
+                                viewModel.setOvpnDnsOverride(
+                                    built.ovpnDnsOverride,
+                                )
+                            }
+                            viewModel.setOvpnMtu(built.ovpnMtu)
+                            saved = true
+                        } else if (built != null) {
                             if (profile.id.isNotEmpty()) {
                                 viewModel.renameProfile(
                                     profile.id, built.name,
@@ -841,6 +1200,9 @@ fun OpenVpnSettingsSection(
                             viewModel.setOvpnSni(built.ovpnSni)
                             viewModel.setOvpnUsername(built.ovpnUsername)
                             viewModel.setOvpnPassword(built.ovpnPassword)
+                            viewModel.setOvpnKeyPassword(
+                                built.ovpnKeyPassword,
+                            )
                             viewModel.setOvpnDnsOverride(
                                 built.ovpnDnsOverride,
                             )

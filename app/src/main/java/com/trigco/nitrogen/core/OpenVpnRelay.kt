@@ -47,7 +47,16 @@ class OpenVpnRelay(
     private val vpnService: VpnService,
     private val profile: TunnelProfile,
     private val remote: OpenVpnConfig.Remote,
+    /** Every TCP remote from the config, tried in turn when
+     *  one fails (multiple remote lines). Defaults to just
+     *  [remote] for older callers. */
+    private val remotes: List<OpenVpnConfig.Remote> =
+        listOf(remote),
+    /** remote-random: shuffle the try order per connection. */
+    private val remoteRandom: Boolean = false,
 ) {
+    private val attemptCounter =
+        java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile
     private var server: ServerSocket? = null
 
@@ -84,8 +93,7 @@ class OpenVpnRelay(
         // are not fatal here; connect will surface the real error.
         for (host in listOf(
             OpenVpnConfig.bareHost(profile.ovpnProxyHost),
-            OpenVpnConfig.bareHost(remote.host),
-        )) {
+        ) + remotes.map { OpenVpnConfig.bareHost(it.host) }) {
             if (host.isNotEmpty()) {
                 try {
                     resolved[host] = InetAddress.getByName(host)
@@ -167,8 +175,48 @@ class OpenVpnRelay(
         }
     }
 
-    /** Protected upstream socket with the mode handshake done. */
+    /**
+     * Try each remote in turn (rotating the start point per
+     * connection so reconnects do not hammer a dead first
+     * remote; shuffled when remote-random). Index-only logging:
+     * hosts may belong to a locked profile.
+     */
     private fun dialUpstream(): Upstream {
+        val candidates = remotes.ifEmpty { listOf(remote) }
+        val ordered = when {
+            candidates.size == 1 -> candidates
+            remoteRandom -> candidates.shuffled()
+            else -> {
+                val start = Math.floorMod(
+                    attemptCounter.getAndIncrement(),
+                    candidates.size,
+                )
+                candidates.drop(start) + candidates.take(start)
+            }
+        }
+        var lastFailure: Exception? = null
+        for ((index, candidate) in ordered.withIndex()) {
+            try {
+                return dialUpstream(candidate)
+            } catch (e: Exception) {
+                lastFailure = e
+                if (ordered.size > 1) {
+                    AppLog.add(
+                        "openvpn",
+                        "Remote ${index + 1}/${ordered.size} " +
+                            "failed, trying next",
+                    )
+                }
+            }
+        }
+        throw lastFailure
+            ?: IllegalStateException("No OpenVPN remote to dial.")
+    }
+
+    /** Protected upstream socket with the mode handshake done. */
+    private fun dialUpstream(
+        remote: OpenVpnConfig.Remote,
+    ): Upstream {
         val proxyHost = profile.ovpnProxyHost.trim()
         val proxyPort = profile.ovpnProxyPort
         return when (profile.ovpnMode) {
@@ -178,7 +226,7 @@ class OpenVpnRelay(
                 try {
                     Upstream(
                         socket,
-                        httpHandshake(socket, proxyHost, proxyPort),
+                        httpHandshake(socket, proxyHost, proxyPort, remote),
                     )
                 } catch (e: Exception) {
                     closeQuietly(socket)
@@ -189,7 +237,7 @@ class OpenVpnRelay(
                 requireProxy(proxyHost, proxyPort)
                 val socket = protectedSocket(proxyHost, proxyPort)
                 try {
-                    socksHandshake(socket)
+                    socksHandshake(socket, remote)
                     Upstream(socket)
                 } catch (e: Exception) {
                     closeQuietly(socket)
@@ -288,6 +336,7 @@ class OpenVpnRelay(
         socket: Socket,
         proxyHost: String,
         proxyPort: Int,
+        remote: OpenVpnConfig.Remote,
     ): ByteArray {
         val out = socket.outputStream
         val payload = profile.ovpnPayload
@@ -354,7 +403,10 @@ class OpenVpnRelay(
         timeoutMs = if (expectHttp) 20_000 else 8_000,
     ).pending
 
-    private fun socksHandshake(socket: Socket) {
+    private fun socksHandshake(
+        socket: Socket,
+        remote: OpenVpnConfig.Remote,
+    ) {
         socket.soTimeout = 20_000
         val input = socket.inputStream
         val out = socket.outputStream

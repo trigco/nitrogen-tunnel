@@ -578,6 +578,9 @@ class MainViewModel(
     fun setOvpnPassword(pass: String) =
         update { it.copy(ovpnPassword = pass) }
 
+    fun setOvpnKeyPassword(pass: String) =
+        update { it.copy(ovpnKeyPassword = pass) }
+
     fun setOvpnDnsOverride(dns: String) =
         update { it.copy(ovpnDnsOverride = dns.trim()) }
 
@@ -612,6 +615,7 @@ class MainViewModel(
         password: String,
         dnsOverride: String,
         mtu: Int,
+        keyPassword: String = "",
     ): Boolean {
         if (config.isBlank()) return false
         val next = resolverWhitelist().copy(
@@ -629,6 +633,7 @@ class MainViewModel(
             ovpnSni = sni.trim(),
             ovpnUsername = username,
             ovpnPassword = password,
+            ovpnKeyPassword = keyPassword,
             ovpnDnsOverride = dnsOverride.trim(),
             ovpnMtu = if (mtu == 0 || mtu in 576..1500) mtu else 0,
             xrayConfig = "", xrayProxyPassword = "",
@@ -788,7 +793,8 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.XRAY,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
             sshKeyPassphrase = "", sshProxyPassword = "",
@@ -837,7 +843,8 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.WIREGUARD,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
             sshKeyPassphrase = "", sshProxyPassword = "",
@@ -960,7 +967,8 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.XRAY,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
             sshKeyPassphrase = "", sshProxyPassword = "",
@@ -1014,7 +1022,8 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.WIREGUARD,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
             sshKeyPassphrase = "", sshProxyPassword = "",

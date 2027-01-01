@@ -17,24 +17,40 @@ import javax.crypto.spec.GCMParameterSpec
  * values pass through on read and are encrypted on next save.
  */
 object CredentialCipher {
-    private const val PREFIX = "enc:v1:"
+    const val PREFIX = "enc:v1:"
     private const val ALIAS = "nitrogen_profile_secrets"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
     fun encrypt(value: String): String {
-        if (value.isEmpty() || value.startsWith(PREFIX)) return value
-        return try {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-            val body = cipher.iv + cipher.doFinal(
-                value.toByteArray(Charsets.UTF_8),
-            )
-            PREFIX + Base64.encodeToString(body, Base64.NO_WRAP)
-        } catch (_: Exception) {
-            // Keystore unavailable (rare OEM bug): keep the profile
-            // usable rather than losing it; value stays app-private.
-            value
+        if (value.isEmpty()) return value
+        // No PREFIX shortcut: a user secret that literally
+        // starts with "enc:v1:" must still be encrypted, or it
+        // would be stored plain and decrypt() would eat it.
+        // Callers always pass plaintext profile fields.
+        repeat(2) {
+            try {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, key())
+                val body = cipher.iv + cipher.doFinal(
+                    value.toByteArray(Charsets.UTF_8),
+                )
+                return PREFIX + Base64.encodeToString(
+                    body, Base64.NO_WRAP,
+                )
+            } catch (_: Exception) {
+                // Transient Keystore failure: one retry.
+            }
         }
+        // Fail closed: never store a secret in plaintext because
+        // the Keystore hiccuped. Callers surface this; the old
+        // encrypted value (if any) stays untouched.
+        com.trigco.nitrogen.core.AppLog.add(
+            "profile",
+            "Secure storage unavailable: secret not saved.",
+        )
+        throw IllegalStateException(
+            "Secure storage unavailable — secret not saved.",
+        )
     }
 
     fun decrypt(value: String): String {

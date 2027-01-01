@@ -194,6 +194,31 @@ object TunnelController {
                 },
             )
         }
+        // Expired plan / data limit: default (panel-assigned)
+        // servers refuse; the user's own profiles still work.
+        if (profile.isDefaultEphemeral &&
+            subscription != null &&
+            (subscription.isExpired() ||
+                subscription.limitReached)
+        ) {
+            AppLog.add(
+                "profile",
+                "Connect refused: subscription " +
+                    if (subscription.limitReached) {
+                        "limit reached"
+                    } else {
+                        "expired"
+                    },
+            )
+            return TunnelActionOutcome(
+                TunnelActionResult.AccessBlocked,
+                if (subscription.limitReached) {
+                    "Data limit reached for this device."
+                } else {
+                    "Subscription expired for this device."
+                },
+            )
+        }
 
         if (!profile.isConfigured) {
             AppLog.add("profile", "Connect refused: no profile set up")
@@ -358,7 +383,12 @@ object TunnelController {
             )
             TunnelActionOutcome(TunnelActionResult.Started)
         } catch (e: Exception) {
-            AppLog.add("tunnel", "Connect failed: ${e.message}")
+            AppLog.add(
+                "tunnel",
+                "Connect failed: " + Redact.safeError(
+                    profile, e, "connect",
+                ),
+            )
             TunnelActionOutcome(
                 TunnelActionResult.Failed,
                 e.message ?: "Failed to start tunnel.",

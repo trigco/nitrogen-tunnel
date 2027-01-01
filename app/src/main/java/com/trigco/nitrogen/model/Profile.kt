@@ -181,6 +181,19 @@ data class TunnelProfile(
      */
     val ovpnAltUsername: String = "",
     val ovpnAltPassword: String = "",
+    /** Passphrase for an encrypted client key / PKCS#12
+     *  bundle (askpass). Distinct from the auth-user-pass
+     *  password; handed to the core API only, never written
+     *  into config text or logs. */
+    val ovpnKeyPassword: String = "",
+    /** Passphrase for an encrypted client key / PKCS#12 bundle. */
+    val ovpnKeyPassphrase: String = "",
+    /**
+     * Remembered connect-prompt choice: true = username/password/
+     * key passphrase may be saved (encrypted at rest), false =
+     * session-only, ask again next connect. OTP codes never save.
+     */
+    val ovpnSaveCredentials: Boolean = true,
     /** DNS server override; "" = config/server-pushed DNS. */
     val ovpnDnsOverride: String = "",
     /** TUN MTU override; 0 = config/server value. */
@@ -721,6 +734,8 @@ fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile {
         ovpnPayload = "", ovpnSni = "",
         ovpnUsername = "", ovpnPassword = "",
         ovpnAltUsername = "", ovpnAltPassword = "",
+        ovpnKeyPassword = "",
+        ovpnKeyPassphrase = "", ovpnSaveCredentials = true,
         ovpnDnsOverride = "", ovpnMtu = 0,
     )
     fun TunnelProfile.noSsh() = copy(

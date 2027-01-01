@@ -29,7 +29,9 @@ import com.trigco.nitrogen.ui.PendingSshLink
 import com.trigco.nitrogen.ui.NoteWebViewPool
 import android.net.Uri
 import android.os.Build
+import com.trigco.nitrogen.core.ProfileImport
 import com.trigco.nitrogen.core.OpenVpnConfig
+import com.trigco.nitrogen.core.OvpnExternalFiles
 import com.trigco.nitrogen.core.WireGuardConfig
 import com.trigco.nitrogen.core.XrayConfig
 import com.trigco.nitrogen.data.ProfileNit
@@ -50,9 +52,10 @@ class MainActivity : ComponentActivity() {
 
     /**
      * vless/vmess/trojan/ss/hysteria2/hy2/wireguard/wg deep
-     * link: park it for the Add wizard (prefill only, never
-     * auto-import/connect). Shared text carrying one link is
-     * treated the same.
+     * link tap: park it for the Add wizard (prefill only, never
+     * auto-import/connect). Shared text (SEND) instead goes
+     * through [handleNitIntent] into the Home import sheet,
+     * where every link/config in it queues preselected.
      */
     private fun handleProfileLinkIntent(intent: Intent?) {
         if (intent == null) return
@@ -67,21 +70,6 @@ class MainActivity : ComponentActivity() {
             intent.data = null
             PendingProfileLink.post(uri.toString())
             return
-        }
-        if (intent.action == Intent.ACTION_SEND) {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                ?.trim().orEmpty()
-            val first = text.lineSequence()
-                .map { it.trim() }
-                .firstOrNull { line ->
-                    schemes.any {
-                        line.lowercase().startsWith("$it://")
-                    }
-                }
-            if (first != null) {
-                intent.removeExtra(Intent.EXTRA_TEXT)
-                PendingProfileLink.post(first)
-            }
         }
     }
 
@@ -118,88 +106,161 @@ class MainActivity : ComponentActivity() {
      */
     private fun handleNitIntent(intent: Intent?) {
         if (intent == null) return
-        val uri: Uri? = when (intent.action) {
-            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data
-            Intent.ACTION_SEND ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        val uris = mutableListOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT ->
+                intent.data?.let { uris += it }
+            Intent.ACTION_SEND -> {
+                streamUri(intent)?.let { uris += it }
+                // Shared text: a link list, a pasted WireGuard
+                // .conf or OpenVPN config. Content-detect and
+                // queue it in the Home import sheet like a file.
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    ?.trim().orEmpty()
+                if (uris.isEmpty() && text.isNotEmpty()) {
+                    intent.removeExtra(Intent.EXTRA_TEXT)
+                    Thread {
+                        val bytes = text.toByteArray(Charsets.UTF_8)
+                        if (bytes.size >
+                                ProfileImport.MAX_PROFILE_BYTES ||
+                            PendingNitImport.postExpanded(bytes) == 0
+                        ) {
+                            PendingNitImport.postError(
+                                null,
+                                "That shared text is not a profile " +
+                                    "link or config.",
+                            )
+                        }
+                    }.start()
+                    return
                 }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableArrayListExtra(
-                        Intent.EXTRA_STREAM, Uri::class.java,
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                }
-                list?.firstOrNull()
             }
-            else -> null
+            Intent.ACTION_SEND_MULTIPLE ->
+                uris += streamUris(intent)
+            else -> return
         }
-        uri ?: return
-        // Strip so a recreation never replays the same import.
+        // Some senders only fill ClipData, not EXTRA_STREAM.
+        if (uris.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i).uri?.let { uris += it }
+                }
+            }
+        }
+        if (uris.isEmpty()) return
         intent.data = null
         intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        val mimeHint = intent.type
+        if (uris.size > 1) {
+            handleMultiImport(uris)
+            return
+        }
         Thread {
-            val name = displayName(uri)
+            for (uri in uris.take(ProfileImport.MAX_ITEMS)) {
+                importOne(uri, mimeHint)
+            }
+        }.start()
+    }
+
+    private fun handleMultiImport(uris: List<Uri>) {
+        Thread {
             try {
-                var bytes = readCapped(uri)
-                // Some providers (Telegram/WhatsApp) hand over an
-                // empty or partial stream on the first tap while
-                // the file is still materializing; retry briefly
-                // before declaring it invalid (v0.8.20).
-                var attempt = 0
-                while ((bytes == null || bytes.isEmpty() ||
-                        !isImportable(bytes)) && attempt < 3
-                ) {
-                    Thread.sleep(400)
-                    val again = readCapped(uri)
-                    if (again != null && again.size > (bytes?.size ?: 0)) {
-                        bytes = again
+                val files = linkedMapOf<String, ByteArray>()
+                for (uri in uris.take(32)) {
+                    val name = displayName(uri) ?: "file"
+                    val bytes = readCapped(uri) ?: continue
+                    var key = name
+                    var n = 2
+                    while (files.containsKey(key)) {
+                        key = "$name (${n++})"
                     }
-                    attempt++
+                    files[key] = bytes
                 }
-                when {
-                    bytes == null -> PendingNitImport.postError(
-                        name, "Could not read that file.",
+                if (files.isEmpty()) {
+                    PendingNitImport.postError(
+                        null, "Could not read those files.",
                     )
-                    bytes.size > ProfileNit.MAX_FILE_BYTES ->
-                        PendingNitImport.postError(
-                            name,
-                            "That file is too large to be a profile.",
-                        )
-                    !isImportable(bytes) ->
-                        PendingNitImport.postError(
-                            name,
-                            "That file is not a .nit, .ovpn, " +
-                                ".conf, link or JSON profile.",
-                        )
-                    else -> PendingNitImport.post(bytes, name)
+                } else {
+                    com.trigco.nitrogen.ui.OvpnImportFiles
+                        .postSelection(files)
                 }
             } catch (e: Exception) {
                 PendingNitImport.postError(
-                    name, e.message ?: "Could not read that file.",
+                    null,
+                    e.message ?: "Could not read those files.",
                 )
             }
         }.start()
     }
 
-    /**
-     * .nit magic, or text that auto-detects as OpenVPN,
-     * WireGuard .conf/link, or an Xray link/JSON config.
-     */
-    private fun isImportable(bytes: ByteArray): Boolean {
-        if (ProfileNit.isNitBytes(bytes)) return true
-        val text = bytes.toString(Charsets.UTF_8).trim()
-        return OpenVpnConfig.looksLikeOvpn(text) ||
-            WireGuardConfig.looksLikeWg(text) ||
-            WireGuardConfig.looksLikeLink(text) ||
-            XrayConfig.looksLikeLink(text) ||
-            XrayConfig.looksLikeJson(text)
+    private fun streamUri(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+
+    private fun streamUris(intent: Intent): List<Uri> =
+        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(
+                Intent.EXTRA_STREAM, Uri::class.java,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        }).orEmpty()
+
+    /** Read + expand + queue one external document. */
+    private fun importOne(uri: Uri, mimeHint: String?) {
+        val name = displayName(uri)
+        try {
+            var bytes = readCapped(uri)
+            // Some providers (Telegram/WhatsApp) hand over an
+            // empty or partial stream on the first tap while
+            // the file is still materializing; retry briefly
+            // before declaring it invalid (v0.8.20).
+            var attempt = 0
+            while ((bytes == null || bytes.isEmpty() ||
+                    !ProfileImport.isImportable(bytes, name, mimeHint)) &&
+                attempt < 3
+            ) {
+                Thread.sleep(400)
+                val again = readCapped(uri)
+                if (again != null && again.size > (bytes?.size ?: 0)) {
+                    bytes = again
+                }
+                attempt++
+            }
+            when {
+                bytes == null -> PendingNitImport.postError(
+                    name, "Could not read that file.",
+                )
+                bytes.size > ProfileImport.MAX_CONTAINER_BYTES ->
+                    PendingNitImport.postError(
+                        name,
+                        "That file is too large to be a profile.",
+                    )
+                PendingNitImport.postExpanded(
+                    bytes, name, mimeHint,
+                ) == 0 -> PendingNitImport.postError(
+                    name,
+                    if (ProfileImport.isZip(bytes)) {
+                        "That .zip has no .nit, .ovpn, .conf " +
+                            "or link profile inside."
+                    } else {
+                        "That file is not a .nit, .ovpn, .conf, " +
+                            ".zip, link or JSON profile."
+                    },
+                )
+            }
+        } catch (e: Exception) {
+            PendingNitImport.postError(
+                name, e.message ?: "Could not read that file.",
+            )
+        }
     }
 
     private fun displayName(uri: Uri): String? = try {
@@ -216,15 +277,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
             else -> uri.lastPathSegment?.substringAfterLast('/')
+                ?.let {
+                    try {
+                        java.net.URLDecoder.decode(it, "UTF-8")
+                    } catch (_: Exception) {
+                        it
+                    }
+                }
                 ?.takeIf { it.isNotBlank() }
         }
     } catch (_: Exception) {
         null
     }
 
-    /** Read at most MAX+1 bytes so a huge file cannot OOM the app. */
+    /** Read at most container-cap+1 bytes so a huge file cannot
+     *  OOM the app; per-profile caps apply during expansion. */
     private fun readCapped(uri: Uri): ByteArray? {
-        val limit = ProfileNit.MAX_FILE_BYTES + 1
+        val limit = ProfileImport.MAX_CONTAINER_BYTES + 1
         val input = when (uri.scheme) {
             "http", "https" -> {
                 val conn = java.net.URL(uri.toString()).openConnection()

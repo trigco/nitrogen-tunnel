@@ -28,6 +28,7 @@ import com.trigco.nitrogen.core.AppActions
 import com.trigco.nitrogen.core.CrashLog
 import com.trigco.nitrogen.core.AppShortcuts
 import com.trigco.nitrogen.core.EngineDiagnostics
+import com.trigco.nitrogen.core.OpenVpnAuthPrompts
 import com.trigco.nitrogen.core.OpenVpnClient
 import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.OpenVpnEngineManager
@@ -136,19 +137,6 @@ class NitrogenVpnService : VpnService() {
     @Volatile
     private var sshDetailsLabel: String = "SSH"
 
-    /** TUN gate: the SSH engine reports CONNECTED after auth +
-     *  data probe, but device traffic is only captured once
-     *  the service establishes the TUN. Until then the engine
-     *  CONNECTED is held as CONNECTING (message parked here)
-     *  so the UI never shows Connected with no TUN behind it
-     *  (auth-only connected). Monitor heals after TUN-up pass
-     *  straight through. */
-    @Volatile
-    private var sshTunUp = false
-
-    @Volatile
-    private var pendingSshConnectedMessage: String? = null
-
     // Xray / WireGuard sessions: same one-engine rule.
     @Volatile
     private var xrayProfile: TunnelProfile? = null
@@ -181,12 +169,6 @@ class NitrogenVpnService : VpnService() {
 
     @Volatile
     private var slowDnsEstablished = false
-
-    /** Resolver transport that actually established (after
-     *  demote); watchdog restarts reuse it instead of
-     *  re-trying a transport already proven dead. */
-    @Volatile
-    private var slowDnsEffectiveTransport: String? = null
 
     @Volatile
     private var slowDnsLatch:
@@ -770,6 +752,8 @@ class NitrogenVpnService : VpnService() {
 
     private fun stopOpenVpnSession() {
         ovpnGeneration += 1
+        // Wake a core thread parked on the sign-in sheet.
+        OpenVpnAuthPrompts.cancelPending()
         try { ovpnClient?.stopClient() } catch (_: Exception) {}
         try { ovpnRelay?.stop() } catch (_: Exception) {}
         ovpnClient = null
@@ -873,12 +857,26 @@ class NitrogenVpnService : VpnService() {
                 val relay = if (profile.ovpnMode == OvpnMode.DIRECT) {
                     null
                 } else {
-                    OpenVpnRelay(this, profile, parsed.primary!!)
+                    OpenVpnRelay(
+                        this,
+                        profile,
+                        parsed.relayRemotes.firstOrNull()
+                            ?: parsed.primary!!,
+                        remotes = parsed.relayRemotes
+                            .ifEmpty { listOf(parsed.primary!!) },
+                        remoteRandom = parsed.remoteRandom,
+                    )
                 }
                 ovpnRelay = relay
                 activeOvpnRelay = relay
                 val relayPort = relay?.start()
-                val client = OpenVpnClient(this, profile) { status ->
+                val client = OpenVpnClient(
+                    this,
+                    profile,
+                    onStoreProfile = { stored ->
+                        persistOvpnAuthChoice(profile, stored)
+                    },
+                ) { status ->
                     handleOvpnStatus(generation, status)
                 }
                 ovpnClient = client
@@ -886,11 +884,20 @@ class NitrogenVpnService : VpnService() {
                 client.run(relayPort)
             } catch (e: Exception) {
                 if (generation == ovpnGeneration && !userStopped) {
-                    Log.e(TAG, "OpenVPN start failed", e)
+                    // Locked: class/stage only — the raw
+                    // message can carry the hidden host/path.
+                    val safe = Redact.safeError(
+                        profile, e, "openvpn start",
+                    )
+                    Log.e(TAG, "OpenVPN start failed: $safe")
                     _status.value = TunnelStatus(
                         TunnelState.ERROR,
-                        message = e.message
-                            ?: "OpenVPN failed to start.",
+                        message = if (profile.locked) {
+                            "OpenVPN connection failed."
+                        } else {
+                            e.message
+                                ?: "OpenVPN failed to start."
+                        },
                     )
                 }
             } finally {
@@ -919,10 +926,61 @@ class NitrogenVpnService : VpnService() {
     }
 
 
+    /**
+     * Write back a connect-prompt save choice (slice C): only
+     * the auth fields merge into the matching stored profile —
+     * save-encrypted keeps them (ProfileStore encrypts at rest),
+     * session-only clears stored password/passphrase. Identity
+     * must still match, so a profile edited/replaced mid-connect
+     * never receives another profile's credentials. The OTP
+     * response is never part of [stored]. Runs on the core thread.
+     */
+    private fun persistOvpnAuthChoice(
+        connecting: TunnelProfile,
+        stored: TunnelProfile,
+    ) {
+        if (connecting.locked) return
+        try {
+            runBlocking {
+                val store = ProfileStore(applicationContext)
+                val library = store.loadLibrary()
+                fun identityMatches(entry: TunnelProfile): Boolean =
+                    entry.isOpenVpn && !entry.locked &&
+                        entry.ovpnConfig == connecting.ovpnConfig
+                val entry = library.profiles.firstOrNull {
+                    connecting.id.isNotBlank() &&
+                        it.id == connecting.id &&
+                        identityMatches(it)
+                } ?: library.active?.takeIf { identityMatches(it) }
+                    ?: library.profiles
+                        .filter { identityMatches(it) }
+                        .singleOrNull()
+                if (entry != null) {
+                    store.saveLibrary(
+                        library.update(
+                            entry.id,
+                            entry.copy(
+                                ovpnUsername = stored.ovpnUsername,
+                                ovpnPassword = stored.ovpnPassword,
+                                ovpnKeyPassphrase =
+                                    stored.ovpnKeyPassphrase,
+                                ovpnSaveCredentials =
+                                    stored.ovpnSaveCredentials,
+                            ),
+                        ),
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            // Non-fatal: the session copy still connects; the
+            // user is simply asked again next time.
+            Log.w(TAG, "auth choice persist failed: " +
+                e.javaClass.simpleName)
+        }
+    }
+
     private fun stopSshSession() {
         sshGeneration += 1
-        sshTunUp = false
-        pendingSshConnectedMessage = null
         // Wake a thread parked on the SlowDNS transport latch
         // now, not at its 90 s timeout.
         slowDnsLatch?.countDown()
@@ -961,8 +1019,6 @@ class NitrogenVpnService : VpnService() {
         stopWireGuardSession()
         config = null
         sshProfile = profile
-        sshTunUp = false
-        pendingSshConnectedMessage = null
         userStopped = false
         sessionEstablished = false
         restartAttempts = 0
@@ -1092,21 +1148,7 @@ class NitrogenVpnService : VpnService() {
                 }
                 CrashLog.stage("ssh TUN up")
                 clearAutoRestartGuard()
-                sshTunUp = true
                 sessionEstablished = true
-                // Release the TUN-gated CONNECTED now that
-                // device traffic is actually captured.
-                _status.value = TunnelStatus(
-                    TunnelState.CONNECTED,
-                    message = pendingSshConnectedMessage
-                        ?: "Connected",
-                )
-                pendingSshConnectedMessage = null
-                com.trigco.nitrogen.core.AppLog.add(
-                    "ssh",
-                    "stage=tun-up result=ok " +
-                        "dns=8.8.8.8 routes=0.0.0.0/0,::/0",
-                )
                 if (connectedSinceMs == 0L) {
                     connectedSinceMs =
                         engine.connectedSinceMs.takeIf { it > 0 }
@@ -1255,13 +1297,24 @@ class NitrogenVpnService : VpnService() {
 
     private fun engineFailed(
         tag: String, generation: Int, current: () -> Int, e: Throwable,
+        profile: TunnelProfile? = null,
     ) {
-        CrashLog.record("$tag start failed: ${e.javaClass.name}: ${e.message}")
+        // Crash file + logcat + status all get the redacted
+        // form: a locked Xray/WG error embeds its endpoint/key.
+        val safe = profile?.let {
+            Redact.safeError(it, e, "$tag start")
+        } ?: "$tag failed (${e.javaClass.simpleName})."
+        CrashLog.record("$tag start failed: $safe")
         if (generation == current() && !userStopped) {
-            Log.e(TAG, "$tag start failed", e)
+            Log.e(TAG, "$tag start failed: $safe")
             _status.value = TunnelStatus(
                 TunnelState.ERROR,
-                message = e.message ?: "$tag failed to connect.",
+                message = if (profile?.locked == true) {
+                    "Connection failed. Locked profile " +
+                        "details are hidden."
+                } else {
+                    e.message ?: "$tag failed to connect."
+                },
             )
             watchdogHandler.post {
                 val message = _status.value.message
@@ -1312,7 +1365,7 @@ class NitrogenVpnService : VpnService() {
                 CrashLog.stage("xray TUN up")
                 engineConnected(XrayEngine.connectedSinceMs)
             } catch (e: Throwable) {
-                engineFailed("xray", generation, { xrayGeneration }, e)
+                engineFailed("xray", generation, { xrayGeneration }, e, profile)
             }
         }, "xray-core").apply { isDaemon = true }.start()
     }
@@ -1335,29 +1388,10 @@ class NitrogenVpnService : VpnService() {
             put("socksAddr", "127.0.0.1:$SLOWDNS_TRANSPORT_PORT")
             put("connectTimeoutSeconds", 30)
         }.toString()
-        com.trigco.nitrogen.core.AppLog.add(
-            "xray",
-            Redact.safeMessage(
-                profile,
-                "stage=dns-transport-start " +
-                    "transport=${profile.transport.name.lowercase()} " +
-                    "records=${profile.recordTypes.size} " +
-                    "resolvers=${profile.activeResolvers().size}",
-                "xray dns transport",
-            ),
-        )
         val latch = java.util.concurrent.CountDownLatch(1)
         val error = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val callback = object : Callback {
             override fun onState(state: String, message: String, recordType: String) {
-                com.trigco.nitrogen.core.AppLog.add(
-                    "xray",
-                    Redact.safeMessage(
-                        profile,
-                        "stage=dns-transport-$state $message",
-                        "xray dns transport",
-                    ),
-                )
                 when (state) {
                     Mobile.StateConnected -> latch.countDown()
                     Mobile.StateError -> { error.set(message); latch.countDown() }
@@ -1367,39 +1401,16 @@ class NitrogenVpnService : VpnService() {
         }
         slowDnsActive = true
         Mobile.start(json, callback)
-        // Interruptible wait: Disconnect cancels in ~250 ms.
-        val deadlineMs = System.currentTimeMillis() + 90_000L
-        var ready = false
-        while (System.currentTimeMillis() < deadlineMs) {
-            if (generation != xrayGeneration || userStopped) {
-                try { Mobile.stop() } catch (_: Exception) {}
-                throw IllegalStateException(
-                    "Xray-over-DNS cancelled")
-            }
-            if (latch.await(
-                    250, java.util.concurrent.TimeUnit.MILLISECONDS,
-                )
-            ) {
-                ready = true
-                break
-            }
+        val ready = latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
+        if (generation != xrayGeneration || userStopped) {
+            throw IllegalStateException("Xray-over-DNS cancelled")
         }
         if (!ready || error.get() != null) {
             slowDnsActive = false
             try { Mobile.stop() } catch (_: Exception) {}
             throw IllegalStateException(
-                Redact.safeMessage(
-                    profile,
-                    "DNS transport failed" +
-                        (error.get()?.let { ": $it" }
-                            ?: " (timeout)"),
-                    "xray dns transport",
-                ),
-            )
+                "DNS transport failed" + (error.get()?.let { ": $it" } ?: " (timeout)"))
         }
-        com.trigco.nitrogen.core.AppLog.add(
-            "xray", "stage=dns-transport result=ok",
-        )
     }
 
     private fun startWireGuard(profile: TunnelProfile) {
@@ -1429,7 +1440,19 @@ class NitrogenVpnService : VpnService() {
                     throw IllegalArgumentException(it)
                 }
                 val cfg = WireGuardConfig.parse(profile.wgConfig)
+                // MTU is set HERE, on the Builder, before
+                // establish() — the only place Android allows it.
+                // Go receives the same value as its pinned device
+                // MTU and must never SIOCSIFMTU-ioctl it (EPERM
+                // for apps: "failed to set MTU of TUN device:
+                // permission denied"). Auto = 1280.
                 val mtu = WireGuardConfig.effectiveMtu(profile, cfg)
+                com.trigco.nitrogen.core.AppLog.add(
+                    "wireguard",
+                    "stage=builder mtu=$mtu " +
+                        "source=${WireGuardConfig.mtuSource(profile, cfg)} " +
+                        "api=${Build.VERSION.SDK_INT}",
+                )
                 val builder = Builder()
                     .setSession("Nitrogen Tunnel")
                     .setMtu(mtu)
@@ -1460,9 +1483,12 @@ class NitrogenVpnService : VpnService() {
                 val established = builder.establish()
                     ?: throw IllegalStateException("VPN permission not granted")
                 tun = established
+                com.trigco.nitrogen.core.AppLog.add(
+                    "wireguard", "stage=established mtu=$mtu",
+                )
                 CrashLog.init(applicationContext)
-                CrashLog.stage("wireguard start")
-                WireGuardEngine.start(profile, established.detachFd())
+                CrashLog.stage("wireguard start mtu=$mtu")
+                WireGuardEngine.start(profile, established.detachFd(), mtu)
                 if (generation != wgGeneration || userStopped) {
                     WireGuardEngine.stop()
                     return@Thread
@@ -1470,7 +1496,7 @@ class NitrogenVpnService : VpnService() {
                 CrashLog.stage("wireguard handshake up")
                 engineConnected(WireGuardEngine.connectedSinceMs)
             } catch (e: Throwable) {
-                engineFailed("wireguard", generation, { wgGeneration }, e)
+                engineFailed("wireguard", generation, { wgGeneration }, e, profile)
             }
         }, "wireguard-core").apply { isDaemon = true }.start()
     }
@@ -1491,133 +1517,19 @@ class NitrogenVpnService : VpnService() {
         slowDnsActive = true
         slowDnsEstablished = false
         slowDnsRestartAttempts = 0
-        slowDnsEffectiveTransport = null
-        // Transport demote: the chosen resolver transport
-        // first, then UDP, then DoH. A carrier that blocks
-        // DoT/DoH (or UDP 53) must not make SlowDNS simply
-        // "not work" when another resolver path is open.
-        // Each attempt must also pass the banner preflight:
-        // Go StateConnected alone does not prove the provider
-        // SSH daemon answers through the TXT tunnel.
-        val chosen = SshConfig.slowDnsTransport(profile).transport
-        val attempts = listOf(chosen, "udp", "doh").distinct()
-        var lastError: Throwable? = null
-        for ((index, transport) in attempts.withIndex()) {
-            if (generation != sshGeneration || userStopped) {
-                throw IllegalStateException("SlowDNS cancelled")
-            }
-            try {
-                startSlowDnsCore(profile, generation, transport)
-                slowDnsPreflight(profile, generation)
-                slowDnsEffectiveTransport = transport
-                if (index > 0) {
-                    com.trigco.nitrogen.core.AppLog.add(
-                        "slowdns",
-                        "stage=transport-demote result=ok " +
-                            "from=$chosen to=$transport",
-                    )
-                }
-                slowDnsEstablished = true
-                slowDnsStableSinceMs =
-                    System.currentTimeMillis()
-                return SLOWDNS_TRANSPORT_PORT
-            } catch (e: Throwable) {
-                lastError = e
-                try { Mobile.stop() } catch (_: Exception) {}
-                if (generation != sshGeneration || userStopped) {
-                    throw e
-                }
-                com.trigco.nitrogen.core.AppLog.add(
-                    "slowdns",
-                    Redact.safeMessage(
-                        profile,
-                        "stage=transport-attempt " +
-                            "transport=$transport result=failed " +
-                            "error=${e.javaClass.simpleName}" +
-                            if (index < attempts.lastIndex) {
-                                " demoting to " +
-                                    attempts[index + 1]
-                            } else {
-                                ""
-                            },
-                        "slowdns transport",
-                    ),
-                )
-            }
-        }
-        if (generation == sshGeneration && !userStopped) {
-            slowDnsActive = false
-            slowDnsProfile = null
-        }
-        throw lastError
-            ?: IllegalStateException("SlowDNS transport failed")
-    }
-
-    /**
-     * Banner preflight: dial the raw dnstt forwarder and
-     * require the provider SSH banner before JSch auth burns
-     * its budget. Distinguishes dead resolver path / wrong
-     * NS-key (no banner, zero bytes) from auth failure, and
-     * stage-logs ms + byte count (never banner content for
-     * locked profiles).
-     */
-    private fun slowDnsPreflight(
-        profile: TunnelProfile,
-        generation: Int,
-    ) {
-        val started = System.currentTimeMillis()
-        val socket = java.net.Socket()
         try {
-            socket.tcpNoDelay = true
-            socket.connect(
-                java.net.InetSocketAddress(
-                    "127.0.0.1", SLOWDNS_TRANSPORT_PORT,
-                ),
-                10_000,
-            )
-            socket.soTimeout = 45_000
-            val input = socket.getInputStream()
-            val line = StringBuilder()
-            var bytes = 0
-            while (line.length < 255) {
-                if (generation != sshGeneration || userStopped) {
-                    throw IllegalStateException(
-                        "SlowDNS cancelled",
-                    )
-                }
-                val b = input.read()
-                if (b < 0) break
-                bytes++
-                if (b == '\n'.code) break
-                if (b != '\r'.code) line.append(b.toChar())
-                if (line.length >= 4 &&
-                    !line.toString().startsWith("SSH-")
-                ) {
-                    break
-                }
+            startSlowDnsCore(profile, generation)
+        } catch (e: Throwable) {
+            if (generation == sshGeneration && !userStopped) {
+                slowDnsActive = false
+                slowDnsProfile = null
+                try { Mobile.stop() } catch (_: Exception) {}
             }
-            val ms = System.currentTimeMillis() - started
-            if (!line.toString().startsWith("SSH-")) {
-                com.trigco.nitrogen.core.AppLog.add(
-                    "slowdns",
-                    "stage=preflight result=no-banner " +
-                        "ms=$ms bytes=$bytes",
-                )
-                throw IllegalStateException(
-                    "SlowDNS transport up but the provider " +
-                        "SSH banner never arrived " +
-                        "(bytes=$bytes). Check NS domain, " +
-                        "public key and resolver.",
-                )
-            }
-            com.trigco.nitrogen.core.AppLog.add(
-                "slowdns",
-                "stage=preflight result=banner-ok ms=$ms " +
-                    "bytes=$bytes",
-            )
-        } finally {
-            try { socket.close() } catch (_: Exception) {}
+            throw e
         }
+        slowDnsEstablished = true
+        slowDnsStableSinceMs = System.currentTimeMillis()
+        return SLOWDNS_TRANSPORT_PORT
     }
 
     /**
@@ -1629,14 +1541,8 @@ class NitrogenVpnService : VpnService() {
     private fun startSlowDnsCore(
         profile: TunnelProfile,
         generation: Int,
-        transportOverride: String? = slowDnsEffectiveTransport,
     ) {
-        val baseCfg = SshConfig.slowDnsTransport(profile)
-        val cfg = if (transportOverride.isNullOrBlank()) {
-            baseCfg
-        } else {
-            baseCfg.copy(transport = transportOverride)
-        }
+        val cfg = SshConfig.slowDnsTransport(profile)
         com.trigco.nitrogen.core.AppLog.add(
             "slowdns",
             Redact.safeMessage(
@@ -1932,21 +1838,6 @@ class NitrogenVpnService : VpnService() {
         status: TunnelStatus,
     ) {
         if (generation != sshGeneration) return
-        if (status.state == TunnelState.CONNECTED && !sshTunUp) {
-            // Auth + data probe ok, TUN not yet established:
-            // hold as CONNECTING, never auth-only Connected.
-            pendingSshConnectedMessage = status.message
-            restartAttempts = 0
-            _status.value = TunnelStatus(
-                TunnelState.CONNECTING,
-                message = "SSH data probe ok, starting VPN…",
-            )
-            watchdogHandler.post {
-                updateNotification()
-                refreshSurfaces()
-            }
-            return
-        }
         when (status.state) {
             TunnelState.CONNECTED -> {
                 sessionEstablished = true

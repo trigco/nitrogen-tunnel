@@ -118,6 +118,54 @@ class XrayWireGuardTest {
         assertTrue(uapi.contains("allowed_ip=0.0.0.0/0"))
     }
 
+    /**
+     * MTU regression (API 27 screenshot: "failed to set MTU of TUN
+     * device: permission denied"): Auto must resolve to 1280 for
+     * Builder.setMtu, profile/config values clamp 576..1420, and
+     * the source label feeds the stage logs. Go mirrors this in
+     * clampWireGuardMTU and never ioctls the MTU.
+     */
+    @Test
+    fun wireGuardMtuAutoDefaultAndClamp() {
+        val autoProfile = TunnelProfile(
+            profileType = ProfileType.WIREGUARD,
+            wgConfig = wgConf.replace("MTU = 1280\n", ""),
+            wgMtu = 0,
+            profileSet = true,
+        )
+        val autoCfg = WireGuardConfig.parse(autoProfile.wgConfig)
+        assertEquals(1280, WireGuardConfig.effectiveMtu(autoProfile, autoCfg))
+        assertEquals("auto", WireGuardConfig.mtuSource(autoProfile, autoCfg))
+
+        val cfg1500 = WireGuardConfig.parse(
+            wgConf.replace("MTU = 1280", "MTU = 1500"),
+        )
+        assertEquals(1420, WireGuardConfig.effectiveMtu(autoProfile, cfg1500))
+        assertEquals("config", WireGuardConfig.mtuSource(autoProfile, cfg1500))
+
+        val profileOverride = autoProfile.copy(wgMtu = 9000)
+        assertEquals(
+            1420,
+            WireGuardConfig.effectiveMtu(profileOverride, cfg1500),
+        )
+        assertEquals(
+            "profile",
+            WireGuardConfig.mtuSource(profileOverride, cfg1500),
+        )
+        assertEquals(
+            576,
+            WireGuardConfig.effectiveMtu(
+                autoProfile.copy(wgMtu = 100), autoCfg,
+            ),
+        )
+        assertEquals(
+            1400,
+            WireGuardConfig.effectiveMtu(
+                autoProfile.copy(wgMtu = 1400), autoCfg,
+            ),
+        )
+    }
+
     @Test
     fun wireGuardScriptsRejected() {
         try {

@@ -11,11 +11,18 @@ import org.json.JSONObject
  * Protocols: VLESS, VMess (base64-JSON and URI forms), Trojan,
  * Shadowsocks (incl. 2022 methods via ss:// link), Hysteria2
  * (hysteria2:// / hy2://, Xray hysteria outbound) and SOCKS
- * (socks:// / socks5:// — parsed into structured fields, but
- * rejected by [validate]: the Go generated-config schema has no
- * socks outbound yet, and mapping it onto freedom+combo would
- * leak UDP direct). Transports: tcp/raw, ws, grpc, xhttp,
- * httpupgrade, kcp; security: none/tls/reality.
+ * (socks:// / socks5:// outbound). Transports: tcp/raw, ws,
+ * grpc, xhttp, httpupgrade, kcp, hysteria; security:
+ * none/tls/reality. Full stream surface rides structured Go
+ * fields (vaydns mobile/xray_stream.go): finalmask (fm= link
+ * param / JSON streamSettings.finalmask; tcp header-custom/
+ * fragment/sudoku, udp header-*, mkcp-*, noise, salamander,
+ * sudoku, xdns; xicmp named unsupported, raw ICMP socket),
+ * ECH, xhttp extra, kcp seed/header/settings, hysteria
+ * salamander/port-hopping/brutal, mux, sniffing, safe sockopt
+ * subset, ss UoT. Named unsupported: xicmp, ss obfs-local
+ * plugin, Reality over non-RAW/XHTTP/gRPC, raw routing rules
+ * (bypass would leak outside the TUN).
  *
  * Parsing is deliberately tolerant because panels emit many
  * dialects of the same link and a strict java.net.URI parse
@@ -102,24 +109,66 @@ object XrayConfig {
         val username: String = "",
         /** VMess alterId; Xray is AEAD-only, kept for display. */
         val alterId: Int = 0,
-        /** ECH config list (ech=). Parsed for display; the Go
-         *  schema has no field for it yet, so it is not emitted
-         *  (connection still works, SNI stays visible). */
+        /** ECH config list (ech=), emitted to Go tlsSettings. */
         val echConfigList: String = "",
-        /** XHTTP extra JSON (extra=). Parsed for display; the
-         *  Go schema has no field for it yet, so it is not
-         *  emitted. */
+        /** XHTTP extra JSON (extra=), emitted as xhttpExtra. */
         val extra: String = "",
         /** Hysteria2 port-hopping range (mport / host:20000-30000);
-         *  "" = single port. [validate] rejects it plainly —
-         *  the Go schema carries one port only. */
+         *  "" = single port. Emitted as quicParams.udpHop. */
         val portHopping: String = "",
+        /** Raw finalmask JSON object (fm= / JSON finalmask),
+         *  e.g. {"tcp":[{"type":"fragment",...}]}. Carried to
+         *  Go, which validates + emits streamSettings.finalmask. */
+        val finalMask: String = "",
+        /** Fragment shorthand "packets,length,delay"
+         *  (fragment=tlshello,100-200,10-20); Go expands it
+         *  into a finalmask tcp fragment mask. */
+        val fragment: String = "",
+        val muxEnabled: Boolean = false,
+        val muxConcurrency: Int = 0, // 0 = Xray default (8)
+        /** Unknown query params, preserved verbatim so an
+         *  edit round-trip (link -> fields -> link) is lossless
+         *  even for params this build does not model. */
+        val extraParams: Map<String, String> = emptyMap(),
+        /** Custom transport headers as a JSON object string
+         *  (WS/HTTPUpgrade/XHTTP, Host excluded — that is
+         *  [hostHeader]). Link form: headers=<json>. */
+        val headers: String = "",
+        /** finalmask JSON object (fm= link param / JSON config
+         *  streamSettings.finalmask), verbatim; Go validates
+         *  mask types against the pinned core loaders. */
+        val finalmask: String = "",
+        /** mux / sniffing / sockopt JSON objects from a JSON
+         *  config (or mux= link param), verbatim for Go. */
+        val mux: String = "",
+        val sniffing: String = "",
+        val sockopt: String = "",
+        val echForceQuery: String = "",
+        /** Reality ML-DSA-65 verify key (pqv=). */
+        val mldsa65Verify: String = "",
+        val kcpMtu: Int = 0,
+        val kcpTti: Int = 0,
+        val kcpUplinkCapacity: Int = 0,
+        val kcpDownlinkCapacity: Int = 0,
+        val kcpReadBufferSize: Int = 0,
+        val kcpWriteBufferSize: Int = 0,
+        /** Hysteria2 brutal bandwidth / congestion. */
+        val upMbps: Int = 0,
+        val downMbps: Int = 0,
+        val congestion: String = "",
+        /** Shadowsocks UDP-over-TCP. */
+        val uot: Boolean = false,
     ) {
         val summary: String
             get() = buildString {
                 append(protocol.uppercase())
                 append(" · ").append(network.uppercase())
                 if (security != "none") append(" · ").append(security.uppercase())
+                if (finalmask.isNotBlank() || obfs.isNotBlank() ||
+                    seed.isNotBlank()
+                ) append(" · FINALMASK")
+                if (echConfigList.isNotBlank()) append(" · ECH")
+                if (mux.isNotBlank()) append(" · MUX")
             }
     }
 
@@ -580,9 +629,72 @@ object XrayConfig {
                 portHopping = parts.portHopping.ifBlank {
                     p.first("mport")
                 },
+                headers = p.first("headers"),
+                finalMask = p.first("fm", "finalmask"),
+                fragment = p.first("fragment"),
+                muxEnabled = p.flag("mux") ||
+                    p.first("mux").lowercase() in
+                    setOf("enabled", "on"),
+                muxConcurrency = p.first(
+                    "muxconcurrency", "mux_concurrency",
+                ).toIntOrNull() ?: 0,
+                alterId = p.first("aid", "alterid")
+                    .toIntOrNull() ?: 0,
+                extraParams = p.filterKeys {
+                    it !in KNOWN_PARAMS
+                },
+                finalmask = p.first("fm", "finalmask"),
+                mux = p.first("mux"),
+                echForceQuery = p.first("echforcequery"),
+                mldsa65Verify = p.first(
+                    "pqv", "mldsa65verify",
+                ),
+                kcpMtu = p.first("mtu").toIntOrNull() ?: 0,
+                kcpTti = p.first("tti").toIntOrNull() ?: 0,
+                kcpUplinkCapacity = p.first(
+                    "uplinkcapacity",
+                ).toIntOrNull() ?: 0,
+                kcpDownlinkCapacity = p.first(
+                    "downlinkcapacity",
+                ).toIntOrNull() ?: 0,
+                kcpReadBufferSize = p.first(
+                    "readbuffersize",
+                ).toIntOrNull() ?: 0,
+                kcpWriteBufferSize = p.first(
+                    "writebuffersize",
+                ).toIntOrNull() ?: 0,
+                upMbps = p.first("upmbps", "up")
+                    .filter { it.isDigit() }
+                    .toIntOrNull() ?: 0,
+                downMbps = p.first("downmbps", "down")
+                    .filter { it.isDigit() }
+                    .toIntOrNull() ?: 0,
+                congestion = p.first("congestion"),
+                uot = p.flag("uot"),
             ),
         )
     }
+
+    /** Every query key streamLink consumes (incl. aliases);
+     *  anything else lands in [Link.extraParams]. */
+    private val KNOWN_PARAMS = setOf(
+        "type", "network", "transport", "net", "security",
+        "tls", "sni", "peer", "servername", "tlsservername",
+        "host", "authority", "wshost", "hostheader", "path",
+        "wspath", "servicename", "service_name",
+        "grpcservicename", "flow", "fp", "fingerprint",
+        "utlsfingerprint", "pbk", "publickey", "sid",
+        "shortid", "spx", "spiderx", "alpn", "headertype",
+        "header_type", "seed", "mode", "pcs", "pinsha256",
+        "pinnedpeercertsha256", "certpin", "pin", "vcn",
+        "verifypeercertbyname", "allowinsecure", "insecure",
+        "skip-cert-verify", "skipcertverify",
+        "allow_insecure", "encryption", "scy", "cipher",
+        "ech", "echconfiglist", "extra", "mport", "fm",
+        "finalmask", "fragment", "mux", "muxconcurrency",
+        "mux_concurrency", "aid", "alterid", "obfs", "headers",
+        "obfs-password", "obfspassword",
+    )
 
     private fun parseVlessTrojan(text: String, protocol: String): Link? {
         val parts = splitLink(text, 443) ?: return null
@@ -878,6 +990,10 @@ object XrayConfig {
         )
     }
 
+    private val FRAGMENT_RE = Regex(
+        "^[A-Za-z0-9_-]+,\\d+(-\\d+)?,\\d+(-\\d+)?$",
+    )
+
     fun normalizeNetwork(n: String): String = when (n.trim().lowercase()) {
         "raw", "tcp" -> "tcp"
         "ws", "websocket" -> "ws"
@@ -902,6 +1018,43 @@ object XrayConfig {
      * hysteria2 port hopping, unknown transport/security) fail
      * here plainly instead of connecting with 0 B/s.
      */
+    /** Named finalmask errors (xicmp / unknown mask / bad
+     *  JSON), mirroring Go's pinned-core mask loaders. */
+    fun finalmaskError(raw: String): String? {
+        if (raw.isBlank()) return null
+        val fm = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            return "finalmask is not valid JSON."
+        }
+        val tcpKnown = setOf("header-custom", "fragment", "sudoku")
+        val udpKnown = setOf(
+            "header-custom", "header-dns", "header-dtls",
+            "header-srtp", "header-utp", "header-wechat",
+            "header-wireguard", "mkcp-original",
+            "mkcp-aes128gcm", "noise", "salamander", "sudoku",
+            "xdns",
+        )
+        for ((side, known) in listOf(
+            "tcp" to tcpKnown, "udp" to udpKnown,
+        )) {
+            val masks = fm.optJSONArray(side) ?: continue
+            for (i in 0 until masks.length()) {
+                val type = masks.optJSONObject(i)
+                    ?.optString("type")?.lowercase().orEmpty()
+                if (type == "xicmp") {
+                    return "finalmask xicmp is not supported: " +
+                        "raw ICMP socket unavailable on Android."
+                }
+                if (type !in known) {
+                    return "finalmask $side mask '$type' is " +
+                        "not supported by the Xray engine."
+                }
+            }
+        }
+        return null
+    }
+
     fun validate(profile: TunnelProfile): String? {
         val cfg = profile.xrayConfig.trim()
         if (cfg.isBlank()) return "Paste an Xray link (vless://, vmess://, trojan://, ss://, hysteria2://) or JSON config."
@@ -913,9 +1066,6 @@ object XrayConfig {
                 "Link could not be parsed — check protocol, host and port."
             }
         if (link.port !in 1..65535) return "Port must be 1–65535."
-        if (link.protocol == "socks")
-            return "SOCKS links are not supported by the " +
-                "generated-config engine yet."
         if (link.network !in setOf(
                 "tcp", "ws", "grpc", "xhttp", "httpupgrade",
                 "kcp", "hysteria",
@@ -932,17 +1082,88 @@ object XrayConfig {
             return "Hysteria2 port hopping (${link.portHopping}) " +
                 "is not supported by the generated-config " +
                 "engine yet — use a single port."
-        if (link.obfs.isNotEmpty())
+        if (link.obfs.isNotEmpty() &&
+            link.obfs != "salamander"
+        )
             return "Hysteria2 obfs '${link.obfs}' is not supported " +
                 "by the generated-config engine yet."
-        if (link.seed.isNotBlank() ||
+        if (link.obfs == "salamander" &&
+            link.obfsPassword.isBlank()
+        )
+            return "Hysteria2 salamander obfs needs a password."
+        if (link.finalMask.isNotBlank() &&
+            runCatching { JSONObject(link.finalMask) }
+                .isFailure
+        )
+            return "FinalMask must be a JSON object."
+        if (link.fragment.isNotBlank() &&
+            !FRAGMENT_RE.matches(link.fragment.trim())
+        )
+            return "Fragment must be packets,length,delay " +
+                "(e.g. tlshello,100-200,10-20)."
+        if (link.fragment.isNotBlank() &&
+            link.network in setOf("hysteria", "kcp", "grpc")
+        )
+            return "Fragment needs a TCP transport " +
+                "(tcp/ws/xhttp/httpupgrade)."
+        if (link.muxConcurrency !in 0..1024)
+            return "Mux concurrency must be 0–1024."
+        if (link.headerType.isNotBlank() &&
+            link.headerType != "none" &&
+            link.network == "tcp" &&
+            link.headerType != "http"
+        ) {
+            return "TCP header '${link.headerType}' is not " +
+                "supported — use none or http."
+        }
+        if (link.headerType.isNotBlank() &&
+            link.network == "kcp" &&
+            link.headerType !in setOf(
+                "none", "srtp", "utp", "wechat-video",
+                "dtls", "wireguard",
+            )
+        ) {
+            return "mKCP header '${link.headerType}' is not " +
+                "supported."
+        }
+        if (link.headers.isNotBlank() &&
+            runCatching { JSONObject(link.headers) }.isFailure
+        ) {
+            return "Headers must be a JSON object."
+        }
+        if (link.extra.isNotBlank() &&
+            runCatching { JSONObject(link.extra) }.isFailure
+        ) {
+            return "XHTTP extra must be a JSON object."
+        }
+        if (link.obfs.isNotEmpty() && link.obfs != "salamander")
+            return "Hysteria2 obfs '${link.obfs}' is not " +
+                "supported (salamander only)."
+        // ss plugin obfs-local etc: no core equivalent.
+        if (link.headerType.startsWith("obfs-") ||
             (link.headerType.isNotBlank() &&
                 link.headerType != "none" &&
-                link.network in setOf("tcp", "kcp"))
+                link.network == "tcp" &&
+                link.headerType != "http") ||
+            (link.headerType.isNotBlank() &&
+                link.headerType != "none" &&
+                link.network == "kcp" &&
+                link.headerType !in setOf(
+                    "srtp", "utp", "dtls", "wireguard", "dns",
+                    "wechat", "wechat-video",
+                ))
         ) {
-            return "Transport header/seed options are not " +
-                "supported by the generated-config engine yet."
+            return "Transport header '${link.headerType}' is " +
+                "not supported by the Xray engine."
         }
+        // Core rule: REALITY only over RAW/XHTTP/gRPC.
+        if (link.security == "reality" &&
+            link.network !in setOf("tcp", "xhttp", "grpc")
+        ) {
+            return "Reality only supports RAW, XHTTP and gRPC " +
+                "transports (not ${link.network.uppercase()})."
+        }
+        finalmaskError(link.finalmask)?.let { return it }
         val combo = profile.xrayCombo.trim().lowercase()
         val hasCombo = combo.isNotEmpty() && combo != "direct"
         if (hasCombo && profile.xrayOverDns)
@@ -1053,12 +1274,6 @@ object XrayConfig {
             ?: throw IllegalArgumentException(
                 "unparseable xray link",
             )
-        if (link.protocol == "socks") {
-            throw IllegalArgumentException(
-                "SOCKS links are not supported by the " +
-                    "generated-config engine yet",
-            )
-        }
         val o = JSONObject()
         o.put("protocol", link.protocol)
         o.put("address", link.host)
@@ -1095,6 +1310,17 @@ object XrayConfig {
                 o.put("password", link.id)
             }
             "hysteria" -> o.put("auth", link.id)
+            "socks" -> {
+                if (link.username.isNotBlank()) {
+                    o.put("username", link.username)
+                }
+                if (link.id.isNotBlank()) {
+                    o.put("password", link.id)
+                }
+            }
+        }
+        if (link.protocol == "shadowsocks" && link.uot) {
+            o.put("uot", true)
         }
         o.put("transport", link.network)
         o.put("security", link.security)
@@ -1156,6 +1382,114 @@ object XrayConfig {
             // Legacy translation happens in Go: verify against
             // roots for serverName/host, never skip verification.
             o.put("allowInsecure", true)
+        }
+
+        // Full stream surface (Go xray_stream.go): finalmask,
+        // mux/sniffing/sockopt, headers, ECH, kcp, hysteria
+        // obfs/hopping/brutal. JSON-object fields pass verbatim;
+        // Go validates types/keys against the pinned core.
+        fun putJson(key: String, raw: String) {
+            if (raw.isBlank()) return
+            try {
+                o.put(key, JSONObject(raw))
+            } catch (e: Exception) {
+                throw IllegalArgumentException(
+                    "$key is not valid JSON",
+                )
+            }
+        }
+        putJson("finalmask", link.finalmask)
+        putJson("mux", link.mux)
+        putJson("sniffing", link.sniffing)
+        putJson("sockopt", link.sockopt)
+        putJson("headers", link.headers)
+        if (link.extra.isNotBlank() && link.network == "xhttp") {
+            putJson("xhttpExtra", link.extra)
+        }
+        if (link.echConfigList.isNotBlank()) {
+            o.put("echConfigList", link.echConfigList)
+        }
+        if (link.extra.isNotBlank()) o.put("extra", link.extra)
+        if (link.headerType.isNotBlank() &&
+            link.headerType != "none"
+        ) {
+            o.put("headerType", link.headerType)
+        }
+        if (link.seed.isNotBlank()) o.put("seed", link.seed)
+        if (link.finalMask.isNotBlank()) {
+            o.put("finalMask", link.finalMask)
+        }
+        if (link.fragment.isNotBlank()) {
+            o.put("fragment", link.fragment.trim())
+        }
+        if (link.muxEnabled) {
+            o.put("mux", true)
+            if (link.muxConcurrency > 0) {
+                o.put("muxConcurrency", link.muxConcurrency)
+            }
+        }
+        if (link.obfs.isNotBlank()) {
+            o.put("obfs", link.obfs)
+            o.put("obfsPassword", link.obfsPassword)
+        }
+        if (link.echForceQuery.isNotBlank()) {
+            o.put("echForceQuery", link.echForceQuery)
+        }
+        if (link.mldsa65Verify.isNotBlank()) {
+            o.put("mldsa65Verify", link.mldsa65Verify)
+        }
+        if (link.headerType.isNotBlank() &&
+            link.headerType != "none" &&
+            link.network in setOf("tcp", "kcp")
+        ) {
+            o.put("headerType", link.headerType)
+        }
+        if (link.network == "kcp") {
+            if (link.seed.isNotBlank()) o.put("seed", link.seed)
+            if (link.kcpMtu > 0) o.put("kcpMtu", link.kcpMtu)
+            if (link.kcpTti > 0) o.put("kcpTti", link.kcpTti)
+            if (link.kcpUplinkCapacity > 0) {
+                o.put("kcpUplinkCapacity", link.kcpUplinkCapacity)
+            }
+            if (link.kcpDownlinkCapacity > 0) {
+                o.put(
+                    "kcpDownlinkCapacity",
+                    link.kcpDownlinkCapacity,
+                )
+            }
+            if (link.kcpReadBufferSize > 0) {
+                o.put("kcpReadBufferSize", link.kcpReadBufferSize)
+            }
+            if (link.kcpWriteBufferSize > 0) {
+                o.put(
+                    "kcpWriteBufferSize",
+                    link.kcpWriteBufferSize,
+                )
+            }
+            // kcp congestion is a bool in link dialects.
+            when (link.congestion.lowercase()) {
+                "true", "1" -> o.put("kcpCongestion", true)
+                "false", "0" -> o.put("kcpCongestion", false)
+            }
+        }
+        if (link.network == "hysteria") {
+            if (link.obfs.isNotBlank()) o.put("obfs", link.obfs)
+            if (link.obfsPassword.isNotBlank()) {
+                o.put("obfsPassword", link.obfsPassword)
+            }
+            if (link.portHopping.isNotBlank()) {
+                o.put("portHopping", link.portHopping)
+            }
+            if (link.upMbps > 0) o.put("upMbps", link.upMbps)
+            if (link.downMbps > 0) {
+                o.put("downMbps", link.downMbps)
+            }
+            if (link.congestion.isNotBlank() &&
+                link.congestion.lowercase() !in
+                setOf("true", "false", "1", "0")
+            ) {
+                o.put("congestion", link.congestion.lowercase())
+            }
         }
         // TUN DNS (Go generated config, mobile/xray.go):
         // inbound :53 routes to a dns outbound whose client
@@ -1381,6 +1715,10 @@ object XrayConfig {
                         .ifBlank { settings.optString("auth") }
                 }
             }
+            val uot = settings.optBoolean("uot", false) ||
+                settings.optJSONArray("servers")
+                    ?.optJSONObject(0)
+                    ?.optBoolean("uot", false) == true
             if (host.isBlank() || port !in 1..65535) continue
             if (id.isBlank() && protocol != "socks") continue
             // Salamander finalmask, when present.
@@ -1491,13 +1829,664 @@ object XrayConfig {
                     encryption = encryption,
                     username = username,
                     alterId = alterId,
+                    headers = run {
+                        val h = ws?.optJSONObject("headers")
+                            ?: httpupgrade
+                                ?.optJSONObject("headers")
+                            ?: xhttp?.optJSONObject("headers")
+                        if (h == null) {
+                            ""
+                        } else {
+                            val copy = JSONObject(h.toString())
+                            copy.keys().asSequence()
+                                .filter {
+                                    it.equals(
+                                        "host", ignoreCase = true,
+                                    )
+                                }.toList()
+                                .forEach { copy.remove(it) }
+                            if (copy.length() == 0) {
+                                ""
+                            } else {
+                                copy.toString()
+                            }
+                        }
+                    },
+                    finalMask = stream
+                        ?.optJSONObject("finalmask")
+                        ?.takeIf { obfs.isBlank() }
+                        ?.toString().orEmpty(),
+                    muxEnabled = o.optJSONObject("mux")
+                        ?.optBoolean("enabled", false) ?: false,
+                    muxConcurrency = o.optJSONObject("mux")
+                        ?.optInt("concurrency", 0) ?: 0,
                     echConfigList =
                         tls?.optString("echConfigList").orEmpty(),
                     extra = xhttp?.optJSONObject("extra")
                         ?.toString().orEmpty(),
+                    // Full stream surface, verbatim for Go
+                    // validation (xray_stream.go).
+                    finalmask = stream
+                        ?.optJSONObject("finalmask")
+                        ?.toString().orEmpty(),
+                    mux = o.optJSONObject("mux")
+                        ?.toString().orEmpty(),
+                    sniffing = root.optJSONArray("inbounds")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("sniffing")
+                        ?.toString().orEmpty(),
+                    sockopt = stream?.optJSONObject("sockopt")
+                        ?.let { so ->
+                            // Safe subset only; dialerProxy/
+                            // tproxy/interface/mark are dropped
+                            // (combo owns chaining).
+                            val keep = JSONObject()
+                            for (k in listOf(
+                                "tcpFastOpen",
+                                "tcpKeepAliveInterval",
+                                "tcpKeepAliveIdle",
+                                "tcpCongestion",
+                                "tcpWindowClamp", "tcpMaxSeg",
+                                "tcpUserTimeout",
+                                "domainStrategy",
+                                "happyEyeballs",
+                            )) {
+                                so.opt(k)?.let { keep.put(k, it) }
+                            }
+                            keep.takeIf { it.length() > 0 }
+                                ?.toString()
+                        }.orEmpty(),
+                    echForceQuery = tls
+                        ?.optString("echForceQuery").orEmpty(),
+                    mldsa65Verify = reality
+                        ?.optString("mldsa65Verify").orEmpty(),
+                    kcpMtu = kcp?.optInt("mtu", 0) ?: 0,
+                    kcpTti = kcp?.optInt("tti", 0) ?: 0,
+                    kcpUplinkCapacity = kcp
+                        ?.optInt("uplinkCapacity", 0) ?: 0,
+                    kcpDownlinkCapacity = kcp
+                        ?.optInt("downlinkCapacity", 0) ?: 0,
+                    kcpReadBufferSize = kcp
+                        ?.optInt("readBufferSize", 0) ?: 0,
+                    kcpWriteBufferSize = kcp
+                        ?.optInt("writeBufferSize", 0) ?: 0,
+                    uot = uot,
                 ),
             )
         }
         return null
     }
+
+    // ---- link generation (manual form -> share link) --------
+
+    private fun percentEncode(s: String): String {
+        val sb = StringBuilder()
+        for (b in s.toByteArray(Charsets.UTF_8)) {
+            val c = b.toInt().toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' ||
+                c in '0'..'9' || c in "-._~"
+            ) {
+                sb.append(c)
+            } else {
+                sb.append("%%%02X".format(b.toInt() and 0xFF))
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun base64Url(s: String): String =
+        java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(s.toByteArray(Charsets.UTF_8))
+
+    /**
+     * Canonical share link for a (manual-form) [Link]. Inverse
+     * of [parseLink]: parseLink(toLink(link)) == withDefaults
+     * (link) for every protocol, including unknown params via
+     * [Link.extraParams]. VMess is emitted in URI form (the
+     * base64-JSON form cannot carry Reality/finalmask/mux);
+     * Shadowsocks in SIP002 form. Defaults are materialised
+     * (sni/host/path) exactly as the parser fills them, so the
+     * generated link dials identically in other clients.
+     */
+    /**
+     * Full Xray JSON config (single outbound) for preview /
+     * copy / import into other clients. Preview only — the
+     * engine still runs the generated structured profile.
+     * Inverse of [parseJsonLink] for modelled fields.
+     */
+    fun fullJsonConfig(raw: Link): String {
+        val link = withDefaults(raw)
+        val settings = JSONObject()
+        when (link.protocol) {
+            "vless", "vmess" -> {
+                val user = JSONObject().put("id", link.id)
+                if (link.protocol == "vless") {
+                    user.put(
+                        "encryption",
+                        link.encryption.ifBlank { "none" },
+                    )
+                    if (link.flow.isNotBlank()) {
+                        user.put("flow", link.flow)
+                    }
+                } else {
+                    user.put(
+                        "security",
+                        link.method.ifBlank { "auto" },
+                    )
+                    user.put("alterId", link.alterId)
+                }
+                settings.put(
+                    "vnext",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("address", link.host)
+                            .put("port", link.port)
+                            .put(
+                                "users",
+                                JSONArray().put(user),
+                            ),
+                    ),
+                )
+            }
+            "trojan", "shadowsocks" -> {
+                val server = JSONObject()
+                    .put("address", link.host)
+                    .put("port", link.port)
+                    .put("password", link.id)
+                if (link.protocol == "shadowsocks") {
+                    server.put("method", link.method)
+                }
+                if (link.flow.isNotBlank()) {
+                    server.put("flow", link.flow)
+                }
+                settings.put(
+                    "servers", JSONArray().put(server),
+                )
+            }
+            "hysteria" -> settings
+                .put("version", 2)
+                .put("address", link.host)
+                .put("port", link.port)
+            else -> settings
+                .put("address", link.host)
+                .put("port", link.port)
+        }
+        val stream = JSONObject()
+            .put("network", link.network)
+            .put("security", link.security)
+        when (link.network) {
+            "ws" -> stream.put(
+                "wsSettings",
+                JSONObject()
+                    .put("path", link.path.ifBlank { "/" })
+                    .put(
+                        "headers",
+                        JSONObject(link.headers.ifBlank { "{}" })
+                            .put("Host", link.hostHeader),
+                    ),
+            )
+            "httpupgrade" -> stream.put(
+                "httpupgradeSettings",
+                JSONObject()
+                    .put("path", link.path.ifBlank { "/" })
+                    .put("host", link.hostHeader),
+            )
+            "grpc" -> stream.put(
+                "grpcSettings",
+                JSONObject()
+                    .put("serviceName", link.serviceName)
+                    .put("authority", link.hostHeader)
+                    .put("multiMode", link.mode == "multi"),
+            )
+            "xhttp" -> {
+                val xh = JSONObject()
+                    .put("path", link.path.ifBlank { "/" })
+                    .put("host", link.hostHeader)
+                if (link.mode.isNotBlank()) {
+                    xh.put("mode", link.mode)
+                }
+                if (link.extra.isNotBlank()) {
+                    xh.put("extra", JSONObject(link.extra))
+                }
+                stream.put("xhttpSettings", xh)
+            }
+            "tcp" -> if (link.headerType == "http") {
+                stream.put(
+                    "tcpSettings",
+                    JSONObject().put(
+                        "header",
+                        JSONObject()
+                            .put("type", "http")
+                            .put(
+                                "request",
+                                JSONObject()
+                                    .put("version", "1.1")
+                                    .put("method", "GET")
+                                    .put(
+                                        "path",
+                                        JSONArray().put(
+                                            link.path
+                                                .ifBlank { "/" },
+                                        ),
+                                    )
+                                    .put(
+                                        "headers",
+                                        JSONObject().put(
+                                            "Host",
+                                            JSONArray().put(
+                                                link.hostHeader,
+                                            ),
+                                        ),
+                                    ),
+                            ),
+                    ),
+                )
+            }
+            "kcp" -> {
+                val kcp = JSONObject()
+                if (link.headerType.isNotBlank() &&
+                    link.headerType != "none"
+                ) {
+                    kcp.put(
+                        "header",
+                        JSONObject()
+                            .put("type", link.headerType),
+                    )
+                }
+                if (link.seed.isNotBlank()) {
+                    kcp.put("seed", link.seed)
+                }
+                stream.put("kcpSettings", kcp)
+            }
+            "hysteria" -> stream.put(
+                "hysteriaSettings",
+                JSONObject().put("version", 2)
+                    .put("auth", link.id),
+            )
+        }
+        when (link.security) {
+            "tls" -> {
+                val tls = JSONObject()
+                    .put("serverName", link.sni)
+                if (link.alpn.isNotBlank()) {
+                    tls.put(
+                        "alpn",
+                        JSONArray(
+                            link.alpn.split(","),
+                        ),
+                    )
+                }
+                if (link.fingerprint.isNotBlank()) {
+                    tls.put("fingerprint", link.fingerprint)
+                }
+                if (link.pinnedPeerCertSha256.isNotBlank()) {
+                    tls.put(
+                        "pinnedPeerCertSha256",
+                        link.pinnedPeerCertSha256,
+                    )
+                }
+                if (link.verifyPeerCertByName.isNotBlank()) {
+                    tls.put(
+                        "verifyPeerCertByName",
+                        link.verifyPeerCertByName,
+                    )
+                }
+                if (link.echConfigList.isNotBlank()) {
+                    tls.put("echConfigList", link.echConfigList)
+                }
+                stream.put("tlsSettings", tls)
+            }
+            "reality" -> stream.put(
+                "realitySettings",
+                JSONObject()
+                    .put("serverName", link.sni)
+                    .put("fingerprint", link.fingerprint
+                        .ifBlank { "chrome" })
+                    .put("publicKey", link.publicKey)
+                    .put("shortId", link.shortId)
+                    .put("spiderX", link.spiderX),
+            )
+        }
+        if (link.finalMask.isNotBlank() ||
+            link.fragment.isNotBlank() ||
+            link.obfs == "salamander"
+        ) {
+            val fm = if (link.finalMask.isNotBlank()) {
+                JSONObject(link.finalMask)
+            } else {
+                JSONObject()
+            }
+            if (link.fragment.isNotBlank()) {
+                val parts = link.fragment.split(",")
+                if (parts.size == 3) {
+                    val tcp = fm.optJSONArray("tcp")
+                        ?: JSONArray()
+                    tcp.put(
+                        JSONObject()
+                            .put("type", "fragment")
+                            .put(
+                                "settings",
+                                JSONObject()
+                                    .put("packets", parts[0])
+                                    .put("length", parts[1])
+                                    .put("delay", parts[2]),
+                            ),
+                    )
+                    fm.put("tcp", tcp)
+                }
+            }
+            if (link.obfs == "salamander") {
+                val udp = fm.optJSONArray("udp")
+                    ?: JSONArray()
+                udp.put(
+                    JSONObject()
+                        .put("type", "salamander")
+                        .put(
+                            "settings",
+                            JSONObject().put(
+                                "password", link.obfsPassword,
+                            ),
+                        ),
+                )
+                fm.put("udp", udp)
+            }
+            stream.put("finalmask", fm)
+        }
+        val outbound = JSONObject()
+            .put("tag", "proxy")
+            .put("protocol", link.protocol)
+            .put("settings", settings)
+            .put("streamSettings", stream)
+        if (link.muxEnabled) {
+            outbound.put(
+                "mux",
+                JSONObject().put("enabled", true)
+                    .put(
+                        "concurrency",
+                        if (link.muxConcurrency > 0) {
+                            link.muxConcurrency
+                        } else {
+                            8
+                        },
+                    ),
+            )
+        }
+        return JSONObject()
+            .put("outbounds", JSONArray().put(outbound))
+            .toString(2)
+    }
+
+    fun toLink(raw: Link): String {
+        val link = withDefaults(raw)
+        val q = linkedMapOf<String, String>()
+        fun put(k: String, v: String) {
+            if (v.isNotBlank()) q[k] = v
+        }
+        val proto = link.protocol.lowercase()
+        if (proto != "hysteria") {
+            put("type", link.network)
+            put("security", link.security)
+        }
+        put("sni", link.sni)
+        if (link.network in setOf(
+                "ws", "httpupgrade", "xhttp", "grpc",
+            )
+        ) {
+            put("host", link.hostHeader)
+        }
+        when (link.network) {
+            "ws", "httpupgrade", "xhttp" -> put("path", link.path)
+            "grpc" -> {
+                put("serviceName", link.serviceName)
+                put("mode", link.mode)
+            }
+        }
+        if (link.network == "xhttp") put("mode", link.mode)
+        put("flow", link.flow)
+        put("fp", link.fingerprint)
+        put("alpn", link.alpn)
+        if (link.security == "reality") {
+            put("pbk", link.publicKey)
+            put("sid", link.shortId)
+            put("spx", link.spiderX)
+        }
+        put("headers", link.headers)
+        if (link.network == "tcp" &&
+            link.headerType == "http"
+        ) {
+            put("host", link.hostHeader)
+            put("path", link.path)
+        }
+        put("headerType", link.headerType)
+        put("seed", link.seed)
+        put("pcs", link.pinnedPeerCertSha256)
+        put("vcn", link.verifyPeerCertByName)
+        if (link.allowInsecureLegacy) q["allowInsecure"] = "1"
+        put("ech", link.echConfigList)
+        put("extra", link.extra)
+        put("fm", link.finalMask)
+        put("fragment", link.fragment)
+        if (link.muxEnabled) {
+            q["mux"] = "1"
+            if (link.muxConcurrency > 0) {
+                q["muxConcurrency"] =
+                    link.muxConcurrency.toString()
+            }
+        }
+        when (proto) {
+            "vless" -> put(
+                "encryption",
+                link.encryption.ifBlank { "none" },
+            )
+            "vmess" -> {
+                put(
+                    "encryption",
+                    link.method.ifBlank { "auto" },
+                )
+                if (link.alterId > 0) {
+                    q["aid"] = link.alterId.toString()
+                }
+            }
+            "hysteria" -> {
+                put("obfs", link.obfs)
+                put("obfs-password", link.obfsPassword)
+                put("mport", link.portHopping)
+            }
+        }
+        // Unknown params last, never overriding modelled ones.
+        for ((k, v) in link.extraParams) {
+            if (k !in q && k.lowercase() !in KNOWN_PARAMS) {
+                q[k] = v
+            }
+        }
+        val hostPart = if (link.host.contains(':') &&
+            !link.host.startsWith("[")
+        ) {
+            "[${link.host}]"
+        } else {
+            link.host
+        }
+        val authority = when (proto) {
+            "shadowsocks" ->
+                base64Url("${link.method}:${link.id}") +
+                    "@$hostPart:${link.port}"
+            "socks" -> {
+                val cred = if (link.username.isNotBlank()) {
+                    percentEncode(link.username) + ":" +
+                        percentEncode(link.id) + "@"
+                } else {
+                    ""
+                }
+                "$cred$hostPart:${link.port}"
+            }
+            else -> percentEncode(link.id) +
+                "@$hostPart:${link.port}"
+        }
+        val scheme = when (proto) {
+            "shadowsocks" -> "ss"
+            "hysteria" -> "hysteria2"
+            else -> proto
+        }
+        val query = if (q.isEmpty()) {
+            ""
+        } else {
+            "?" + q.entries.joinToString("&") { (k, v) ->
+                "${percentEncode(k)}=${percentEncode(v)}"
+            }
+        }
+        val frag = if (link.name.isBlank()) {
+            ""
+        } else {
+            "#" + percentEncode(link.name)
+        }
+        return "$scheme://$authority/$query$frag"
+            .replace("/?", "?")
+            .removeSuffix("/")
+            .let { if (frag.isEmpty()) it else it }
+    }
+    private fun enc(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8")
+            .replace("+", "%20")
+
+    fun buildLink(profile: TunnelProfile): String? {
+        val link = parseAny(profile.xrayConfig.trim()) ?: return null
+        val sni = profile.xraySni.trim().ifBlank { link.sni }
+        val host = profile.xrayWsHost.trim()
+            .ifBlank { link.hostHeader }
+        val path = profile.xrayWsPath.trim().ifBlank { link.path }
+        val pin = profile.xrayPinnedPeerCertSha256.trim()
+            .ifBlank { link.pinnedPeerCertSha256 }
+        val verify = profile.xrayVerifyPeerCertByName.trim()
+            .ifBlank { link.verifyPeerCertByName }
+        val name = profile.name.trim().ifBlank { link.name }
+        val hostPort = if (link.host.contains(':') &&
+            !link.host.startsWith("[")
+        ) {
+            "[${link.host}]:${link.port}"
+        } else {
+            "${link.host}:${link.port}"
+        }
+        if (link.protocol == "vmess") {
+            val o = JSONObject()
+                .put("v", "2")
+                .put("ps", name)
+                .put("add", link.host)
+                .put("port", link.port.toString())
+                .put("id", link.id)
+                .put("aid", link.alterId.toString())
+                .put("scy", link.method.ifBlank { "auto" })
+                .put("net", link.network)
+                .put("type", link.headerType.ifBlank { "none" })
+                .put("host", host)
+                .put("path", path)
+                .put("tls", if (link.security == "tls") {
+                    "tls"
+                } else {
+                    ""
+                })
+                .put("sni", sni)
+                .put("alpn", link.alpn)
+                .put("fp", link.fingerprint)
+            val b64 = java.util.Base64.getEncoder()
+                .encodeToString(o.toString().toByteArray())
+            return "vmess://$b64"
+        }
+        val params = linkedMapOf<String, String>()
+        fun put(key: String, value: String) {
+            if (value.isNotBlank()) params[key] = value
+        }
+        if (link.protocol == "hysteria") {
+            put("sni", sni)
+            put("pinSHA256", pin)
+            if (link.obfs.isNotBlank()) {
+                put("obfs", link.obfs)
+                put("obfs-password", link.obfsPassword)
+            }
+            val q = params.entries.joinToString("&") {
+                "${it.key}=${enc(it.value)}"
+            }
+            return "hysteria2://${enc(link.id)}@$hostPort/" +
+                (if (q.isEmpty()) "" else "?$q") +
+                (if (name.isBlank()) "" else "#${enc(name)}")
+        }
+        put("type", link.network)
+        put("security", link.security)
+        if (link.security in setOf("tls", "reality")) {
+            put("sni", sni)
+            put("fp", link.fingerprint)
+            put("alpn", link.alpn)
+        }
+        if (link.security == "reality") {
+            put("pbk", link.publicKey)
+            put("sid", link.shortId)
+            put("spx", link.spiderX)
+        }
+        if (link.security == "tls") {
+            put("pcs", pin)
+            put("vcn", verify)
+        }
+        when (link.network) {
+            "ws", "httpupgrade", "xhttp" -> {
+                put("host", host)
+                put("path", path.ifBlank { "/" })
+                if (link.network == "xhttp") {
+                    put("mode", link.mode)
+                    put("extra", link.extra)
+                }
+            }
+            "grpc" -> {
+                put("authority", host)
+                put(
+                    "serviceName",
+                    path.trim('/').ifBlank { link.serviceName },
+                )
+                put("mode", link.mode)
+            }
+            "tcp" -> {
+                put("flow", link.flow)
+                put("headerType", link.headerType)
+            }
+            "kcp" -> {
+                put("headerType", link.headerType)
+                put("seed", link.seed)
+            }
+        }
+        if (link.protocol == "vless") {
+            put("encryption", link.encryption.ifBlank { "none" })
+            if (link.network == "tcp") put("flow", link.flow)
+        }
+        val q = params.entries.joinToString("&") {
+            "${it.key}=${enc(it.value)}"
+        }
+        val userInfo = when (link.protocol) {
+            "shadowsocks" -> java.util.Base64.getUrlEncoder()
+                .withoutPadding().encodeToString(
+                    "${link.method}:${link.id}".toByteArray(),
+                )
+            else -> enc(link.id)
+        }
+        val scheme = when (link.protocol) {
+            "shadowsocks" -> "ss"
+            else -> link.protocol
+        }
+        return "$scheme://$userInfo@$hostPort" +
+            (if (q.isEmpty()) "" else "?$q") +
+            (if (name.isBlank()) "" else "#${enc(name)}")
+    }
+    fun maskedStructuredJson(profile: TunnelProfile): String? =
+        try {
+            val o = JSONObject(structuredProfileJson(profile))
+            for (key in listOf("id", "password", "auth")) {
+                if (o.has(key)) o.put(key, "••••••••")
+            }
+            o.optJSONObject("combo")?.let { combo ->
+                if (combo.has("proxyPass")) {
+                    combo.put("proxyPass", "••••••••")
+                }
+            }
+            o.toString(2)
+        } catch (e: Exception) {
+            null
+        }
+
 }

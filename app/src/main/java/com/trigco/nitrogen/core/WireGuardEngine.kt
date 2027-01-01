@@ -45,20 +45,36 @@ object WireGuardEngine {
      * failure. Endpoint hostnames are resolved HERE, before Go sees
      * them: wireguard-go's ParseEndpoint accepts only IP:port, so an
      * unresolved hostname used to fail IpcSet opaquely.
+     *
+     * [mtu] MUST be the exact value the service gave
+     * Builder.setMtu() before establish() — one source of truth, so
+     * the Go device MTU can never disagree with the kernel TUN MTU.
+     * Go pins it in memory and never ioctls it (SIOCSIFMTU is EPERM
+     * for apps). mtu <= 0 falls back to effectiveMtu (Auto 1280).
      */
-    fun start(profile: TunnelProfile, tunFd: Int) {
+    fun start(profile: TunnelProfile, tunFd: Int, mtu: Int) {
         WireGuardConfig.validate(profile)?.let { throw IllegalArgumentException(it) }
         val cfg = WireGuardConfig.parse(profile.wgConfig)
+        val effectiveMtu = if (mtu > 0) {
+            mtu.coerceIn(WireGuardConfig.MIN_MTU, WireGuardConfig.MAX_MTU)
+        } else {
+            WireGuardConfig.effectiveMtu(profile, cfg)
+        }
         val uapi = WireGuardConfig.toUapi(cfg) { endpoint ->
             resolveEndpoint(endpoint)
                 ?: throw IllegalStateException(
                     "Could not resolve WireGuard endpoint — check the server address or network.")
         }
         val probe = WireGuardConfig.probeTarget(profile, cfg)
+        AppLog.add(
+            "wireguard",
+            "stage=go-start mtu=$effectiveMtu " +
+                "source=${WireGuardConfig.mtuSource(profile, cfg)}",
+        )
         Mobile.startWireGuardWithProbe(
             uapi,
             tunFd.toLong(),
-            WireGuardConfig.effectiveMtu(profile, cfg).toLong(),
+            effectiveMtu.toLong(),
             20L,
             probe?.first ?: "",
             probe?.second ?: "",

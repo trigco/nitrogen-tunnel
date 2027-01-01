@@ -4,25 +4,72 @@ import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.model.TunnelProfile
 
 /**
- * Pure-JVM .ovpn parsing/validation/rewriting (v0.8.48).
+ * Pure-JVM .ovpn parsing/validation/rewriting.
  *
- * The OpenVPN3 core does the real protocol work; this layer only
- * answers the questions the UI and relay need before connect:
- * which remotes, which proto, is auth-user-pass present, are there
- * script/plugin directives (blocked), external file references
- * (must be inlined), and — for proxy/payload/SNI modes — rewrites
- * the config to dial the local relay over TCP instead.
+ * The OpenVPN3 core does the real protocol work; this layer
+ * answers what the UI/relay/client need before connect and
+ * normalizes the config forms the core cannot take as shipped:
  *
- * Every error names the line/directive so the user can fix their
- * config instead of staring at a generic failure.
+ *  - auth: user/pass, `auth-user-pass [file]`, inline
+ *    <auth-user-pass>, cert-only, cert+pass, PKCS#12,
+ *    encrypted key / `askpass [file]` (passphrase goes to the
+ *    core via ClientAPI_Config.privateKeyPassword, never into
+ *    the config text), `auth-nocache`, `static-challenge`.
+ *  - material: inline or external ca/cert/key/crl-verify/
+ *    extra-certs/tls-auth/tls-crypt(-v2)/pkcs12. External
+ *    references are collected with line numbers and can be
+ *    inlined with [resolveExternalFiles] when the companion
+ *    files are available; otherwise one error names every
+ *    missing file instead of failing on the first.
+ *  - crypto/transport directives are validated with the
+ *    directive + line named: cipher / data-ciphers /
+ *    data-ciphers-fallback (legacy BF-CBC & friends get an
+ *    honest "core cannot do this" error, never a silent
+ *    downgrade), auth digest, compress/comp-lzo, reneg-*,
+ *    remote-cert-tls / ns-cert-type (converted), tls-remote
+ *    (converted), verify-x509-name, tls-version-min/max,
+ *    tls-cipher(suites), tls-cert-profile, key-direction.
+ *
+ * Errors never echo secret values (passwords, challenge text,
+ * key material); filenames and cipher names are named because
+ * the user needs them to fix the config.
  */
 object OpenVpnConfig {
 
+    /** [proto] is the effective "udp"/"tcp" for this remote
+     *  (remote suffix wins over the global proto directive). */
     data class Remote(val host: String, val port: Int, val proto: String)
+
+    /** One external file reference, e.g. `ca ca.crt` on line 5. */
+    data class ExternalFile(
+        val directive: String,
+        val fileName: String,
+        val line: Int,
+    )
+
+    enum class AuthKind {
+        /** No auth-user-pass; client cert (or pkcs12) only. */
+        CERT_ONLY,
+
+        /** auth-user-pass, no client cert. */
+        USER_PASS,
+
+        /** Client cert + auth-user-pass. */
+        CERT_AND_USER_PASS,
+
+        /** PKCS#12 bundle, no auth-user-pass. */
+        PKCS12,
+
+        /** PKCS#12 bundle + auth-user-pass. */
+        PKCS12_AND_USER_PASS,
+
+        /** Neither cert nor auth-user-pass (server decides). */
+        NONE,
+    }
 
     data class Parsed(
         val remotes: List<Remote>,
-        /** "udp" or "tcp" from proto / remote suffix; default udp. */
+        /** Effective proto of the first remote; default udp. */
         val proto: String,
         val needsAuthUserPass: Boolean,
         /** Inline username from auth-user-pass block, if any. */
@@ -30,9 +77,74 @@ object OpenVpnConfig {
         val inlinePassword: String = "",
         val hasInlineCa: Boolean,
         val devType: String,
+        /** `auth-user-pass <file>` argument; "" when none. The
+         *  file itself is never read here — credentials come
+         *  from the profile fields / inline block. */
+        val authUserPassFile: String = "",
+        val hasInlineAuth: Boolean = false,
+        /** Inline or [inline]-referenced client cert+key. */
+        val hasClientCert: Boolean = false,
+        val hasPkcs12: Boolean = false,
+        /** Encrypted private key, or an askpass directive:
+         *  a key passphrase must be supplied to the core. */
+        val needsKeyPassword: Boolean = false,
+        /** `askpass <file>` argument; "" when bare/absent. */
+        val askpassFile: String = "",
+        val hasAskpass: Boolean = false,
+        val authNoCache: Boolean = false,
+        /** static-challenge prompt text; "" when absent. The
+         *  response is a one-time code, never the password. */
+        val staticChallenge: String = "",
+        val keyDirection: Int? = null,
+        val externalFiles: List<ExternalFile> = emptyList(),
+        /** Non-fatal normalizations (legacy directive converted,
+         *  unsupported cipher dropped from a list, …). */
+        val warnings: List<String> = emptyList(),
+        /**
+         * Control-channel protection: "none", "tls-auth",
+         * "tls-crypt" or "tls-crypt-v2". All three are real
+         * OpenVPN3-core features (libovpn3 in the tim06 AAR
+         * carries tls-auth / tls-crypt / tls-crypt-v2); the
+         * static-key `secret` mode is not (see parse()).
+         */
+        val tlsMode: String = "none",
+        /**
+         * Effective tls-auth key direction (0 or 1), or null
+         * for bidirectional / no tls-auth. tls-crypt and
+         * tls-crypt-v2 have no direction concept, so a stray
+         * key-direction next to them reports null here and is
+         * dropped by prepareForCore().
+         */
+        /**
+         * Config carried auth-token / auth-token-user (or the
+         * server-only auth-gen-token family). Those are
+         * push-only in OpenVPN3 — fatal if left in the client
+         * config — so prepareForCore() strips them and the
+         * server pushes a fresh token after login, which the
+         * core stores for renegotiation itself. The token
+         * value is never kept here, logged or echoed.
+         */
+        val hasAuthToken: Boolean = false,
+        val remoteRandom: Boolean = false,
+        val remoteRandomHostname: Boolean = false,
+        val configDns: List<String> = emptyList(),
+        val searchDomains: List<String> = emptyList(),
+        val blockOutsideDns: Boolean = false,
     ) {
+        val relayRemotes: List<Remote> get() = remotes
         val primary: Remote? get() = remotes.firstOrNull()
         val isTcp: Boolean get() = proto.startsWith("tcp")
+        val authKind: AuthKind
+            get() = when {
+                hasPkcs12 && needsAuthUserPass ->
+                    AuthKind.PKCS12_AND_USER_PASS
+                hasPkcs12 -> AuthKind.PKCS12
+                hasClientCert && needsAuthUserPass ->
+                    AuthKind.CERT_AND_USER_PASS
+                hasClientCert -> AuthKind.CERT_ONLY
+                needsAuthUserPass -> AuthKind.USER_PASS
+                else -> AuthKind.NONE
+            }
     }
 
     class ConfigException(message: String) : Exception(message)
@@ -40,41 +152,247 @@ object OpenVpnConfig {
     /** Directives that execute code or load plugins: never allowed. */
     private val BLOCKED = setOf(
         "up", "down", "route-up", "route-pre-down", "ipchange",
-        "plugin", "script-security", "learn-address", "auth-user-pass-verify",
-        "client-connect", "client-disconnect", "tls-verify",
-        "management", "management-client", "management-query-passwords",
+        "plugin", "script-security", "learn-address",
+        "auth-user-pass-verify", "client-connect",
+        "client-disconnect", "tls-verify", "management",
+        "management-client", "management-query-passwords",
+        "down-pre", "config", "cd", "chroot", "daemon", "log",
+        "log-append", "status", "writepid", "tmp-dir", "engine",
+        "providers", "pkcs11-providers", "pkcs11-id",
+        "pkcs11-pin-cache", "setenv", "x509-track",
+        "http-proxy-user-pass", "keying-material-exporter",
+    )
+
+    fun isBlockedDirective(head: String): Boolean =
+        head in BLOCKED || head.startsWith("management")
+
+    fun directiveHead(line: String): String {
+        val clean = line.trim().removePrefix("--")
+        val token = clean.split(Regex("[\\s=]"), limit = 2)
+            .firstOrNull().orEmpty()
+        return token.replace('\\', '/').substringAfterLast('/')
+            .lowercase()
+    }
+
+    /** Server-side directives: this is a client profile. */
+    private val SERVER_ONLY = setOf(
+        "server", "server-bridge", "tls-server", "ifconfig-pool",
+        "client-config-dir", "ccd-exclusive", "duplicate-cn",
+        "username-as-common-name", "client-to-client",
     )
 
     /** Directives whose argument is a file that must be inlined. */
     private val FILE_DIRECTIVES = setOf(
-        "ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2",
-        "pkcs12", "extra-certs", "crl-verify", "dh",
+        "ca", "cert", "key", "tls-auth", "tls-crypt",
+        "tls-crypt-v2", "pkcs12", "extra-certs", "crl-verify",
+        "dh",
     )
 
     private val INLINE_BLOCKS = setOf(
-        "ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2",
-        "extra-certs", "auth-user-pass", "connection", "pkcs12",
-        "secret", "dh", "crl-verify",
+        "ca", "cert", "key", "tls-auth", "tls-crypt",
+        "tls-crypt-v2", "extra-certs", "auth-user-pass",
+        "connection", "pkcs12", "secret", "dh", "crl-verify",
+    )
+
+    private val PROTOS = setOf(
+        "udp", "udp4", "udp6", "tcp", "tcp-client",
+        "tcp4-client", "tcp6-client",
+    )
+
+    /** Ciphers the OpenVPN3 core (mbedTLS/OpenSSL, legacy
+     *  algorithms enabled) can actually negotiate. */
+    private fun isSupportedCipher(name: String): Boolean {
+        val c = name.uppercase()
+        if (c == "NONE" || c == "CHACHA20-POLY1305" ||
+            c == "DES-EDE3-CBC"
+        ) {
+            return true
+        }
+        return Regex(
+            "(AES|CAMELLIA|ARIA|SM4)-(128|192|256)-" +
+                "(CBC|GCM|CFB|OFB|CTR)",
+        ).matches(c)
+    }
+
+    /** Known ciphers the core cannot do — honest error, and
+     *  never silently replaced with a different cipher. */
+    private val UNSUPPORTED_CIPHERS = setOf(
+        "BF-CBC", "DES-CBC", "DES-EDE-CBC", "RC2-CBC",
+        "RC2-64-CBC", "CAST5-CBC", "IDEA-CBC", "SEED-CBC",
+        "BF-CFB", "DES-CFB", "RC2-CFB",
+    )
+
+    /** Numeric directives validated as `name <int>` in range. */
+    private val NUMERIC_RANGES = mapOf(
+        "reneg-sec" to (0..86400),
+        "reneg-bytes" to (0..Int.MAX_VALUE),
+        "reneg-pkts" to (0..Int.MAX_VALUE),
+        "hand-window" to (0..3600),
+        "tran-window" to (0..3600),
+        "ping" to (0..86400),
+        "ping-restart" to (0..86400),
+        "ping-exit" to (0..86400),
+        "connect-timeout" to (0..3600),
+        "server-poll-timeout" to (0..3600),
+        "inactive" to (0..Int.MAX_VALUE),
+        "verb" to (0..11),
+        "mute" to (0..1000),
+        "tun-mtu" to (576..9000),
+        "link-mtu" to (576..9000),
+        "mssfix" to (0..9000),
+        "fragment" to (0..9000),
+        "sndbuf" to (0..Int.MAX_VALUE),
+        "rcvbuf" to (0..Int.MAX_VALUE),
+    )
+
+    /** Control-channel protection modes the core really runs. */
+    private val TLS_MODES = setOf("tls-auth", "tls-crypt", "tls-crypt-v2")
+
+    /**
+     * Push-only / server-only token directives. In a client
+     * config OpenVPN3 treats auth-token + auth-token-user as
+     * fatal ("allowed only to be pushed by the server") and
+     * auth-gen-token* as server-only, so prepareForCore()
+     * strips the whole family instead of letting the core die.
+     */
+    private val AUTH_TOKEN_DIRECTIVES = setOf(
+        "auth-token", "auth-token-user",
+        "auth-gen-token", "auth-gen-token-secret",
+    )
+
+    private const val STATIC_KEY_BEGIN =
+        "-----BEGIN OpenVPN Static key V1-----"
+    private const val STATIC_KEY_END =
+        "-----END OpenVPN Static key V1-----"
+    private const val TLS_CRYPT_V2_BEGIN =
+        "-----BEGIN OpenVPN tls-crypt-v2 client key-----"
+    private const val TLS_CRYPT_V2_END =
+        "-----END OpenVPN tls-crypt-v2 client key-----"
+
+    /** One clear message for every static-key spelling. */
+    private fun secretUnsupported(where: String) = ConfigException(
+        "$where: static-key (secret) mode is not supported " +
+            "by the OpenVPN3 core (non-TLS shared-key tunnels " +
+            "cannot run in Nitrogen) — ask the provider for a " +
+            "TLS config (tls-auth / tls-crypt) instead.",
+    )
+
+    /**
+     * Normalize a proto token to "udp"/"tcp", or null when it is
+     * not a client proto. Legacy spellings: tcp (= tcp-client in
+     * a client config), udp4/udp6/tcp4-client/tcp6-client (the
+     * address-family constraint is dropped — Android picks the
+     * family; callers warn). tcp-server is a server config.
+     */
+    fun normalizeProto(token: String): String? =
+        when (token.trim().lowercase()) {
+            "udp", "udp4", "udp6" -> "udp"
+            "tcp", "tcp-client", "tcp4-client", "tcp6-client",
+            "tcp4", "tcp6",
+            -> "tcp"
+            else -> null
+        }
+
+    private fun isFamilyProto(token: String): Boolean =
+        token.trim().lowercase() in setOf(
+            "udp4", "udp6", "tcp4", "tcp6",
+            "tcp4-client", "tcp6-client",
+        )
+
+    /** Legacy cipher spellings -> canonical OpenVPN name. */
+    private val CIPHER_ALIASES = mapOf(
+        "BF" to "BF-CBC",
+        "BLOWFISH" to "BF-CBC",
+        "CAST" to "CAST5-CBC",
+        "CAST5" to "CAST5-CBC",
+        "DES" to "DES-CBC",
+        "DES3" to "DES-EDE3-CBC",
+        "3DES" to "DES-EDE3-CBC",
+        "SEED" to "SEED-CBC",
+        "CHACHA20POLY1305" to "CHACHA20-POLY1305",
+    )
+
+    /**
+     * Canonical data-channel cipher name, or null when [token]
+     * cannot be one. CBC + AEAD only: ECB/CFB/OFB/CTR names are
+     * OpenSSL ciphers but never valid OpenVPN data ciphers, and
+     * naming that beats a cryptic core error. Permissive about
+     * the family (AES/CAMELLIA/SEED/BF/CAST5/DES/ARIA/SM4/…)
+     * because the core's OpenSSL legacy provider decides.
+     */
+    fun canonicalCipher(token: String): String? {
+        val upper = token.trim().uppercase()
+        if (upper == "NONE") return "none"
+        CIPHER_ALIASES[upper]?.let { return it }
+        val ok = upper == "CHACHA20-POLY1305" ||
+            Regex("[A-Z0-9]+(-[0-9]+)?-(CBC|GCM|CCM)")
+                .matches(upper) ||
+            upper == "DES-EDE3-CBC" || upper == "DES-EDE-CBC"
+        return if (ok) upper else null
+    }
+
+    private val AUTH_DIGESTS = setOf(
+        "MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512",
+        "SHA3-224", "SHA3-256", "SHA3-384", "SHA3-512",
+        "RIPEMD160", "WHIRLPOOL", "BLAKE2B512", "BLAKE2S256",
+    )
+
+    /** Canonical auth digest ("none" or upper-case), or null. */
+    fun canonicalAuth(token: String): String? {
+        val upper = token.trim().uppercase()
+        return when {
+            upper == "NONE" -> "none"
+            upper in AUTH_DIGESTS -> upper
+            else -> null
+        }
+    }
+
+    /** compress arguments the core frames (migrate = stub-v2). */
+    private val COMPRESS_ARGS = setOf(
+        "lz4", "lz4-v2", "lzo", "stub", "stub-v2", "migrate",
+        "lzo-stub",
+    )
+
+    private val COMP_LZO_ARGS = setOf("yes", "no", "adaptive")
+
+    /**
+     * Single-value directives: when a config repeats one, the
+     * LAST occurrence wins (OpenVPN2 semantics). The core's
+     * option list does not guarantee that, so prepareForCore
+     * drops earlier duplicates instead of gambling.
+     */
+    private val SINGLETONS = setOf(
+        "cipher", "auth", "proto", "dev", "dev-type", "tun-mtu",
+        "link-mtu", "mssfix", "data-ciphers",
+        "data-ciphers-fallback", "ncp-ciphers", "ping",
+        "ping-restart", "ping-exit", "inactive",
+        "explicit-exit-notify", "resolv-retry", "connect-retry",
+        "connect-timeout", "server-poll-timeout", "reneg-sec",
+        "key-direction", "remote-cert-tls", "allow-compression",
+        "keepalive", "tun-mtu-extra", "mtu-disc",
     )
 
     /** True if [text] looks like an OpenVPN client config. */
     fun looksLikeOvpn(text: String): Boolean {
         var score = 0
-        for (raw in text.lineSequence().take(400)) {
+        for (raw in text.removePrefix("\uFEFF")
+            .lineSequence().take(4000)) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") ||
                 line.startsWith(";")
             ) {
                 continue
             }
-            val head = line.substringBefore(' ').substringBefore('\t')
+            val head = line.removePrefix("--")
+                .substringBefore(' ').substringBefore('\t')
                 .lowercase()
             when (head) {
                 "remote" -> score += 3
                 "client", "dev", "proto", "resolv-retry", "nobind",
                 "persist-key", "persist-tun", "auth-user-pass",
                 "remote-cert-tls", "cipher", "data-ciphers", "auth",
-                "<ca>", "<cert>", "<key>", "<tls-auth>", "<tls-crypt>",
+                "<ca>", "<cert>", "<key>", "<tls-auth>",
+                "<tls-crypt>", "<pkcs12>",
                 -> score += 1
             }
             if (score >= 4) return true
@@ -83,78 +401,294 @@ object OpenVpnConfig {
     }
 
     /**
-     * Parse + validate. Throws [ConfigException] naming the line.
-     * [mode] gates proxy/payload/SNI to TCP configs.
+     * Parse + validate. Throws [ConfigException] naming the
+     * directive and line. [mode] gates proxy/payload/SNI to TCP
+     * configs. External file references throw one aggregated
+     * error unless [allowExternalFiles] (used by
+     * [resolveExternalFiles] and material detection).
      */
-    fun parse(text: String, mode: OvpnMode = OvpnMode.DIRECT): Parsed {
+    fun parse(
+        text: String,
+        mode: OvpnMode = OvpnMode.DIRECT,
+        allowExternalFiles: Boolean = false,
+    ): Parsed {
         if (text.isBlank()) throw ConfigException("Config is empty.")
         if (text.length > 512 * 1024) {
             throw ConfigException("Config is too large (over 512 KB).")
         }
+        if (text.contains('\u0000')) {
+            throw ConfigException(
+                "Config looks like a UTF-16/binary file — " +
+                    "save it as plain UTF-8 text (.ovpn).",
+            )
+        }
         val remotes = mutableListOf<Remote>()
+        val external = mutableListOf<ExternalFile>()
+        val warnings = mutableListOf<String>()
         var proto = ""
         var needsAuth = false
         var inlineUser = ""
         var inlinePass = ""
+        var hasInlineAuth = false
+        var authFile = ""
         var hasCa = false
+        var caPresent = false
+        var certPresent = false
+        var keyPresent = false
+        var pkcs12Present = false
+        var keyEncrypted = false
+        var hasAskpass = false
+        var askpassFile = ""
+        var authNoCache = false
+        var staticChallenge = ""
+        var keyDirection: Int? = null
         var devType = "tun"
+        var cipherName = ""
+        var cipherLine = 0
+        var hasDataCiphers = false
+        var remoteCertTls = ""
+        var tlsVersionMin = ""
+        var tlsVersionMax = ""
+        var sawSecretBlock = false
         var inBlock: String? = null
-        var blockLines = mutableListOf<String>()
+        var blockStart = 0
+        var blockLines = mutableListOf<Pair<Int, String>>()
+        // tls-auth / tls-crypt / tls-crypt-v2 bookkeeping.
+        // A mode can be spelled as a bare inline block, as
+        // "<mode> [inline] [direction]" + block, or (refused)
+        // as "<mode> file [direction]".
+        val tlsModeLines = linkedMapOf<String, Int>()
+        val tlsBlockCounts = mutableMapOf<String, Int>()
+        val tlsInlineDirectives = mutableSetOf<String>()
+        var tlsDirectiveDirection: Int? = null
+        var keyDirectionDirective: Int? = null
+        var hasAuthToken = false
+        var remoteRandom = false
+        var remoteRandomHostname = false
+        var blockOutsideDns = false
+        val configDns = mutableListOf<String>()
+        val searchDomains = mutableListOf<String>()
+        val rawRemotes = remotes
+        fun warn(msg: String) { warnings += msg }
 
-        val lines = text.lines()
+        fun err(lineNo: Int, msg: String): Nothing =
+            throw ConfigException("Line $lineNo: $msg")
+
+        fun checkCipherList(
+            value: String,
+            lineNo: Int,
+            directive: String,
+        ): List<String> {
+            val names = value.split(":")
+                .map { it.trim().uppercase() }
+                .filter { it.isNotEmpty() }
+            if (names.isEmpty()) {
+                err(lineNo, "\"$directive\" needs a cipher name.")
+            }
+            for (name in names) {
+                if (!isSupportedCipher(name) &&
+                    name !in UNSUPPORTED_CIPHERS
+                ) {
+                    err(
+                        lineNo,
+                        "\"$directive $name\" is not a cipher " +
+                            "the OpenVPN core knows.",
+                    )
+                }
+            }
+            val supported = names.filter { isSupportedCipher(it) }
+            if (supported.isEmpty()) {
+                err(
+                    lineNo,
+                    "\"$directive ${names.joinToString(":")}\" " +
+                        "uses only legacy ciphers the OpenVPN3 " +
+                        "core cannot do (Blowfish/DES/RC2 era). " +
+                        "Ask the provider for an AES-GCM or " +
+                        "AES-CBC config — Nitrogen will not " +
+                        "silently swap ciphers.",
+                )
+            }
+            val dropped = names.filter { !isSupportedCipher(it) }
+            if (dropped.isNotEmpty()) {
+                warnings += "Line $lineNo: dropped unsupported " +
+                    "$directive cipher(s) " +
+                    dropped.joinToString(",") + "."
+            }
+            return supported
+        }
+
+        fun validateBlock(tag: String, startLine: Int) {
+            val body = blockLines.joinToString("\n")
+            fun need(marker: String, what: String) {
+                if (!body.contains(marker, ignoreCase = true)) {
+                    err(
+                        startLine,
+                        "<$tag> block does not contain $what " +
+                            "— the block is empty or truncated.",
+                    )
+                }
+            }
+            when (tag) {
+                "ca", "extra-certs" -> {
+                    need("BEGIN CERTIFICATE", "a PEM certificate")
+                    caPresent = true
+                    if (tag == "ca" || tag == "pkcs12") hasCa = true
+                }
+                "cert" -> {
+                    if (!body.contains(
+                            "BEGIN CERTIFICATE", true,
+                        ) && !body.contains(
+                            "BEGIN TRUSTED CERTIFICATE", true,
+                        )
+                    ) {
+                        err(
+                            startLine,
+                            "<cert> block does not contain a " +
+                                "PEM certificate.",
+                        )
+                    }
+                    certPresent = true
+                }
+                "key" -> {
+                    need("PRIVATE KEY-----", "a PEM private key")
+                    keyPresent = true
+                    if (body.contains(
+                            "ENCRYPTED PRIVATE KEY", true,
+                        ) || body.contains(
+                            "Proc-Type: 4,ENCRYPTED", true,
+                        ) || body.contains("DEK-Info:", true)
+                    ) {
+                        keyEncrypted = true
+                    }
+                }
+                "tls-auth", "tls-crypt", "secret" -> {
+                    if (tag == "secret") sawSecretBlock = true
+                    if (!body.contains("BEGIN OpenVPN", true) &&
+                        body.replace(Regex("[^0-9A-Fa-f]"), "")
+                            .length < 64
+                    ) {
+                        err(
+                            startLine,
+                            "<$tag> block does not contain an " +
+                                "OpenVPN static key.",
+                        )
+                    }
+                }
+                "tls-crypt-v2" -> {
+                    if (body.isBlank()) {
+                        err(startLine, "<tls-crypt-v2> block is empty.")
+                    }
+                }
+                "pkcs12" -> {
+                    val compact = body.replace(
+                        Regex("\\s"), "",
+                    )
+                    if (compact.isEmpty()) {
+                        err(startLine, "<pkcs12> block is empty.")
+                    }
+                    try {
+                        java.util.Base64.getMimeDecoder()
+                            .decode(compact)
+                    } catch (_: Exception) {
+                        err(
+                            startLine,
+                            "<pkcs12> block is not valid " +
+                                "base64 PKCS#12 data.",
+                        )
+                    }
+                    pkcs12Present = true
+                }
+                "crl-verify" ->
+                    need("BEGIN X509 CRL", "a PEM CRL")
+                "dh" -> need(
+                    "BEGIN DH PARAMETERS", "DH parameters",
+                )
+                "auth-user-pass" -> {
+                    needsAuth = true
+                    hasInlineAuth = true
+                    val content = blockLines
+                        .map { it.second.trimEnd('\r') }
+                        .dropWhile { it.isBlank() }
+                        .dropLastWhile { it.isBlank() }
+                    inlineUser = content.firstOrNull()
+                        ?.trim().orEmpty()
+                    // Password verbatim (spaces can be real);
+                    // only the line ending is stripped.
+                    inlinePass = content.getOrNull(1).orEmpty()
+                }
+                "connection" -> {
+                    for ((innerNo, innerRaw) in blockLines) {
+                        val inner = stripComment(
+                            innerRaw.trim(),
+                        ).trim()
+                        if (inner.isEmpty() ||
+                            inner.startsWith("#") ||
+                            inner.startsWith(";")
+                        ) {
+                            continue
+                        }
+                        val parts = splitDirective(inner, innerNo)
+                        val head = directiveHead(parts)
+                        when {
+                            isBlockedDirective(head) -> err(
+                                innerNo,
+                                "\"$head\" is not allowed " +
+                                    "(scripts/plugins are " +
+                                    "blocked for safety).",
+                            )
+                            head in FILE_DIRECTIVES -> {
+                                val arg = parts.getOrNull(1)
+                                if (!arg.isNullOrEmpty() &&
+                                    arg != "[inline]"
+                                ) {
+                                    external += ExternalFile(
+                                        head, arg, innerNo,
+                                    )
+                                }
+                                if (head in TLS_MODES) {
+                                    // Per-connection tls key: the
+                                    // direction spelling is still
+                                    // validated; mode accounting
+                                    // stays with the top level.
+                                    validateTlsDirectiveArgs(
+                                        head, parts,
+                                        "<connection>",
+                                    )
+                                }
+                            }
+                            head == "remote" -> remotes +=
+                                parseRemote(parts, innerNo)
+                            head == "proto" -> {
+                                val value = parts.getOrNull(1)
+                                    ?.lowercase().orEmpty()
+                                if (value !in PROTOS) {
+                                    err(
+                                        innerNo,
+                                        "\"proto $value\" is " +
+                                            "not a client " +
+                                            "protocol (want " +
+                                            "udp or tcp-client).",
+                                    )
+                                }
+                                if (proto.isEmpty()) proto = value
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val lines = text.removePrefix("\uFEFF").lines()
         for ((index, raw) in lines.withIndex()) {
             val lineNo = index + 1
             val line = raw.trim()
             if (inBlock != null) {
                 if (line.equals("</$inBlock>", ignoreCase = true)) {
-                    if (inBlock == "ca") hasCa = true
-                    if (inBlock == "auth-user-pass") {
-                        needsAuth = true
-                        inlineUser = blockLines.firstOrNull()
-                            ?.trim().orEmpty()
-                        inlinePass = blockLines.getOrNull(1)
-                            ?.trim().orEmpty()
-                    }
-                    if (inBlock == "connection") {
-                        // Remotes inside <connection> count too; the
-                        // same safety rules apply inside the block.
-                        for (inner in blockLines) {
-                            val innerLine = inner.trim()
-                            if (innerLine.isEmpty() ||
-                                innerLine.startsWith("#") ||
-                                innerLine.startsWith(";")
-                            ) {
-                                continue
-                            }
-                            val innerHead = splitDirective(innerLine)
-                                .firstOrNull()?.lowercase().orEmpty()
-                            if (innerHead in BLOCKED) {
-                                throw ConfigException(
-                                    "<connection>: \"$innerHead\" is " +
-                                        "not allowed (scripts/plugins " +
-                                        "are blocked for safety).",
-                                )
-                            }
-                            if (innerHead in FILE_DIRECTIVES) {
-                                val arg = splitDirective(innerLine)
-                                    .getOrNull(1)
-                                if (!arg.isNullOrEmpty() &&
-                                    arg != "[inline]"
-                                ) {
-                                    throw ConfigException(
-                                        "<connection>: \"$innerHead " +
-                                            "$arg\" points to a file " +
-                                            "— inline it in the config.",
-                                    )
-                                }
-                            }
-                            parseRemote(innerLine)?.let { remotes += it }
-                        }
-                    }
+                    validateBlock(inBlock!!, blockStart)
                     inBlock = null
                     blockLines = mutableListOf()
                 } else {
-                    blockLines += raw
+                    blockLines += lineNo to raw
                 }
                 continue
             }
@@ -166,79 +700,684 @@ object OpenVpnConfig {
             if (line.startsWith("<") && line.endsWith(">") &&
                 !line.startsWith("</")
             ) {
-                val tag = line.drop(1).dropLast(1).trim().lowercase()
+                val tag = line.drop(1).dropLast(1).trim()
+                    .lowercase()
                 if (tag in INLINE_BLOCKS) {
                     inBlock = tag
+                    blockStart = lineNo
                     blockLines = mutableListOf()
                     continue
                 }
-            }
-            val parts = splitDirective(line)
-            val head = parts.firstOrNull()?.lowercase() ?: continue
-            when {
-                head in BLOCKED -> throw ConfigException(
-                    "Line $lineNo: \"$head\" is not allowed " +
-                        "(scripts/plugins are blocked for safety).",
+                err(
+                    lineNo,
+                    "unknown inline block <$tag> — not an " +
+                        "OpenVPN unified-format block.",
                 )
-                head == "remote" -> {
-                    val remote = parseRemote(line) ?: throw ConfigException(
-                        "Line $lineNo: cannot read remote " +
-                            "(want: remote host port [proto]).",
-                    )
-                    remotes += remote
-                }
+            }
+            if (line.startsWith("</")) {
+                err(lineNo, "closing tag without an opening block.")
+            }
+            val clean = stripComment(line).trim()
+            if (clean.isEmpty()) continue
+            val parts = splitDirective(clean, lineNo)
+            val head = directiveHead(parts)
+            val arg1 = parts.getOrNull(1).orEmpty()
+            when {
+                isBlockedDirective(head) -> err(
+                    lineNo,
+                    "\"$head\" is not allowed (scripts/plugins " +
+                        "are blocked for safety).",
+                )
+                head in SERVER_ONLY -> err(
+                    lineNo,
+                    "\"$head\" is a server directive — this " +
+                        "looks like a server config, not a " +
+                        "client .ovpn.",
+                )
+                head == "mode" && arg1.equals(
+                    "server", ignoreCase = true,
+                ) -> err(
+                    lineNo,
+                    "\"mode server\" — this is a server " +
+                        "config, not a client .ovpn.",
+                )
+                head == "remote" ->
+                    remotes += parseRemote(parts, lineNo)
                 head == "proto" -> {
-                    proto = parts.getOrNull(1)?.lowercase().orEmpty()
-                }
-                head == "dev" || head == "dev-type" -> {
-                    val value = parts.getOrNull(1)?.lowercase().orEmpty()
-                    if (value.startsWith("tap")) {
-                        throw ConfigException(
-                            "Line $lineNo: TAP mode is not supported " +
-                                "on Android — use dev tun.",
+                    val value = arg1.lowercase()
+                    if (value !in PROTOS) {
+                        err(
+                            lineNo,
+                            "\"proto $arg1\" is not a client " +
+                                "protocol (want udp, " +
+                                "tcp-client, udp4/6 or " +
+                                "tcp4/6-client).",
                         )
                     }
-                    if (value.isNotEmpty()) devType = value
+                    proto = value
+                }
+                head == "dev" || head == "dev-type" -> {
+                    val value = arg1.lowercase()
+                    when {
+                        value.startsWith("tap") -> err(
+                            lineNo,
+                            "TAP mode is not supported on " +
+                                "Android — use dev tun.",
+                        )
+                        value == "null" -> err(
+                            lineNo,
+                            "\"dev null\" has no tunnel " +
+                                "device — use dev tun.",
+                        )
+                        value.isNotEmpty() -> devType = value
+                    }
                 }
                 head == "auth-user-pass" -> {
                     needsAuth = true
-                    val arg = parts.getOrNull(1)
-                    if (!arg.isNullOrEmpty()) {
-                        throw ConfigException(
-                            "Line $lineNo: auth-user-pass reads a " +
-                                "file (\"$arg\") — remove the file " +
-                                "name and enter username/password " +
-                                "in Nitrogen instead.",
+                    if (parts.size > 2) {
+                        err(
+                            lineNo,
+                            "\"auth-user-pass\" takes at most " +
+                                "one file argument.",
                         )
+                    }
+                    if (arg1.isNotEmpty()) authFile = arg1
+                }
+                head == "askpass" -> {
+                    hasAskpass = true
+                    if (parts.size > 2) {
+                        err(
+                            lineNo,
+                            "\"askpass\" takes at most one " +
+                                "file argument.",
+                        )
+                    }
+                    if (arg1.isNotEmpty()) askpassFile = arg1
+                }
+                head == "auth-nocache" -> authNoCache = true
+                head == "auth-retry" -> {
+                    if (arg1.lowercase() !in setOf(
+                            "interact", "none", "nointeract",
+                        )
+                    ) {
+                        err(
+                            lineNo,
+                            "\"auth-retry $arg1\" is invalid " +
+                                "(want interact, none or " +
+                                "nointeract).",
+                        )
+                    }
+                }
+                head == "static-challenge" -> {
+                    if (arg1.isEmpty()) {
+                        err(
+                            lineNo,
+                            "\"static-challenge\" needs a " +
+                                "prompt text.",
+                        )
+                    }
+                    val echo = parts.getOrNull(2)
+                    if (echo != null && echo !in setOf("0", "1")) {
+                        err(
+                            lineNo,
+                            "\"static-challenge\" echo flag " +
+                                "must be 0 or 1.",
+                        )
+                    }
+                    staticChallenge = arg1
+                    needsAuth = true
+                }
+                head in TLS_MODES -> {
+                    val direction = validateTlsDirectiveArgs(
+                        head, parts, "Line $lineNo",
+                    )
+                    val arg = parts.getOrNull(1)
+                    if (arg.isNullOrEmpty()) {
+                        throw ConfigException(
+                            "Line $lineNo: \"$head\" needs its " +
+                                "key inline as <$head>…</$head> " +
+                                "in the config.",
+                        )
+                    }
+                    if (arg != "[inline]") {
+                        // External key file: collected for
+                        // multi-file import resolution;
+                        // prepareForCore refuses unresolved.
+                        external += ExternalFile(head, arg, lineNo)
+                    }
+                    if (false) {
+                        throw ConfigException(
+                            "Line $lineNo: \"$head\" points to " +
+                                "an external key file — inline " +
+                                "the key as <$head>…</$head>" +
+                                ".",
+                        )
+                    }
+                    if (!tlsInlineDirectives.add(head)) {
+                        throw ConfigException(
+                            "Line $lineNo: duplicate \"$head\" " +
+                                "directive in config.",
+                        )
+                    }
+                    tlsModeLines.putIfAbsent(head, lineNo)
+                    if (direction != null) {
+                        tlsDirectiveDirection = direction
+                    }
+                }
+                head == "key-direction" -> {
+                    val direction = parseKeyDirection(
+                        parts.getOrNull(1),
+                        "Line $lineNo: key-direction",
+                    )
+                    if (keyDirectionDirective != null &&
+                        keyDirectionDirective != direction
+                    ) {
+                        throw ConfigException(
+                            "Line $lineNo: conflicting " +
+                                "key-direction values " +
+                                "($keyDirectionDirective and " +
+                                "$direction) in config.",
+                        )
+                    }
+                    keyDirectionDirective = direction
+                }
+                head in AUTH_TOKEN_DIRECTIVES -> {
+                    // Push-only/server-only: stripped before
+                    // the core sees the config (see Parsed).
+                    hasAuthToken = true
+                }
+                head == "tls-crypt-v2-verify" -> throw ConfigException(
+                    "Line $lineNo: \"tls-crypt-v2-verify\" is a " +
+                        "server-only directive — remove it from " +
+                        "the client config.",
+                )
+                head == "remote-random" -> remoteRandom = true
+                head == "remote-random-hostname" ->
+                    remoteRandomHostname = true
+                head == "block-outside-dns" -> {
+                    blockOutsideDns = true
+                    warn("block-outside-dns: Nitrogen forces " +
+                        "system DNS through the tunnel, but " +
+                        "Android cannot block apps that use " +
+                        "their own hardcoded resolver.")
+                }
+                head == "dhcp-option" -> {
+                    val type = arg1.uppercase()
+                    val value = parts.getOrNull(2).orEmpty()
+                    when (type) {
+                        "DNS", "DNS6" -> if (value.isNotEmpty()) {
+                            configDns += value
+                        }
+                        "DOMAIN", "DOMAIN-SEARCH" ->
+                            if (value.isNotEmpty()) {
+                                searchDomains += value
+                            }
+                        else -> Unit
                     }
                 }
                 head in FILE_DIRECTIVES -> {
-                    val arg = parts.getOrNull(1)
-                    if (!arg.isNullOrEmpty() && arg != "[inline]") {
-                        throw ConfigException(
-                            "Line $lineNo: \"$head $arg\" points to " +
-                                "a file — inline it as " +
-                                "<$head>…</$head> in the config.",
+                    if (arg1.isEmpty()) {
+                        err(
+                            lineNo,
+                            "\"$head\" needs a file name or " +
+                                "[inline] with a <$head> block.",
                         )
                     }
-                    if (head == "ca") hasCa = true
+                    if (head == "tls-auth" ||
+                        head == "secret"
+                    ) {
+                        val dir = parts.getOrNull(2)
+                        if (dir != null && dir !in setOf("0", "1")) {
+                            err(
+                                lineNo,
+                                "\"$head\" key direction " +
+                                    "must be 0 or 1.",
+                            )
+                        }
+                        if (dir != null) {
+                            keyDirection = dir.toInt()
+                        }
+                    }
+                    when (head) {
+                        "ca" -> caPresent = true
+                        "cert" -> certPresent = true
+                        "key" -> keyPresent = true
+                        "pkcs12" -> pkcs12Present = true
+                    }
+                    if (arg1 == "[inline]") {
+                        if (head == "ca") hasCa = true
+                    } else {
+                        external += ExternalFile(
+                            head, arg1, lineNo,
+                        )
+                    }
                 }
-                head == "secret" -> throw ConfigException(
-                    "Line $lineNo: static-key (secret) mode is " +
-                        "not supported by the OpenVPN3 core.",
+                head == "capath" -> err(
+                    lineNo,
+                    "\"capath\" points to a certificate " +
+                        "directory — inline the CA as " +
+                        "<ca>…</ca> instead.",
                 )
+                head == "cryptoapicert" ||
+                    head.startsWith("pkcs11") ||
+                    head == "engine" -> err(
+                    lineNo,
+                    "\"$head\" (smart-card / OS certificate " +
+                        "store) is not supported — export " +
+                        "the cert+key or a .p12 bundle and " +
+                        "inline it.",
+                )
+                head == "secret" -> err(
+                    lineNo,
+                    "static-key (secret) mode is not " +
+                        "supported by the OpenVPN3 core — " +
+                        "use a TLS client config.",
+                )
+                head == "cipher" -> {
+                    if (arg1.isEmpty()) {
+                        err(lineNo, "\"cipher\" needs a name.")
+                    }
+                    val name = arg1.uppercase()
+                    if (!isSupportedCipher(name) &&
+                        name !in UNSUPPORTED_CIPHERS
+                    ) {
+                        err(
+                            lineNo,
+                            "\"cipher $name\" is not a " +
+                                "cipher the OpenVPN core " +
+                                "knows.",
+                        )
+                    }
+                    // Last cipher line wins, like OpenVPN.
+                    cipherName = name
+                    cipherLine = lineNo
+                }
+                head == "data-ciphers" -> {
+                    checkCipherList(arg1, lineNo, head)
+                    hasDataCiphers = true
+                }
+                head == "data-ciphers-fallback" -> {
+                    if (arg1.isEmpty()) {
+                        err(
+                            lineNo,
+                            "\"data-ciphers-fallback\" " +
+                                "needs a cipher name.",
+                        )
+                    }
+                    val name = arg1.uppercase()
+                    when {
+                        isSupportedCipher(name) -> Unit
+                        name in UNSUPPORTED_CIPHERS ->
+                            warnings += "Line $lineNo: " +
+                                "dropped unsupported " +
+                                "data-ciphers-fallback $name."
+                        else -> err(
+                            lineNo,
+                            "\"data-ciphers-fallback " +
+                                "$name\" is not a cipher " +
+                                "the OpenVPN core knows.",
+                        )
+                    }
+                }
+                head == "auth" -> {
+                    if (arg1.uppercase() !in AUTH_DIGESTS) {
+                        err(
+                            lineNo,
+                            "\"auth $arg1\" is not a digest " +
+                                "the core supports (want " +
+                                "SHA1/SHA256/SHA512/MD5/none).",
+                        )
+                    }
+                }
+                head == "compress" -> {
+                    if (arg1.isNotEmpty() &&
+                        arg1.lowercase() !in setOf(
+                            "lzo", "lz4", "lz4-v2", "stub",
+                            "stub-v2", "migrate",
+                        )
+                    ) {
+                        err(
+                            lineNo,
+                            "\"compress $arg1\" is invalid " +
+                                "(want lzo, lz4, lz4-v2, " +
+                                "stub or stub-v2).",
+                        )
+                    }
+                }
+                head == "comp-lzo" -> {
+                    if (arg1.isNotEmpty() &&
+                        arg1.lowercase() !in setOf(
+                            "yes", "no", "adaptive",
+                        )
+                    ) {
+                        err(
+                            lineNo,
+                            "\"comp-lzo $arg1\" is invalid " +
+                                "(want yes, no or adaptive).",
+                        )
+                    }
+                }
+                head == "remote-cert-tls" -> {
+                    val value = arg1.lowercase()
+                    if (value !in setOf(
+                            "server", "client", "none",
+                        )
+                    ) {
+                        err(
+                            lineNo,
+                            "\"remote-cert-tls $arg1\" is " +
+                                "invalid (want server, " +
+                                "client or none).",
+                        )
+                    }
+                    remoteCertTls = value
+                }
+                head == "ns-cert-type" -> {
+                    val value = arg1.lowercase()
+                    if (value !in setOf("server", "client")) {
+                        err(
+                            lineNo,
+                            "\"ns-cert-type $arg1\" is " +
+                                "invalid (want server or " +
+                                "client).",
+                        )
+                    }
+                    warnings += "Line $lineNo: legacy " +
+                        "ns-cert-type converted to " +
+                        "remote-cert-tls $value."
+                }
+                head == "tls-remote" -> {
+                    if (arg1.isEmpty()) {
+                        err(
+                            lineNo,
+                            "\"tls-remote\" needs a name.",
+                        )
+                    }
+                    warnings += "Line $lineNo: legacy " +
+                        "tls-remote converted to " +
+                        "verify-x509-name."
+                }
+                head == "verify-x509-name" -> {
+                    if (arg1.isEmpty()) {
+                        err(
+                            lineNo,
+                            "\"verify-x509-name\" needs a " +
+                                "name to verify.",
+                        )
+                    }
+                    val type = parts.getOrNull(2)?.lowercase()
+                    if (type != null && type !in setOf(
+                            "subject", "name", "name-prefix",
+                        )
+                    ) {
+                        err(
+                            lineNo,
+                            "\"verify-x509-name\" type " +
+                                "\"$type\" is invalid (want " +
+                                "subject, name or " +
+                                "name-prefix).",
+                        )
+                    }
+                }
+                head == "verify-hash" -> {
+                    val hex = arg1.replace(":", "")
+                    if (hex.isEmpty() ||
+                        hex.any {
+                            it !in '0'..'9' &&
+                                it.lowercaseChar() !in 'a'..'f'
+                        }
+                    ) {
+                        err(
+                            lineNo,
+                            "\"verify-hash\" needs a hex " +
+                                "certificate fingerprint.",
+                        )
+                    }
+                }
+                head == "tls-version-min" ||
+                    head == "tls-version-max" -> {
+                    val value = arg1.lowercase()
+                        .removeSuffix("or-highest")
+                        .trim()
+                    if (value !in setOf(
+                            "1.0", "1.1", "1.2", "1.3",
+                        )
+                    ) {
+                        err(
+                            lineNo,
+                            "\"$head $arg1\" is invalid " +
+                                "(want 1.0, 1.1, 1.2 or 1.3).",
+                        )
+                    }
+                    if (head == "tls-version-min") {
+                        tlsVersionMin = value
+                    } else {
+                        tlsVersionMax = value
+                    }
+                }
+                head == "tls-cipher" ||
+                    head == "tls-ciphersuites" -> {
+                    if (arg1.isEmpty() ||
+                        arg1.contains(' ') ||
+                        arg1.split(":").any { it.isBlank() }
+                    ) {
+                        err(
+                            lineNo,
+                            "\"$head\" needs a colon-" +
+                                "separated cipher list.",
+                        )
+                    }
+                }
+                head == "tls-cert-profile" -> {
+                    if (arg1.lowercase() !in setOf(
+                            "legacy", "preferred", "suiteb",
+                        )
+                    ) {
+                        err(
+                            lineNo,
+                            "\"tls-cert-profile $arg1\" " +
+                                "is invalid (want legacy, " +
+                                "preferred or suiteb).",
+                        )
+                    }
+                }
+                head == "key-direction" -> {
+                    if (arg1 !in setOf("0", "1")) {
+                        err(
+                            lineNo,
+                            "\"key-direction $arg1\" must " +
+                                "be 0 or 1.",
+                        )
+                    }
+                    keyDirection = arg1.toInt()
+                }
+                head in NUMERIC_RANGES -> {
+                    val range = NUMERIC_RANGES.getValue(head)
+                    val value = arg1.toLongOrNull()
+                    if (value == null ||
+                        value !in range.first.toLong()..
+                            range.last.toLong()
+                    ) {
+                        err(
+                            lineNo,
+                            "\"$head $arg1\" must be a " +
+                                "number in " +
+                                "${range.first}–${range.last}.",
+                        )
+                    }
+                }
+                head == "keepalive" -> {
+                    val a = arg1.toIntOrNull()
+                    val b = parts.getOrNull(2)?.toIntOrNull()
+                    if (a == null || b == null ||
+                        a < 0 || b < 0
+                    ) {
+                        err(
+                            lineNo,
+                            "\"keepalive\" wants two " +
+                                "numbers (ping ping-restart).",
+                        )
+                    }
+                }
+                head == "connect-retry" -> {
+                    if (arg1.toIntOrNull() == null) {
+                        err(
+                            lineNo,
+                            "\"connect-retry $arg1\" must " +
+                                "be a number of seconds.",
+                        )
+                    }
+                }
+                head == "resolv-retry" -> {
+                    if (!arg1.equals(
+                            "infinite", ignoreCase = true,
+                        ) && arg1.toIntOrNull() == null
+                    ) {
+                        err(
+                            lineNo,
+                            "\"resolv-retry $arg1\" must " +
+                                "be a number or infinite.",
+                        )
+                    }
+                }
             }
         }
         if (inBlock != null) {
-            throw ConfigException("Unclosed <$inBlock> block in config.")
+            throw ConfigException(
+                "Line $blockStart: unclosed <$inBlock> block " +
+                    "in config.",
+            )
         }
-        if (remotes.isEmpty()) {
+        if (sawSecretBlock) {
+            throw ConfigException(
+                "Static-key (<secret>) mode is not supported " +
+                    "by the OpenVPN3 core — use a TLS client " +
+                    "config.",
+            )
+        }
+        // Exactly one control-channel protection mode: the
+        // core runs tls-auth XOR tls-crypt XOR tls-crypt-v2,
+        // and a config naming two would fail there obscurely.
+        if (tlsModeLines.size > 1) {
+            val named = tlsModeLines.entries.joinToString(" and ") {
+                "\"${it.key}\" (line ${it.value})"
+            }
+            throw ConfigException(
+                "Config mixes $named — keep only one of " +
+                    "tls-auth / tls-crypt / tls-crypt-v2.",
+            )
+        }
+        val tlsMode = tlsModeLines.keys.firstOrNull() ?: "none"
+        for ((mode, count) in tlsBlockCounts) {
+            if (count > 1) {
+                throw ConfigException(
+                    "Config has $count <$mode> key blocks — " +
+                        "keep only one.",
+                )
+            }
+        }
+        for (mode in tlsInlineDirectives) {
+            if ((tlsBlockCounts[mode] ?: 0) == 0) {
+                throw ConfigException(
+                    "\"$mode [inline]\" has no matching " +
+                        "<$mode>…</$mode> key block in config.",
+                )
+            }
+        }
+        if (tlsDirectiveDirection != null &&
+            keyDirectionDirective != null &&
+            tlsDirectiveDirection != keyDirectionDirective
+        ) {
+            throw ConfigException(
+                "Conflicting key direction: \"tls-auth " +
+                    "[inline] $tlsDirectiveDirection\" vs " +
+                    "\"key-direction $keyDirectionDirective\" " +
+                    "— keep one value (client is usually 1).",
+            )
+        }
+        // Direction only means something for tls-auth; next
+        // to tls-crypt(-v2) or no tls mode it is stray and
+        // prepareForCore() drops it.
+        val effectiveKeyDirection = if (tlsMode == "tls-auth") {
+            tlsDirectiveDirection ?: keyDirectionDirective
+        } else {
+            null
+        }
+        if (rawRemotes.isEmpty()) {
             throw ConfigException(
                 "No \"remote host port\" line found in config.",
             )
         }
+        if (cipherName in UNSUPPORTED_CIPHERS &&
+            !hasDataCiphers
+        ) {
+            throw ConfigException(
+                "Line $cipherLine: \"cipher $cipherName\" is " +
+                    "a legacy cipher the OpenVPN3 core cannot " +
+                    "do (Blowfish/DES/RC2 era). Ask the " +
+                    "provider for an AES-GCM or AES-CBC " +
+                    "config — Nitrogen will not silently " +
+                    "swap ciphers.",
+            )
+        }
+        if (cipherName in UNSUPPORTED_CIPHERS &&
+            hasDataCiphers
+        ) {
+            warnings += "Line $cipherLine: dropped legacy " +
+                "cipher $cipherName (data-ciphers is used " +
+                "instead)."
+        }
+        if (tlsVersionMin.isNotEmpty() &&
+            tlsVersionMax.isNotEmpty() &&
+            tlsVersionMin > tlsVersionMax
+        ) {
+            throw ConfigException(
+                "\"tls-version-min $tlsVersionMin\" is above " +
+                    "\"tls-version-max $tlsVersionMax\" — no " +
+                    "TLS version can satisfy both.",
+            )
+        }
+        if (certPresent && !keyPresent && !pkcs12Present) {
+            throw ConfigException(
+                "Config has a client certificate (cert) but " +
+                    "no private key (key) — add the matching " +
+                    "<key>…</key> block or key file.",
+            )
+        }
+        if (keyPresent && !certPresent && !pkcs12Present) {
+            throw ConfigException(
+                "Config has a private key (key) but no " +
+                    "client certificate (cert) — add the " +
+                    "matching <cert>…</cert> block or cert " +
+                    "file.",
+            )
+        }
+        if (!caPresent && !pkcs12Present) {
+            warnings += "No CA certificate (<ca>) in config " +
+                "— the server certificate cannot be " +
+                "verified properly."
+        }
+        if (remoteCertTls == "client") {
+            warnings += "remote-cert-tls client is a " +
+                "server-side setting; a client normally " +
+                "wants remote-cert-tls server."
+        }
+        if (external.isNotEmpty() && !allowExternalFiles) {
+            val list = external.joinToString("; ") {
+                "line ${it.line}: \"${it.directive} " +
+                    "${it.fileName}\""
+            }
+            throw ConfigException(
+                "Config references file(s) that are not " +
+                    "inside the .ovpn: $list. Import the " +
+                    ".ovpn together with those files, or " +
+                    "inline each as <directive>…</directive> " +
+                    "in the config.",
+            )
+        }
         val effectiveProto = when {
-            remotes.first().proto.isNotEmpty() -> remotes.first().proto
+            remotes.first().proto.isNotEmpty() ->
+                remotes.first().proto
             proto.isNotEmpty() -> proto
             else -> "udp"
         }.let { if (it.startsWith("tcp")) "tcp" else "udp" }
@@ -251,126 +1390,806 @@ object OpenVpnConfig {
                     "the config from your provider.",
             )
         }
+        if (mode != OvpnMode.DIRECT) {
+            if (remotes.none { it.proto == "tcp" }) {
+                throw ConfigException(
+                    "Proxy / payload / SNI modes need an OpenVPN " +
+                        "TCP config (proto tcp-client). This " +
+                        "config is UDP — use Direct mode, or get " +
+                        "the TCP version of the config from your " +
+                        "provider.",
+                )
+            }
+            if (remotes.any { it.proto != "tcp" }) {
+                warn(
+                    "UDP remotes are skipped in proxy/payload/" +
+                        "SNI mode; only TCP remotes are tried.",
+                )
+            }
+            if (remoteRandomHostname) {
+                warn(
+                    "remote-random-hostname is not applied in " +
+                        "proxy mode (the proxy must resolve the " +
+                        "real server name).",
+                )
+            }
+        }
         return Parsed(
             remotes = remotes,
-            proto = effectiveProto,
+            proto = remotes.first().proto,
             needsAuthUserPass = needsAuth,
             inlineUsername = inlineUser,
             inlinePassword = inlinePass,
             hasInlineCa = hasCa,
             devType = devType,
+            authUserPassFile = authFile,
+            hasInlineAuth = hasInlineAuth,
+            hasClientCert = certPresent && keyPresent,
+            hasPkcs12 = pkcs12Present,
+            needsKeyPassword = keyEncrypted || hasAskpass,
+            askpassFile = askpassFile,
+            hasAskpass = hasAskpass,
+            authNoCache = authNoCache,
+            staticChallenge = staticChallenge,
+            keyDirection = effectiveKeyDirection,
+            tlsMode = tlsMode,
+            hasAuthToken = hasAuthToken,
+            remoteRandom = remoteRandom,
+            remoteRandomHostname = remoteRandomHostname,
+            configDns = configDns,
+            searchDomains = searchDomains,
+            blockOutsideDns = blockOutsideDns,
+            externalFiles = external,
+            warnings = warnings,
         )
     }
 
-    private fun parseRemote(line: String): Remote? {
-        val parts = splitDirective(line)
-        if (parts.firstOrNull()?.lowercase() != "remote") return null
-        val host = parts.getOrNull(1) ?: return null
-        val port = parts.getOrNull(2)?.toIntOrNull() ?: 1194
-        if (port !in 1..65535) return null
-        val proto = parts.getOrNull(3)?.lowercase().orEmpty()
-        return Remote(host, port, proto)
-    }
-
-    /** Split honoring simple quotes, like OpenVPN's own parser. */
-    private fun splitDirective(line: String): List<String> {
-        val out = mutableListOf<String>()
-        val current = StringBuilder()
-        var quote: Char? = null
-        for (c in line) {
-            when {
-                quote != null -> {
-                    if (c == quote) quote = null else current.append(c)
-                }
-                c == '"' || c == '\'' -> quote = c
-                c == ' ' || c == '\t' -> {
-                    if (current.isNotEmpty()) {
-                        out += current.toString()
-                        current.clear()
-                    }
-                }
-                else -> current.append(c)
-            }
-        }
-        if (current.isNotEmpty()) out += current.toString()
-        return out
-    }
+    /** Result of inlining companion files into a config. The
+     *  key passphrase is returned separately — it must go to
+     *  the core API / encrypted profile field, never into
+     *  config text or logs. */
+    data class Resolved(
+        val config: String,
+        val keyPassword: String = "",
+    )
 
     /**
-     * Config text handed to the core. Direct mode: user config with
-     * proxy directives stripped (the relay owns proxying) and
-     * auth-user-pass normalized. Relay modes: single loopback remote
-     * over TCP, <connection> blocks removed.
+     * Inline external file references using companion file
+     * contents keyed by file name (exact, path, or basename,
+     * case-insensitive basename as a last resort — providers
+     * ship `CA.crt` referenced as `ca.crt` on Windows).
+     * Handles ca/cert/key/extra-certs/crl-verify/dh,
+     * tls-auth (+direction), tls-crypt(-v2), pkcs12 (binary
+     * DER becomes base64), auth-user-pass file (becomes an
+     * inline block) and askpass file (passphrase returned in
+     * [Resolved.keyPassword], directive removed).
+     * Throws one error naming every missing file.
      */
-    fun prepareForCore(
-        profile: TunnelProfile,
-        relayPort: Int?,
-    ): String {
+    fun resolveExternalFiles(
+        text: String,
+        files: Map<String, ByteArray>,
+    ): Resolved {
+        fun lookup(name: String): ByteArray? {
+            files[name]?.let { return it }
+            val base = name.replace('\\', '/')
+                .substringAfterLast('/')
+            for ((key, value) in files) {
+                val keyBase = key.replace('\\', '/')
+                    .substringAfterLast('/')
+                if (keyBase == base) return value
+            }
+            for ((key, value) in files) {
+                val keyBase = key.replace('\\', '/')
+                    .substringAfterLast('/')
+                if (keyBase.equals(base, ignoreCase = true)) {
+                    return value
+                }
+            }
+            return null
+        }
+
+        val missing = mutableListOf<ExternalFile>()
+        var keyPassword = ""
         val out = StringBuilder()
         var inBlock: String? = null
-        var skipBlock = false
-        var sawAuthDirective = false
-        var sawInlineAuth = false
-        for (raw in profile.ovpnConfig.lines()) {
+        var hasKeyDirection = false
+        val cleanText = text.removePrefix("\uFEFF")
+        // A tls-auth direction becomes key-direction; do not
+        // emit a second one if the config already sets it.
+        hasKeyDirection = cleanText.lineSequence().any {
+            val t = it.trim().removePrefix("--").lowercase()
+            t.startsWith("key-direction ") ||
+                t.startsWith("key-direction\t")
+        }
+        for ((index, raw) in cleanText.lines().withIndex()) {
+            val lineNo = index + 1
             val line = raw.trim()
             if (inBlock != null) {
-                if (line.equals("</$inBlock>", ignoreCase = true)) {
-                    if (!skipBlock) out.appendLine(raw)
+                out.appendLine(raw)
+                if (line.equals(
+                        "</$inBlock>", ignoreCase = true,
+                    )
+                ) {
                     inBlock = null
-                    skipBlock = false
-                } else if (!skipBlock) {
-                    out.appendLine(raw)
                 }
                 continue
             }
             if (line.startsWith("<") && line.endsWith(">") &&
                 !line.startsWith("</")
             ) {
-                val tag = line.drop(1).dropLast(1).trim().lowercase()
+                val tag = line.drop(1).dropLast(1).trim()
+                    .lowercase()
+                if (tag in INLINE_BLOCKS) inBlock = tag
+                out.appendLine(raw)
+                continue
+            }
+            val clean = stripComment(line).trim()
+            if (clean.isEmpty() || clean.startsWith("#") ||
+                clean.startsWith(";")
+            ) {
+                out.appendLine(raw)
+                continue
+            }
+            val parts = splitDirective(clean, lineNo)
+            val head = directiveHead(parts)
+            val arg1 = parts.getOrNull(1).orEmpty()
+            val isFileRef = (head in FILE_DIRECTIVES ||
+                head == "auth-user-pass" || head == "askpass") &&
+                arg1.isNotEmpty() && arg1 != "[inline]"
+            if (!isFileRef) {
+                out.appendLine(raw)
+                continue
+            }
+            val content = lookup(arg1)
+            if (content == null) {
+                if (head == "auth-user-pass" ||
+                    head == "askpass"
+                ) {
+                    // Credentials/passphrase can be typed in
+                    // the app instead; keep the bare directive
+                    // form the parser already accepts.
+                    out.appendLine(
+                        if (head == "auth-user-pass") {
+                            "auth-user-pass"
+                        } else {
+                            raw
+                        },
+                    )
+                } else {
+                    missing += ExternalFile(head, arg1, lineNo)
+                    out.appendLine(raw)
+                }
+                continue
+            }
+            when (head) {
+                "auth-user-pass" -> {
+                    val credLines = content
+                        .toString(Charsets.UTF_8)
+                        .lines()
+                        .map { it.trimEnd('\r') }
+                        .dropLastWhile { it.isBlank() }
+                    out.appendLine("<auth-user-pass>")
+                    credLines.take(2).forEach {
+                        out.appendLine(it)
+                    }
+                    out.appendLine("</auth-user-pass>")
+                }
+                "askpass" -> {
+                    keyPassword = content
+                        .toString(Charsets.UTF_8)
+                        .lineSequence().firstOrNull()
+                        ?.trimEnd('\r').orEmpty()
+                    // Directive dropped: passphrase travels
+                    // via the core API, not the config.
+                }
+                "pkcs12" -> {
+                    val asText = content
+                        .toString(Charsets.UTF_8).trim()
+                    val compact = asText.replace(
+                        Regex("\\s"), "",
+                    )
+                    val looksBase64 = compact.length >= 64 &&
+                        compact.all {
+                            it.isLetterOrDigit() ||
+                                it in "+/="
+                        } && runCatching {
+                            java.util.Base64.getMimeDecoder()
+                                .decode(compact)
+                        }.isSuccess
+                    val encoded = if (looksBase64) {
+                        compact
+                    } else {
+                        java.util.Base64.getMimeEncoder(
+                            64, "\n".toByteArray(),
+                        ).encodeToString(content)
+                    }
+                    out.appendLine("<pkcs12>")
+                    out.appendLine(encoded)
+                    out.appendLine("</pkcs12>")
+                }
+                else -> {
+                    val body = content
+                        .toString(Charsets.UTF_8).trim()
+                    out.appendLine("<$head>")
+                    out.appendLine(body)
+                    out.appendLine("</$head>")
+                    if (head == "tls-auth") {
+                        val dir = parts.getOrNull(2)
+                        if (dir in setOf("0", "1") &&
+                            !hasKeyDirection
+                        ) {
+                            out.appendLine("key-direction $dir")
+                            hasKeyDirection = true
+                        }
+                    }
+                }
+            }
+        }
+        if (missing.isNotEmpty()) {
+            val list = missing.joinToString("; ") {
+                "line ${it.line}: \"${it.directive} " +
+                    "${it.fileName}\""
+            }
+            throw ConfigException(
+                "Missing companion file(s) for this config: " +
+                    "$list. Import them together with the " +
+                    ".ovpn.",
+            )
+        }
+        val resolved = out.toString()
+        // Validate the merged result before anyone saves it.
+        parse(resolved)
+        return Resolved(resolved, keyPassword)
+    }
+
+    private fun directiveHead(parts: List<String>): String =
+        parts.firstOrNull()?.removePrefix("--")
+            ?.lowercase().orEmpty()
+
+    private fun parseRemote(
+        parts: List<String>,
+        lineNo: Int,
+    ): Remote {
+        fun err(msg: String): Nothing =
+            throw ConfigException("Line $lineNo: $msg")
+        val host = parts.getOrNull(1)
+            ?: err(
+                "\"remote\" needs a host (want: remote " +
+                    "host port [proto]).",
+            )
+        val portText = parts.getOrNull(2)
+        val port = when {
+            portText == null -> 1194
+            portText.toIntOrNull() != null ->
+                portText.toInt()
+            else -> err(
+                "\"remote $host $portText\" — port must " +
+                    "be a number.",
+            )
+        }
+        if (port !in 1..65535) {
+            err("\"remote\" port $port is out of range.")
+        }
+        val proto = parts.getOrNull(3)?.lowercase().orEmpty()
+        if (proto.isNotEmpty() && proto !in PROTOS) {
+            err(
+                "\"remote\" protocol \"$proto\" is invalid " +
+                    "(want udp or tcp-client).",
+            )
+        }
+        if (parts.size > 4) {
+            err(
+                "\"remote\" has extra arguments (want: " +
+                    "remote host port [proto]).",
+            )
+        }
+        return Remote(host, port, proto)
+    }
+
+    /** Cut a trailing ` #…` / ` ;…` comment outside quotes.
+     *  OpenVPN only allows whole-line comments, but provider
+     *  configs carry trailing ones and the core rejects them. */
+    private fun stripComment(line: String): String {
+        var quote: Char? = null
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            when {
+                quote != null -> {
+                    if (c == '\\' && quote == '"') i++
+                    else if (c == quote) quote = null
+                }
+                c == '"' || c == '\'' -> quote = c
+                (c == '#' || c == ';') && i > 0 &&
+                    (line[i - 1] == ' ' || line[i - 1] == '\t') ->
+                    return line.substring(0, i)
+            }
+            i++
+        }
+        return line
+    }
+
+    /** Split honoring quotes and backslash escapes, like
+     *  OpenVPN's own parser. Windows paths keep their
+     *  backslashes unless they escape a quote/backslash. */
+    private fun splitDirective(
+        line: String,
+        lineNo: Int = 0,
+    ): List<String> {
+        val out = mutableListOf<String>()
+        val current = StringBuilder()
+        var quote: Char? = null
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            when {
+                quote != null -> when {
+                    c == '\\' && i + 1 < line.length &&
+                        (line[i + 1] == quote ||
+                            line[i + 1] == '\\') -> {
+                        current.append(line[i + 1]); i++
+                    }
+                    c == quote -> quote = null
+                    else -> current.append(c)
+                }
+                c == '"' || c == '\'' -> quote = c
+                c == '\\' && i + 1 < line.length &&
+                    (line[i + 1] == ' ' || line[i + 1] == '\t') -> {
+                    current.append(line[i + 1]); i++
+                }
+                c == ' ' || c == '\t' -> {
+                    if (current.isNotEmpty()) {
+                        out += current.toString(); current.clear()
+                    }
+                }
+                else -> current.append(c)
+            }
+            i++
+        }
+        if (quote != null && lineNo > 0) {
+            throw ConfigException(
+                "Line $lineNo: unclosed quote in directive.",
+            )
+        }
+        if (current.isNotEmpty()) out += current.toString()
+        return out
+    }
+
+    /** key-direction value: only 0 or 1 exist. */
+    private fun parseKeyDirection(
+        value: String?,
+        where: String,
+    ): Int {
+        val direction = value?.toIntOrNull()
+        if (direction != 0 && direction != 1) {
+            throw ConfigException(
+                "$where must be 0 or 1 (client is usually 1, " +
+                    "server 0).",
+            )
+        }
+        return direction
+    }
+
+    /**
+     * Validate the argument tail of a tls-auth / tls-crypt /
+     * tls-crypt-v2 directive and return its key direction.
+     * Only tls-auth takes a direction ("tls-auth key 1");
+     * tls-crypt and tls-crypt-v2 keys are directionless, so
+     * a direction there is a config error, not a hint.
+     */
+    private fun validateTlsDirectiveArgs(
+        head: String,
+        parts: List<String>,
+        where: String,
+    ): Int? {
+        if (parts.size > 3) {
+            throw ConfigException(
+                "$where: too many arguments for \"$head\".",
+            )
+        }
+        val directionArg = parts.getOrNull(2) ?: return null
+        if (head != "tls-auth") {
+            throw ConfigException(
+                "$where: \"$head\" takes no key-direction " +
+                    "(only tls-auth does) — remove the " +
+                    "direction value.",
+            )
+        }
+        return parseKeyDirection(
+            directionArg, "$where: tls-auth key direction",
+        )
+    }
+
+    /**
+     * Shape-check an inline tls key block so a truncated or
+     * wrong-kind key fails at import with a named fix instead
+     * of inside the core. tls-auth / tls-crypt keys are
+     * OpenVPN static keys: 2048 bits = 512 hex digits,
+     * usually wrapped in BEGIN/END Static key V1 lines.
+     * tls-crypt-v2 client keys are wrapped keys: base64
+     * under a tls-crypt-v2 client key header. A missing
+     * header is accepted here and added by prepareForCore().
+     * Key material itself is never echoed in an error.
+     */
+    private fun validateTlsKeyBlock(
+        tag: String,
+        blockLines: List<String>,
+        startLine: Int,
+    ) {
+        val lines = blockLines.map { it.trim() }.filter {
+            it.isNotEmpty() && !it.startsWith("#") &&
+                !it.startsWith(";")
+        }
+        if (lines.isEmpty()) {
+            throw ConfigException(
+                "Line $startLine: <$tag> key block is empty.",
+            )
+        }
+        val hasStaticHeader = lines.any {
+            it.equals(STATIC_KEY_BEGIN, ignoreCase = true)
+        }
+        val hasV2Header = lines.any {
+            it.equals(TLS_CRYPT_V2_BEGIN, ignoreCase = true)
+        }
+        val body = lines.filter {
+            !it.startsWith("-----BEGIN") &&
+                !it.startsWith("-----END")
+        }
+        if (tag == "tls-crypt-v2") {
+            if (hasStaticHeader) {
+                throw ConfigException(
+                    "Line $startLine: <tls-crypt-v2> holds a " +
+                        "static key (tls-auth / tls-crypt " +
+                        "format), not a tls-crypt-v2 client " +
+                        "key — check which mode the server " +
+                        "expects.",
+                )
+            }
+            val base64 = body.joinToString("")
+            if (base64.length < 64 ||
+                !base64.all {
+                    it.isLetterOrDigit() || it == '+' ||
+                        it == '/' || it == '='
+                }
+            ) {
+                throw ConfigException(
+                    "Line $startLine: <tls-crypt-v2> client " +
+                        "key looks truncated or corrupt — " +
+                        "re-export the config from the provider.",
+                )
+            }
+            return
+        }
+        if (hasV2Header) {
+            throw ConfigException(
+                "Line $startLine: <$tag> holds a tls-crypt-v2 " +
+                    "client key, not a static key — use " +
+                    "<tls-crypt-v2>…</tls-crypt-v2> if the " +
+                    "server expects tls-crypt-v2.",
+            )
+        }
+        val hex = body.joinToString("")
+        if (!hex.all {
+                it.isDigit() || it.lowercaseChar() in 'a'..'f'
+            }
+        ) {
+            throw ConfigException(
+                "Line $startLine: <$tag> key is not a valid " +
+                    "OpenVPN static key (expected hex) — " +
+                    "re-export the config from the provider.",
+            )
+        }
+        if (hex.length != 512) {
+            throw ConfigException(
+                "Line $startLine: <$tag> static key has " +
+                    "${hex.length} hex digits, expected 512 " +
+                    "(2048-bit key) — it looks truncated.",
+            )
+        }
+    }
+
+
+    /** Platform/file directives the Android core cannot use;
+     *  dropping them is safe and stops "unknown option"
+     *  eval failures on Windows/desktop provider configs. */
+    private val DROP_FOR_CORE = setOf(
+        "http-proxy", "http-proxy-option", "socks-proxy",
+        "http-proxy-retry", "persist-tun", "persist-key",
+        "disable-occ", "fast-io", "block-outside-dns",
+        "register-dns", "tap-sleep", "route-method",
+        "ip-win32", "win-sys", "dhcp-renew", "dhcp-release",
+        "pause-exit", "exit-event-name", "allow-nonadmin",
+        "user", "group", "chroot", "cd", "daemon", "log",
+        "log-append", "status", "writepid", "nice", "renice",
+        "service", "show-net-up", "show-valid-subnets",
+        "show-gateway", "show-dhcp-options", "show-adapters",
+        "show-tls", "up-delay", "local", "lport", "topology",
+        "push", "auth-user-pass-optional",
+    )
+
+    /**
+     * Config text handed to the core. Direct mode: user config
+     * with proxy/platform directives stripped (the relay owns
+     * proxying) and auth normalized. Relay modes: single
+     * loopback remote over TCP, <connection> blocks removed.
+     * Legacy ns-cert-type/tls-remote are converted, unsupported
+     * ciphers are dropped from lists (parse already refused a
+     * config whose only cipher is legacy), askpass is removed
+     * (passphrase goes via the core API). Throws
+     * [ConfigException] with the same clear errors as [parse],
+     * so a config that bypassed UI validation still fails
+     * plainly instead of inside the core.
+     */
+    fun prepareForCore(
+        profile: TunnelProfile,
+        relayPort: Int?,
+    ): String {
+        val parsed = parse(profile.ovpnConfig)
+        // Defense in depth: parse() gates import/connect, but
+        // the core must never receive a config shape it dies
+        // on obscurely (secret static-key mode, mixed tls
+        // modes, external tls key file) even if a caller
+        // skipped parse(). Light top-level scan only; full
+        // validation stays in parse().
+        var scanBlock: String? = null
+        val scanTlsModes = linkedSetOf<String>()
+        var scanDirectiveDirection: Int? = null
+        for (raw in profile.ovpnConfig.lines()) {
+            val line = raw.trim()
+            if (scanBlock != null) {
+                if (line.equals(
+                        "</$scanBlock>", ignoreCase = true,
+                    )
+                ) {
+                    scanBlock = null
+                } else if (scanBlock == "connection") {
+                    val innerHead = splitDirective(line)
+                        .firstOrNull()?.lowercase().orEmpty()
+                    if (innerHead == "secret") {
+                        throw secretUnsupported("<connection>")
+                    }
+                }
+                continue
+            }
+            if (line.startsWith("<") && line.endsWith(">") &&
+                !line.startsWith("</")
+            ) {
+                val tag = line.drop(1).dropLast(1)
+                    .trim().lowercase()
+                if (tag == "secret") {
+                    throw secretUnsupported("Config")
+                }
                 if (tag in INLINE_BLOCKS) {
-                    inBlock = tag
-                    // Relay pins one remote; connection blocks and
-                    // inline creds (we provide creds via API) go.
-                    if (tag == "auth-user-pass") sawInlineAuth = true
-                    skipBlock = relayPort != null && tag == "connection" ||
-                        tag == "auth-user-pass"
-                    if (!skipBlock) out.appendLine(raw)
+                    scanBlock = tag
+                    if (tag in TLS_MODES) scanTlsModes += tag
                     continue
                 }
             }
-            val head = splitDirective(line).firstOrNull()
-                ?.lowercase().orEmpty()
+            val parts = splitDirective(line)
+            val head = parts.firstOrNull()?.lowercase().orEmpty()
             when {
-                head == "http-proxy" || head == "http-proxy-option" ||
-                    head == "socks-proxy" || head == "http-proxy-retry" ->
-                    Unit // relay owns proxying; core dials loopback
+                head == "secret" ->
+                    throw secretUnsupported("Config")
+                head == "tls-crypt-v2-verify" ->
+                    throw ConfigException(
+                        "\"tls-crypt-v2-verify\" is a " +
+                            "server-only directive — remove " +
+                            "it from the client config.",
+                    )
+                head in TLS_MODES -> {
+                    scanTlsModes += head
+                    val arg = parts.getOrNull(1)
+                    if (arg != "[inline]") {
+                        throw ConfigException(
+                            "\"$head\" points to an " +
+                                "external key file — inline " +
+                                "the key as <$head>…</$head>.",
+                        )
+                    }
+                    if (head == "tls-auth") {
+                        scanDirectiveDirection =
+                            parts.getOrNull(2)?.toIntOrNull()
+                    }
+                }
+            }
+        }
+        if (scanTlsModes.size > 1) {
+            throw ConfigException(
+                "Config mixes " +
+                    scanTlsModes.joinToString(" and ") {
+                        "\"$it\""
+                    } +
+                    " — keep only one of tls-auth / " +
+                    "tls-crypt / tls-crypt-v2.",
+            )
+        }
+        val tlsMode = scanTlsModes.firstOrNull() ?: "none"
+
+        val out = StringBuilder()
+        var inBlock: String? = null
+        var skipBlock = false
+        var blockOpenRaw = ""
+        var blockBuffer = mutableListOf<String>()
+        var sawAuthDirective = false
+        var sawInlineAuth = false
+        var sawRemoteCertTls = false
+        // Pre-scan: conversions must not duplicate a directive
+        // the config already carries in modern form.
+        val heads = profile.ovpnConfig.lineSequence()
+            .map { it.trim().removePrefix("--").lowercase() }
+            .map {
+                it.substringBefore(' ').substringBefore('\t')
+            }
+            .toSet()
+        val hasRemoteCertTls = "remote-cert-tls" in heads
+        val hasVerifyX509 = "verify-x509-name" in heads
+        for (raw in profile.ovpnConfig
+            .removePrefix("\uFEFF").lines()) {
+            val line = raw.trim()
+            if (inBlock != null) {
+                if (line.equals("</$inBlock>", ignoreCase = true)) {
+                    if (!skipBlock) {
+                        out.appendLine(blockOpenRaw)
+                        // A headerless inline tls key (bare
+                        // hex / base64) is wrapped in the
+                        // header the core's key parser wants;
+                        // a key that already carries its
+                        // header passes through byte-identical.
+                        val needsWrap = inBlock in TLS_MODES &&
+                            blockBuffer.none {
+                                it.trim().startsWith(
+                                    "-----BEGIN",
+                                    ignoreCase = true,
+                                )
+                            }
+                        if (needsWrap) {
+                            out.appendLine(
+                                if (inBlock == "tls-crypt-v2") {
+                                    TLS_CRYPT_V2_BEGIN
+                                } else {
+                                    STATIC_KEY_BEGIN
+                                },
+                            )
+                        }
+                        for (buffered in blockBuffer) {
+                            // auth-token inside a kept
+                            // <connection> is push-only too.
+                            if (inBlock == "connection" &&
+                                splitDirective(buffered.trim())
+                                    .firstOrNull()
+                                    ?.lowercase() in
+                                    AUTH_TOKEN_DIRECTIVES
+                            ) {
+                                continue
+                            }
+                            out.appendLine(buffered)
+                        }
+                        if (needsWrap) {
+                            out.appendLine(
+                                if (inBlock == "tls-crypt-v2") {
+                                    TLS_CRYPT_V2_END
+                                } else {
+                                    STATIC_KEY_END
+                                },
+                            )
+                        }
+                        out.appendLine(raw)
+                    }
+                    inBlock = null
+                    skipBlock = false
+                    blockBuffer = mutableListOf()
+                } else {
+                    blockBuffer += raw
+                }
+                continue
+            }
+            if (line.startsWith("<") && line.endsWith(">") &&
+                !line.startsWith("</")
+            ) {
+                val tag = line.drop(1).dropLast(1).trim()
+                    .lowercase()
+                if (tag in INLINE_BLOCKS) {
+                    inBlock = tag
+                    // Relay pins one remote; connection blocks
+                    // and inline creds (provided via API) go.
+                    if (tag == "auth-user-pass") {
+                        sawInlineAuth = true
+                    }
+                    skipBlock = relayPort != null &&
+                        tag == "connection" ||
+                        tag == "auth-user-pass"
+                    continue
+                }
+            }
+            if (line.isEmpty() || line.startsWith("#") ||
+                line.startsWith(";")
+            ) {
+                out.appendLine(raw)
+                continue
+            }
+            val clean = stripComment(line).trim()
+            val parts = splitDirective(clean)
+            val head = directiveHead(parts)
+            val arg1 = parts.getOrNull(1).orEmpty()
+            when {
+                head in DROP_FOR_CORE -> Unit
+                head == "askpass" -> Unit // via core API
                 relayPort != null && (head == "remote" ||
                     head == "proto" || head == "remote-random" ||
                     head == "remote-random-hostname") -> Unit
-                head == "persist-tun" -> Unit
-                // Proven path: the config's own compress/comp-lzo
-                // and cipher stay exactly as shipped — stripping
-                // compression broke servers that frame with it.
-                // Only directives the core rejects are dropped.
-                head == "disable-occ" || head == "fast-io" ||
-                    head == "persist-key" -> Unit
-                relayPort != null && head == "explicit-exit-notify" -> Unit
+                // Proven path: the config's own compress/
+                // comp-lzo and supported cipher stay exactly
+                // as shipped — stripping compression broke
+                // servers that frame with it.
+                head == "explicit-exit-notify" &&
+                    (relayPort != null || parsed.isTcp) -> Unit
                 head == "auth-user-pass" -> {
                     sawAuthDirective = true
                     out.appendLine("auth-user-pass")
                 }
-                else -> out.appendLine(raw)
+                head == "ns-cert-type" -> {
+                    if (!hasRemoteCertTls &&
+                        !sawRemoteCertTls
+                    ) {
+                        sawRemoteCertTls = true
+                        out.appendLine(
+                            "remote-cert-tls " +
+                                arg1.lowercase(),
+                        )
+                    }
+                }
+                head == "tls-remote" -> {
+                    if (!hasVerifyX509) {
+                        val escaped = arg1
+                            .replace("\\", "\\\\")
+                            .replace("\"", "\\\"")
+                        out.appendLine(
+                            "verify-x509-name " +
+                                "\"$escaped\" name",
+                        )
+                    }
+                }
+                head == "cipher" &&
+                    arg1.uppercase() in UNSUPPORTED_CIPHERS ->
+                    Unit // parse warned; data-ciphers carries
+                head == "data-ciphers" -> {
+                    val kept = arg1.split(":")
+                        .map { it.trim().uppercase() }
+                        .filter { isSupportedCipher(it) }
+                    out.appendLine(
+                        "data-ciphers " +
+                            kept.joinToString(":"),
+                    )
+                }
+                head == "data-ciphers-fallback" &&
+                    !isSupportedCipher(arg1) -> Unit
+                else -> out.appendLine(
+                    // Normalize a leading -- so the core sees
+                    // the plain directive form.
+                    if (line.startsWith("--")) {
+                        line.removePrefix("--")
+                    } else {
+                        raw
+                    },
+                )
             }
+        }
+        // Unclosed block (parse() refuses it earlier): emit
+        // what was buffered so the core error names the real
+        // config instead of a silently truncated one.
+        if (inBlock != null && !skipBlock) {
+            out.appendLine(blockOpenRaw)
+            for (buffered in blockBuffer) out.appendLine(buffered)
         }
         if (relayPort != null) {
             out.appendLine("proto tcp-client")
             out.appendLine("remote 127.0.0.1 $relayPort")
         }
-        // Inline <auth-user-pass> creds are provided through the API
-        // instead; the directive itself must remain or the core
-        // treats the profile as certificate-only autologin. Same
-        // when the user typed credentials for a config that omitted
-        // the directive.
+        // Inline <auth-user-pass> creds are provided through
+        // the API instead; the directive itself must remain or
+        // the core treats the profile as certificate-only
+        // autologin. Same when the user typed credentials for
+        // a config that omitted the directive.
         if (!sawAuthDirective &&
             (sawInlineAuth || profile.ovpnUsername.isNotEmpty() ||
                 profile.ovpnPassword.isNotEmpty())
@@ -378,75 +2197,132 @@ object OpenVpnConfig {
             out.appendLine("auth-user-pass")
         }
         // Cipher proven path: a config that names data-ciphers
-        // is left untouched. A legacy `cipher X` config gets X
-        // first in data-ciphers + as fallback, so NCP negotiation
-        // can never strand it on a cipher the server rejects.
-        // No cipher at all: GCM first, CBC tail for old servers.
-        val configCipher = profile.ovpnConfig.lineSequence()
-            .map { it.trim() }
-            .firstOrNull {
-                it.lowercase().startsWith("cipher ") ||
-                    it.lowercase().startsWith("cipher\t")
+        // is left with its own list (sanitized above). A legacy
+        // `cipher X` config gets X first in data-ciphers + as
+        // fallback, so NCP negotiation can never strand it on
+        // a cipher the server rejects. `cipher none` is left
+        // alone — appending AES would break a no-encryption
+        // server. No cipher at all: GCM first, CBC tail.
+        var configCipher: String? = null
+        var hasDataCiphers = false
+        var cipherScanBlock: String? = null
+        for (raw in profile.ovpnConfig.lines()) {
+            val t = raw.trim()
+            if (cipherScanBlock != null) {
+                if (t.equals("</$cipherScanBlock>", true)) {
+                    cipherScanBlock = null
+                }
+                continue
             }
-            ?.let { splitDirective(it).getOrNull(1) }
-            ?.uppercase()
-            ?.takeIf { it.isNotEmpty() && it != "NONE" }
-        val hasDataCiphers = profile.ovpnConfig.lineSequence().any {
-            it.trim().lowercase().startsWith("data-ciphers")
+            if (t.startsWith("<") && t.endsWith(">") &&
+                !t.startsWith("</")
+            ) {
+                val tag = t.drop(1).dropLast(1).trim()
+                    .lowercase()
+                if (tag in INLINE_BLOCKS) cipherScanBlock = tag
+                continue
+            }
+            val p = splitDirective(stripComment(t).trim())
+            when (directiveHead(p)) {
+                // Last cipher line wins, like OpenVPN.
+                "cipher" -> configCipher =
+                    p.getOrNull(1)?.uppercase()
+                "data-ciphers" -> hasDataCiphers = true
+            }
         }
-        if (!hasDataCiphers) {
-            if (configCipher != null) {
+        if (!hasDataCiphers && configCipher != "NONE") {
+            val usable = configCipher
+                ?.takeIf { isSupportedCipher(it) }
+            if (usable != null) {
                 val rest = listOf(
                     "AES-256-GCM", "AES-128-GCM",
                     "AES-256-CBC", "AES-128-CBC",
-                ).filter { it != configCipher }
+                ).filter { it != usable }
                 out.appendLine(
                     "data-ciphers " +
-                        (listOf(configCipher) + rest)
+                        (listOf(usable) + rest)
                             .joinToString(":"),
                 )
                 out.appendLine(
-                    "data-ciphers-fallback $configCipher",
+                    "data-ciphers-fallback $usable",
                 )
             } else {
                 out.appendLine(
-                    "data-ciphers AES-256-GCM:AES-128-GCM:" +
-                        "AES-256-CBC:AES-128-CBC",
+                    "data-ciphers AES-256-GCM:AES-128-GCM:AES-256-CBC:AES-128-CBC",
                 )
                 out.appendLine("data-ciphers-fallback AES-128-CBC")
             }
         }
-        // Android TUN is always tun; keep the core from asking for tap.
-        if (!profile.ovpnConfig.lineSequence().any {
-                it.trim().lowercase().startsWith("dev ")
-            }
-        ) {
+        // Android TUN is always tun; keep the core from asking
+        // for tap.
+        if ("dev" !in heads) {
             out.appendLine("dev tun")
         }
-        // Auth-only config (no client cert): without this the
-        // core assumes External PKI and fails with "Missing
-        // External PKI alias" (Md device test v0.8.48).
-        if (!hasClientCert(profile.ovpnConfig)) {
+        // Auth-only config (no client cert/pkcs12): without
+        // this the core assumes External PKI and fails with
+        // "Missing External PKI alias" (Md device test
+        // v0.8.48). A pkcs12 bundle IS a client cert — it
+        // must not be disabled here.
+        if (!parsed.hasClientCert && !parsed.hasPkcs12) {
             out.appendLine("setenv CLIENT_CERT 0")
         }
-        if (profile.ovpnMtu in 576..1500) {
+        if (profile.ovpnMtu > 0) {
             out.appendLine("tun-mtu ${profile.ovpnMtu}")
         }
         return out.toString()
     }
 
-    /** True when config itself asks for compression framing. */
-    fun hasCompression(text: String): Boolean =
-        text.lineSequence().any {
-            val head = it.trim().lowercase()
-                .substringBefore(' ').substringBefore('\t')
-            head == "compress" || head == "comp-lzo"
+    /** True when config itself asks for compression framing.
+     *  `comp-lzo no` is explicitly no framing. */
+    fun hasCompression(text: String): Boolean {
+        var inBlock: String? = null
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (inBlock != null) {
+                if (line.equals("</$inBlock>", true)) {
+                    inBlock = null
+                }
+                continue
+            }
+            if (line.startsWith("<") && line.endsWith(">") &&
+                !line.startsWith("</")
+            ) {
+                val tag = line.drop(1).dropLast(1).trim()
+                    .lowercase()
+                if (tag in INLINE_BLOCKS) inBlock = tag
+                continue
+            }
+            val parts = splitDirective(
+                stripComment(line).trim(),
+            )
+            when (directiveHead(parts)) {
+                "compress" -> return true
+                "comp-lzo" -> {
+                    val arg = parts.getOrNull(1)
+                        ?.lowercase().orEmpty()
+                    if (arg != "no") return true
+                }
+            }
         }
+        return false
+    }
 
-    /** True when config carries inline client cert+key. */
+    /** True when config carries a client cert+key or a
+     *  PKCS#12 bundle (inline or [inline]-referenced). */
+    fun compressionMode(text: String): String =
+        if (hasCompression(text)) "yes" else "asym"
+
     fun hasClientCert(text: String): Boolean =
-        text.contains("<cert>", ignoreCase = true) &&
-            text.contains("<key>", ignoreCase = true)
+        runCatching {
+            val parsed = parse(
+                text, allowExternalFiles = true,
+            )
+            parsed.hasClientCert || parsed.hasPkcs12
+        }.getOrElse {
+            (text.contains("<cert>", ignoreCase = true) &&
+                text.contains("<key>", ignoreCase = true)) ||
+                text.contains("<pkcs12>", ignoreCase = true)
+        }
 
     /** Split markers become sentinels the relay sends in parts. */
     const val SPLIT_MARKER = "\u0001"

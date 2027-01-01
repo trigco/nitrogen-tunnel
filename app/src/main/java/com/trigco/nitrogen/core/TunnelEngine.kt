@@ -10,6 +10,8 @@ data class TunnelStatus(
     val state: TunnelState = TunnelState.DISCONNECTED,
     val activeRecordType: String? = null,
     val message: String = "",
+    /** Named OpenVPN failure stage for the error sheet; null else. */
+    val ovpnError: OpenVpnErrorInfo? = null,
 )
 
 /**

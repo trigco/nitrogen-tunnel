@@ -583,7 +583,8 @@ object Redact {
     ): String {
         val st = safeStage(stage)
         if (profile.locked) {
-            return "SSH failed ($st, ${safeClass(error)}). " +
+            return "Connection failed ($st, " +
+                "${safeClass(error)}). " +
                 "Locked profile details are hidden."
         }
         val message = error?.message?.takeIf {
@@ -600,7 +601,7 @@ object Redact {
     ): String {
         val st = safeStage(stage)
         if (profile.locked) {
-            return "SSH failed ($st). " +
+            return "Connection failed ($st). " +
                 "Locked profile details are hidden."
         }
         var out = message?.trim().orEmpty()
@@ -632,6 +633,54 @@ object Redact {
                 .split(Regex("\\[[a-z_]+]"))
                 .forEach { add(it) }
             profile.sshPrivateKey.lines().forEach { add(it) }
+            // Every other engine too: this sanitiser now guards
+            // OpenVPN/Xray/WireGuard/DNS error surfaces, whose
+            // exceptions embed the same class of secret.
+            add(profile.domain)
+            add(profile.publicKey)
+            add(profile.ovpnUsername)
+            add(profile.ovpnPassword)
+            add(profile.ovpnAltUsername)
+            add(profile.ovpnAltPassword)
+            add(profile.ovpnProxyHost)
+            add(profile.ovpnProxyUsername)
+            add(profile.ovpnProxyPassword)
+            add(profile.ovpnPayload)
+            add(profile.ovpnSni)
+            // Remote hosts + inline auth from the .ovpn config.
+            profile.ovpnConfig.lines().forEach { line ->
+                val t = line.trim()
+                if (t.lowercase().startsWith("remote ")) {
+                    add(t.split(Regex("\\s+")).getOrNull(1)
+                        .orEmpty())
+                }
+            }
+            runCatching {
+                val parsed = OpenVpnConfig.parse(
+                    profile.ovpnConfig,
+                )
+                add(parsed.inlineUsername)
+                add(parsed.inlinePassword)
+            }
+            add(profile.xrayConfig)
+            add(profile.xrayProxyHost)
+            add(profile.xrayProxyUsername)
+            add(profile.xrayProxyPassword)
+            add(profile.xrayPayload)
+            add(profile.xraySni)
+            add(profile.xrayWsHost)
+            // WireGuard private/preshared keys + endpoint host.
+            profile.wgConfig.lines().forEach { line ->
+                val t = line.trim()
+                val lower = t.lowercase()
+                if (lower.startsWith("privatekey") ||
+                    lower.startsWith("presharedkey") ||
+                    lower.startsWith("endpoint")
+                ) {
+                    add(t.substringAfter('=', "").trim()
+                        .substringBeforeLast(':'))
+                }
+            }
         }.map { it.trim() }
             .filter { it.length >= 3 }
             .distinct()
