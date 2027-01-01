@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -106,13 +108,39 @@ private val SEARCH_ALIASES = mapOf(
     "holland" to "netherlands",
 )
 
-private fun matches(server: DefaultServer, rawQuery: String): Boolean {
+internal fun matches(server: DefaultServer, rawQuery: String): Boolean {
     val q = rawQuery.trim().lowercase().replace("-", " ")
     if (q.isBlank()) return true
     val expanded = SEARCH_ALIASES[q] ?: SEARCH_ALIASES[q.replace(" ", "")] ?: q
-    val hay = (server.country + " " + server.city).lowercase()
+    // Free public servers also answer to their source name,
+    // so "vpn gate" / "vpngate" / "vpnbook" / "free" (and
+    // combos like "japan free") find them; panel rows never
+    // match those terms.
+    val sourceTerms = when {
+        server.isVpnGate -> " vpn gate vpngate free"
+        server.isVpnBook -> " vpn book vpnbook free"
+        else -> ""
+    }
+    val hay = (server.country + " " + server.city + sourceTerms)
+        .lowercase()
     return expanded.split(" ").all { it in hay } ||
         q.replace(" ", "") in hay.replace(" ", "")
+}
+
+/** OpenVPN catalogue source filter (chips above the list). */
+internal enum class ServerSourceFilter {
+    ALL, DEFAULT, VPN_GATE, VPN_BOOK;
+
+    fun accepts(server: DefaultServer): Boolean = when (this) {
+        ALL -> true
+        DEFAULT -> !server.isFreeSource
+        VPN_GATE -> server.isVpnGate
+        VPN_BOOK -> server.isVpnBook
+    }
+
+    /** True for a single free-source view (Auto hidden). */
+    val isFreeSourceView: Boolean
+        get() = this == VPN_GATE || this == VPN_BOOK
 }
 
 /**
@@ -179,6 +207,12 @@ fun DefaultServersScreen(
     var subServerCount by remember { mutableStateOf(0) }
     var refreshFailed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    // OpenVPN source chips: All / Default / one per free
+    // source present (VPN Gate, VPNBook). Only shown once a
+    // free-source server is actually published.
+    var sourceFilter by remember {
+        mutableStateOf(ServerSourceFilter.ALL)
+    }
     var expanded by remember { mutableStateOf<String?>(null) }
     var sheetServer by remember { mutableStateOf<DefaultServer?>(null) }
     var showAutoSheet by remember { mutableStateOf(false) }
@@ -986,16 +1020,156 @@ fun DefaultServersScreen(
                     }
                 }
                 else -> {
+                    val vpnGateCount = current.servers
+                        .count { it.isVpnGate }
+                    val vpnBookCount = current.servers
+                        .count { it.isVpnBook }
+                    val freeCount = vpnGateCount + vpnBookCount
+                    // A refresh can unpublish a free source
+                    // while its chip is selected: fall back
+                    // to All instead of an empty catalogue.
+                    val activeFilter = when {
+                        freeCount == 0 ->
+                            ServerSourceFilter.ALL
+                        sourceFilter ==
+                            ServerSourceFilter.VPN_GATE &&
+                            vpnGateCount == 0 ->
+                            ServerSourceFilter.ALL
+                        sourceFilter ==
+                            ServerSourceFilter.VPN_BOOK &&
+                            vpnBookCount == 0 ->
+                            ServerSourceFilter.ALL
+                        else -> sourceFilter
+                    }
                     val filtered = current.servers.filter {
-                        matches(it, query)
+                        activeFilter.accepts(it) &&
+                            matches(it, query)
                     }
                     val byId = current.servers.associateBy { it.id }
                     val pool = current.poolServers()
                     val q = query.trim().lowercase()
+                    if (freeCount > 0) {
+                        item(key = "source-filter") {
+                            // Tonal M3 filter chips, one accent,
+                            // equal 40dp height, natural width
+                            // (counts never truncate; the row
+                            // scrolls on narrow screens).
+                            // Selected = primaryContainer fill
+                            // + check + bold, never tint alone.
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .horizontalScroll(
+                                        rememberScrollState(),
+                                    )
+                                    .padding(bottom = 10.dp),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                // Dynamic: one chip per free
+                                // source actually present.
+                                buildList {
+                                    add(
+                                        ServerSourceFilter.ALL to
+                                            "All · " +
+                                            "${current.servers.size}",
+                                    )
+                                    add(
+                                        ServerSourceFilter.DEFAULT to
+                                            "Default · " +
+                                            "${current.servers.size - freeCount}",
+                                    )
+                                    if (vpnGateCount > 0) {
+                                        add(
+                                            ServerSourceFilter
+                                                .VPN_GATE to
+                                                "VPN Gate · " +
+                                                "$vpnGateCount",
+                                        )
+                                    }
+                                    if (vpnBookCount > 0) {
+                                        add(
+                                            ServerSourceFilter
+                                                .VPN_BOOK to
+                                                "VPNBook · " +
+                                                "$vpnBookCount",
+                                        )
+                                    }
+                                }.forEach { (filter, label) ->
+                                    val selected =
+                                        activeFilter == filter
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            sourceFilter = filter
+                                        },
+                                        colors = FilterChipDefaults
+                                            .filterChipColors(
+                                                containerColor = colors
+                                                    .surfaceContainerLow,
+                                                labelColor = colors
+                                                    .onSurfaceVariant,
+                                                selectedContainerColor =
+                                                    colors
+                                                        .primaryContainer,
+                                                selectedLabelColor =
+                                                    colors
+                                                        .onPrimaryContainer,
+                                                selectedLeadingIconColor =
+                                                    colors
+                                                        .onPrimaryContainer,
+                                            ),
+                                        border = FilterChipDefaults
+                                            .filterChipBorder(
+                                                enabled = true,
+                                                selected = selected,
+                                                borderColor = colors
+                                                    .outlineVariant,
+                                                selectedBorderColor =
+                                                    colors.primary,
+                                            ),
+                                        leadingIcon = if (selected) {
+                                            {
+                                                Icon(
+                                                    NitrogenIcons.Check,
+                                                    contentDescription =
+                                                        null,
+                                                    modifier = Modifier
+                                                        .size(16.dp),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        label = {
+                                            Text(
+                                                label,
+                                                style = MaterialTheme
+                                                    .typography
+                                                    .labelLarge,
+                                                fontWeight = if (selected) {
+                                                    FontWeight.ExtraBold
+                                                } else {
+                                                    FontWeight.Bold
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .height(40.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Auto is the panel pool: hidden in a
+                    // free-source view, where it would never
+                    // dial a server from the list browsed.
                     if (pool.isNotEmpty() &&
+                        !activeFilter.isFreeSourceView &&
                         (q.isBlank() || "auto".startsWith(q))
                     ) {
-                        item(key = "auto") {
+                        item(key = "auto-${activeFilter.name}") {
                             val best = AutoPoolSelector
                                 .ranked(pool, pings).firstOrNull()
                             val bestPing = AutoPoolSelector
@@ -1081,17 +1255,36 @@ fun DefaultServersScreen(
                         }
                     }
                     if (query.isBlank()) {
+                        // Quick sections follow the source
+                        // chips. Fastest stays the literal
+                        // lowest ping of the visible source:
+                        // on All a free public server can win
+                        // it (badge + sheet description make
+                        // the pick explicit); on Default or a
+                        // free-source chip it is fastest
+                        // within that source.
+                        val visibleIds = filtered
+                            .map { it.id }.toSet()
                         val fastest = pings.entries
-                            .filter { it.value > 0 }
+                            .filter {
+                                it.value > 0 &&
+                                    it.key in visibleIds
+                            }
                             .minByOrNull { it.value }
                             ?.let { byId[it.key] }
                         val favs = favorites.mapNotNull { byId[it] }
+                            .filter { activeFilter.accepts(it) }
                         val recentServers =
                             recents.mapNotNull { byId[it] }
+                                .filter {
+                                    activeFilter.accepts(it)
+                                }
                         if (fastest != null || favs.isNotEmpty() ||
                             recentServers.isNotEmpty()
                         ) {
-                            item(key = "quick") {
+                            item(
+                                key = "quick-${activeFilter.name}",
+                            ) {
                                 // Calm tonal container (v0.8.53),
                                 // never a saturated block.
                                 Surface(
@@ -1167,9 +1360,20 @@ fun DefaultServersScreen(
                                 Spacer(Modifier.height(12.dp))
                             }
                         }
-                        item(key = "all-label") {
+                        item(
+                            key = "all-label-${activeFilter.name}",
+                        ) {
                             Text(
-                                "All countries",
+                                when (activeFilter) {
+                                    ServerSourceFilter.ALL ->
+                                        "All countries"
+                                    ServerSourceFilter.DEFAULT ->
+                                        "Default countries"
+                                    ServerSourceFilter.VPN_GATE ->
+                                        "VPN Gate countries"
+                                    ServerSourceFilter.VPN_BOOK ->
+                                        "VPNBook countries"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = colors.onSurfaceVariant,
@@ -1179,12 +1383,52 @@ fun DefaultServersScreen(
                             )
                         }
                     }
+                    if (filtered.isEmpty()) {
+                        item(
+                            key = "ovpn-empty-${activeFilter.name}",
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .padding(top = 24.dp),
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally,
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    NitrogenIcons.Globe,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Text(
+                                    "No server matches",
+                                    style = MaterialTheme
+                                        .typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    "Try a different search or " +
+                                        "source filter.",
+                                    style = MaterialTheme
+                                        .typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     // True M3 grouped list: each country is one
                     // connected group (3dp gaps, connected
                     // radius), groups separated by space.
+                    // Keys carry the source filter so switching
+                    // chips never reuses a group item (expanded
+                    // state/animation) from the other source.
                     filtered.groupBy { it.country }.toSortedMap()
                         .forEach { (country, servers) ->
-                            item(key = "c$country") {
+                            item(
+                                key = "c-${activeFilter.name}-" +
+                                    country,
+                            ) {
                                 val isOpen = expanded == country ||
                                     query.isNotBlank()
                                 Column(
@@ -1218,6 +1462,28 @@ fun DefaultServersScreen(
                                             ?.proto?.uppercase(),
                                         expanded = isOpen,
                                         single = servers.size == 1,
+                                        // Whole group is one
+                                        // free source (incl. the
+                                        // single-server tap-
+                                        // straight-to-sheet
+                                        // case): badge it here
+                                        // too. Mixed groups
+                                        // badge per row only;
+                                        // a group mixing both
+                                        // free sources reads
+                                        // plain "Free".
+                                        freeBadge = when {
+                                            servers.all {
+                                                it.isVpnGate
+                                            } -> "VPN Gate · Free"
+                                            servers.all {
+                                                it.isVpnBook
+                                            } -> "VPNBook · Free"
+                                            servers.all {
+                                                it.isFreeSource
+                                            } -> "Free"
+                                            else -> null
+                                        },
                                         onClick = {
                                             if (servers.size == 1) {
                                                 sheetServer = servers[0]
@@ -1422,6 +1688,43 @@ private fun ConnectSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
+                }
+            }
+            if (autoPoolSize == 0 && server.isFreeSource &&
+                server.description.isNotBlank()
+            ) {
+                // Full source description where the connect
+                // decision is made: on the row it would
+                // truncate away the operator-log warning and
+                // repeat on every free server.
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.secondaryContainer,
+                    contentColor = colors.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(
+                            horizontal = 14.dp,
+                            vertical = 10.dp,
+                        ),
+                        verticalAlignment =
+                            Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            NitrogenIcons.Info,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            server.description,
+                            style = MaterialTheme
+                                .typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
             Text(
@@ -1712,6 +2015,35 @@ private fun ServerFlagDisc(
     size = size,
 )
 
+/**
+ * Free-source tonal badge ("VPN Gate · Free" / "VPNBook ·
+ * Free"): primaryContainer fill (the one accent, pastel in
+ * both themes), never a saturated block. Sits on the
+ * subtitle line beside the ping so the title keeps full
+ * width and row height matches panel rows.
+ */
+@Composable
+private fun FreeSourceBadge(text: String) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(
+                horizontal = 8.dp,
+                vertical = 3.dp,
+            ),
+        )
+    }
+}
+
 @Composable
 private fun ServerRow(
     server: DefaultServer,
@@ -1766,7 +2098,20 @@ private fun ServerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                PingText(ping, server.proto.uppercase())
+                val badge = server.freeSourceBadge
+                if (badge != null) {
+                    Row(
+                        verticalAlignment =
+                            Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                    ) {
+                        PingText(ping)
+                        FreeSourceBadge(badge)
+                    }
+                } else {
+                    PingText(ping, server.proto.uppercase())
+                }
             }
             IconButton(onClick = onFavorite) {
                 Icon(
@@ -1801,6 +2146,7 @@ private fun CountryHeader(
     protocol: String? = null,
     expanded: Boolean,
     single: Boolean,
+    freeBadge: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1846,7 +2192,14 @@ private fun CountryHeader(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
-                    PingText(ping, protocol)
+                    if (freeBadge != null) {
+                        // Badge takes the protocol label's
+                        // space; proto is in the sheet.
+                        PingText(ping)
+                        FreeSourceBadge(freeBadge)
+                    } else {
+                        PingText(ping, protocol)
+                    }
                 }
             }
             if (single) {

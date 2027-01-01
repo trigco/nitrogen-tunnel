@@ -65,7 +65,32 @@ data class DefaultServer(
      *  Primary over the shared pairs; never logged/shown. */
     val username: String = "",
     val password: String = "",
+    /** Catalogue source (payload servers[].source):
+     *  "panel" = Md's default servers; "vpngate" / "vpnbook"
+     *  = free public servers (VPN Gate volunteers, VPNBook)
+     *  merged in by the worker (cred "none", never in the
+     *  Auto pool). Absent on older payloads/caches reads as
+     *  "panel". */
+    val source: String = "panel",
 ) {
+    val isVpnGate: Boolean
+        get() = source.equals("vpngate", ignoreCase = true)
+
+    val isVpnBook: Boolean
+        get() = source.equals("vpnbook", ignoreCase = true)
+
+    /** Any free public source (not Md's panel servers). */
+    val isFreeSource: Boolean
+        get() = isVpnGate || isVpnBook
+
+    /** Row badge for free sources; null for panel rows. */
+    val freeSourceBadge: String?
+        get() = when {
+            isVpnGate -> "VPN Gate · Free"
+            isVpnBook -> "VPNBook · Free"
+            else -> null
+        }
+
     val displayName: String
         get() = if (city.isBlank()) country else "$country · $city"
     val isTcp: Boolean get() = proto.equals("tcp", true)
@@ -575,6 +600,10 @@ data class PanelCounts(
     val xraySubscriptions: Int = -1,
     val xraySubscriptionLinks: Int = -1,
     val wireguardProfiles: Int = -1,
+    /** VPN Gate subset of [servers]; -1 = not sent. */
+    val vpnGate: Int = -1,
+    /** VPNBook subset of [servers]; -1 = not sent. */
+    val vpnBook: Int = -1,
 )
 
 data class DefaultServerList(
@@ -609,14 +638,19 @@ data class DefaultServerList(
     /**
      * Auto pool members: empty when the pool is disabled or
      * there are no servers; flagged servers otherwise — and if
-     * enabled but none flagged, ALL servers (a forgotten flag
-     * must not dead-end Auto).
+     * enabled but none flagged, all PANEL servers (a forgotten
+     * flag must not dead-end Auto). Free public servers
+     * (VPN Gate / VPNBook) are never auto-picked, flagged or
+     * not: Auto is the panel pool promise, and a public
+     * operator (VPN Gate keeps logs 2 weeks) must be an
+     * explicit tap, never a silent pick.
      */
     fun poolServers(): List<DefaultServer> {
         if (!autoPool.enabled || servers.isEmpty()) {
             return emptyList()
         }
-        return servers.filter { it.autoPool }.ifEmpty { servers }
+        return servers.filter { it.autoPool && !it.isFreeSource }
+            .ifEmpty { servers.filter { !it.isFreeSource } }
     }
 
     /** Cached payload old enough that connect must refetch first. */
@@ -927,6 +961,7 @@ object DefaultServers {
                 .put("sni", s.sni).put("payload", s.payload)
                 .put("flag", s.flag).put("icon", s.icon)
                 .put("cred", s.cred)
+                .put("source", s.source)
                 .put("username", s.username)
                 .put("password", s.password)
                 .put("proxy", JSONObject()
@@ -1107,7 +1142,9 @@ object DefaultServers {
                 .put(
                     "wireguardProfiles",
                     list.counts.wireguardProfiles,
-                ))
+                )
+                .put("vpnGate", list.counts.vpnGate)
+                .put("vpnBook", list.counts.vpnBook))
         return root
     }
 
@@ -1174,6 +1211,8 @@ object DefaultServers {
                     }
                 },
                 username = s.optString("username"),
+                source = s.optString("source", "panel")
+                    .trim().lowercase().ifBlank { "panel" },
                 password = s.optString("password"),
             )
         }
@@ -1293,6 +1332,8 @@ object DefaultServers {
                         c.optInt("xraySubscriptionLinks", -1),
                     wireguardProfiles =
                         c.optInt("wireguardProfiles", -1),
+                    vpnGate = c.optInt("vpnGate", -1),
+                    vpnBook = c.optInt("vpnBook", -1),
                 )
             } ?: PanelCounts(),
         )
