@@ -112,6 +112,218 @@ class XraySubscriptionTest {
     }
 
     @Test
+    fun tuningOnlyDifferencesCollapse() {
+        // AE-01/AE-02 duplicate root: same server differing
+        // only in fp/ALPN/ECH/finalmask/mux/extra/tuning.
+        val base = "vless://11111111-2222-3333-4444-555555555555" +
+            "@ae.example.com:443?type=ws&security=tls" +
+            "&sni=ae.example.com&host=ae.example.com" +
+            "&path=%2Fws&fp=chrome&alpn=h2#AE-01"
+        val retuned = "vless://11111111-2222-3333-4444-555555555555" +
+            "@ae.example.com.:443?type=ws&security=tls" +
+            "&host=AE.example.com&path=/ws&fp=firefox" +
+            "&alpn=http%2F1.1&ech=xyz&mux=1" +
+            "&extra=%7B%7D&unknown=1#AE-02"
+        val result = XraySubscription.parseBody(
+            listOf(base, retuned).joinToString("\n"),
+        )
+        assertEquals(1, result.servers.size)
+        assertEquals("AE-01", result.servers[0].name)
+    }
+
+    @Test
+    fun canonicalNormalisationEquivalences() {
+        fun id(link: String) =
+            XraySubscription.canonicalIdOfLink(link)
+        val uuid = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        val a = id(
+            "vless://$uuid@Host.Example.com.:443" +
+                "?type=tcp&security=none#One",
+        )
+        // UUID case, host case/trailing dot, blank type/security.
+        val b = id(
+            "vless://${uuid.lowercase()}@host.example.com:443#Two",
+        )
+        assertEquals(a, b)
+        // SNI-only vs Host-only vs both (WS+TLS unified).
+        val sniOnly = id(
+            "vless://$uuid@cdn.example.com:443?type=ws" +
+                "&security=tls&sni=front.example.com" +
+                "&path=%2Fws%3Fed%3D2048#A",
+        )
+        val hostOnly = id(
+            "vless://$uuid@cdn.example.com:443?type=ws" +
+                "&security=tls&host=front.example.com:443" +
+                "&path=/ws?ed=2048#B",
+        )
+        assertEquals(sniOnly, hostOnly)
+        // gRPC serviceName via path vs serviceName param.
+        val grpcA = id(
+            "vless://$uuid@g.example.com:443?type=grpc" +
+                "&security=tls&sni=g.example.com" +
+                "&serviceName=svc#A",
+        )
+        val grpcB = id(
+            "vless://$uuid@g.example.com:443?type=grpc" +
+                "&security=tls&sni=g.example.com&path=%2Fsvc#B",
+        )
+        assertEquals(grpcA, grpcB)
+    }
+
+    @Test
+    fun distinctEssentialsStayDistinct() {
+        fun count(vararg links: String) = XraySubscription
+            .parseBody(links.joinToString("\n")).servers.size
+        val uuid = "11111111-2222-3333-4444-555555555555"
+        val ws = "vless://$uuid@ae.example.com:443?type=ws" +
+            "&security=tls&sni=ae.example.com&path=%2Fws#AE-01"
+        // Different path / SNI / transport / flow / credential.
+        assertEquals(2, count(ws, ws.replace("%2Fws", "%2Fother")))
+        assertEquals(
+            2,
+            count(ws, ws.replace("sni=ae", "sni=other")),
+        )
+        assertEquals(2, count(ws, ws.replace("type=ws", "type=tcp")))
+        assertEquals(
+            2,
+            count(
+                "vless://$uuid@ae.example.com:443" +
+                    "?security=reality&sni=ae.example.com" +
+                    "&pbk=KEYONE&sid=ab#AE-01",
+                "vless://$uuid@ae.example.com:443" +
+                    "?security=reality&sni=ae.example.com" +
+                    "&pbk=KEYTWO&sid=ab#AE-01",
+            ),
+        )
+        assertEquals(
+            2,
+            count(
+                "vless://$uuid@ae.example.com:443" +
+                    "?security=tls&flow=xtls-rprx-vision#AE-01",
+                "vless://$uuid@ae.example.com:443" +
+                    "?security=tls#AE-01",
+            ),
+        )
+        // Header type / seed / obfs / alterId where relevant.
+        assertEquals(
+            2,
+            count(
+                "vless://$uuid@ae.example.com:443?type=kcp" +
+                    "&headerType=srtp&seed=one#AE-01",
+                "vless://$uuid@ae.example.com:443?type=kcp" +
+                    "&headerType=srtp&seed=two#AE-01",
+            ),
+        )
+        assertEquals(
+            2,
+            count(
+                "hysteria2://pw@nl.example.com:443" +
+                    "?sni=nl.example.com&obfs=salamander" +
+                    "&obfs-password=one#NL",
+                "hysteria2://pw@nl.example.com:443" +
+                    "?sni=nl.example.com&obfs=salamander" +
+                    "&obfs-password=two#NL",
+            ),
+        )
+    }
+
+    @Test
+    fun jsonRowsDedupeNameFree() {
+        fun config(remarks: String, fp: String) =
+            """{"remarks":"$remarks","outbounds":[{"tag":"proxy",""" +
+                """"protocol":"vless","settings":{"vnext":[""" +
+                """{"address":"ae.example.com","port":443,""" +
+                """"users":[{"id":"11111111-2222-3333-4444-""" +
+                """555555555555","encryption":"none"}]}]},""" +
+                """"streamSettings":{"network":"ws",""" +
+                """"security":"tls","tlsSettings":{""" +
+                """"serverName":"ae.example.com",""" +
+                """"fingerprint":"$fp","alpn":["h2"]},""" +
+                """"wsSettings":{"path":"/ws","headers":{""" +
+                """"Host":"ae.example.com"}}}}]}"""
+        val body = "[" + config("AE-01", "chrome") + "," +
+            config("AE-02 renamed", "firefox") + "]"
+        val result = XraySubscription.parseBody(body)
+        assertEquals(1, result.servers.size)
+        assertEquals("AE-01", result.servers[0].name)
+        // Stored JSON rows dedupe via canonicalIdOfLink too.
+        val stored = result.servers[0]
+        val dupe = stored.copy(
+            id = "rawhash", link = config("Other", "safari"),
+            favourite = true, pingMs = 88,
+        )
+        val deduped = XraySubscription.dedupeServers(
+            listOf(stored, dupe),
+        )
+        assertEquals(1, deduped.size)
+        assertTrue(deduped[0].favourite)
+        assertEquals(88, deduped[0].pingMs)
+    }
+
+    @Test
+    fun displayLabelsSuffixSameNameOnly() {
+        fun server(id: String, name: String) = Server(
+            id = id, name = name, protocol = "vless",
+            host = "secret.example.com", port = 443,
+            link = "vless://x",
+        )
+        val labels = XraySubscription.displayLabels(
+            listOf(
+                server("1", "AE-01"),
+                server("2", "AE-01"),
+                server("3", "AE-02"),
+                server("4", "ae-01"),
+            ),
+        )
+        assertEquals("AE-01", labels["1"])
+        assertEquals("AE-01 \u00b72", labels["2"])
+        assertEquals("AE-02", labels["3"])
+        assertEquals("ae-01 \u00b73", labels["4"])
+        // No host leak in any label (locked rows).
+        assertTrue(labels.values.none { it.contains("secret") })
+    }
+
+    @Test
+    fun autoPingTriggerDecision() {
+        assertTrue(
+            XraySubscription.shouldAutoPing(
+                hasServers = true,
+                isPinging = false,
+                alreadyAutoPinged = false,
+            ),
+        )
+        assertFalse(
+            XraySubscription.shouldAutoPing(true, true, false),
+        )
+        assertFalse(
+            XraySubscription.shouldAutoPing(true, false, true),
+        )
+        assertFalse(
+            XraySubscription.shouldAutoPing(false, false, false),
+        )
+        val parsed = XraySubscription.parseBody(vless).servers
+        fun sub(id: String, servers: List<Server>) =
+            Subscription(
+                id = id, name = id, source = Source.USER,
+                locked = false, url = "https://x.example.com/s",
+                servers = servers,
+            )
+        assertEquals(
+            listOf("a"),
+            XraySubscription.autoPingIds(
+                listOf(
+                    sub("a", parsed),
+                    sub("b", parsed),
+                    sub("c", emptyList()),
+                    sub("d", parsed),
+                ),
+                pingingIds = setOf("b"),
+                autoPingedIds = setOf("d"),
+            ),
+        )
+    }
+
+    @Test
     fun intervalShortLabelsWhole() {
         assertEquals(
             listOf("Manual", "1h", "3h", "6h", "12h", "1d", "3d"),

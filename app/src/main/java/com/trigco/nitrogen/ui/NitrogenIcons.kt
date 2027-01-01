@@ -386,19 +386,33 @@ object NitrogenIcons {
         }
     }
 
-    /** Refresh: single sweep arc + core dot (re-check). */
+    /**
+     * Refresh: the proper Material refresh vector (filled
+     * circular arrow), replacing the custom arc+triangle+dot
+     * glyph that read as a generic spinner/blob at 18dp.
+     * While refreshing the same icon rotates at constant
+     * speed in place — never swapped for a spinner.
+     * Material path (24dp grid):
+     * M17.65 6.35A7.958 7.958 0 0 0 12 4a8 8 0 1 0 7.73
+     * 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.64 4.22 1.78L13
+     * 11h7V4l-2.35 2.35z
+     */
     val Refresh: ImageVector by lazy {
         icon("NitrogenRefresh") {
-            stroke(width = 3f) {
-                moveTo(19.6f, 12.6f)
-                arcTo(7.8f, 7.8f, 0f, true, false, 8.2f, 5.2f)
-            }
             fill {
-                moveTo(20.9f, 4.2f)
-                lineTo(20.7f, 10.6f)
-                lineTo(14.7f, 8.4f)
+                moveTo(17.65f, 6.35f)
+                arcTo(7.958f, 7.958f, 0f, false, false, 12f, 4f)
+                arcTo(8f, 8f, 0f, true, false, 19.73f, 14f)
+                horizontalLineTo(17.65f)
+                arcTo(6f, 6f, 0f, true, true, 12f, 6f)
+                curveTo(
+                    13.66f, 6f, 15.14f, 6.64f, 16.22f, 7.78f,
+                )
+                lineTo(13f, 11f)
+                horizontalLineTo(20f)
+                verticalLineTo(4f)
+                lineTo(17.65f, 6.35f)
                 close()
-                circ(12f, 13.4f, 2.5f)
             }
         }
     }

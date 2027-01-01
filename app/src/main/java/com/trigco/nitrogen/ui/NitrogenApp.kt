@@ -216,6 +216,7 @@ import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.ProfileImport
 import com.trigco.nitrogen.core.TunnelController
 import com.trigco.nitrogen.core.EngineDiagnostics
+import com.trigco.nitrogen.core.ServerIdentityParser
 import com.trigco.nitrogen.core.SessionDiag
 import com.trigco.nitrogen.core.SessionInfo
 import com.trigco.nitrogen.core.SessionStatus
@@ -4874,28 +4875,83 @@ private fun HomeScreen(
                                 verticalAlignment =
                                     Alignment.CenterVertically,
                             ) {
-                                if (profile.serverProfileId ==
+                                // Home disc follows the stored
+                                // icon for EVERY engine
+                                // (v0.8.73): flag:XX fills the
+                                // disc, an explicit custom/
+                                // operator icon is the profile
+                                // disc; only a plain/default
+                                // icon falls back to the
+                                // engine glyph / DNS disc.
+                                val homeIcon = profile.icon.trim()
+                                if (homeIcon.startsWith(
+                                        "flag:", ignoreCase = true,
+                                    )
+                                ) {
+                                    PremiumFlag(
+                                        country = homeIcon
+                                            .substringAfter(':')
+                                            .trim(),
+                                        size = 40.dp,
+                                    )
+                                } else if (
+                                    ServerIdentityParser
+                                        .isExplicitIcon(homeIcon)
+                                ) {
+                                    ProfileIcon(
+                                        profile = profile,
+                                        size = 40.dp,
+                                    )
+                                } else if (profile.serverProfileId ==
                                     "default-ovpn"
                                 ) {
+                                    // Legacy cache without a
+                                    // stored flag icon.
                                     PremiumFlag(
                                         country = profile.name
                                             .substringBefore(" ·"),
                                         size = 40.dp,
                                     )
                                 } else if (profile.isVpnEngine) {
-                                    Icon(
-                                        when {
-                                            profile.isSsh ->
-                                                NitrogenIcons.Lock
-                                            profile.isXray ->
-                                                NitrogenIcons.Bolt
-                                            profile.isWireGuard ->
-                                                NitrogenIcons.Shield
-                                            else -> NitrogenIcons.Globe
-                                        },
-                                        contentDescription = null,
-                                        tint = onHero,
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(
+                                            13.dp,
+                                        ),
+                                        color = onHero.copy(
+                                            alpha = 0.16f,
+                                        ),
+                                        contentColor = onHero,
+                                        modifier = Modifier
+                                            .size(40.dp),
+                                    ) {
+                                        Box(
+                                            contentAlignment =
+                                                Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                when {
+                                                    profile.isSsh ->
+                                                        NitrogenIcons
+                                                            .Lock
+                                                    profile.isXray ->
+                                                        NitrogenIcons
+                                                            .Bolt
+                                                    profile
+                                                        .isWireGuard ->
+                                                        NitrogenIcons
+                                                            .Shield
+                                                    else ->
+                                                        NitrogenIcons
+                                                            .Globe
+                                                },
+                                                contentDescription =
+                                                    null,
+                                                tint = onHero,
+                                                modifier = Modifier
+                                                    .size(20.dp),
+                                            )
+                                        }
+                                    }
                                 } else {
                                     // DNS profile icon: Shield N
                                     // disc + flag badge (or the

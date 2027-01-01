@@ -73,6 +73,9 @@ data class DefaultServer(
     /** PremiumFlag country key for [flagCode], or null. */
     val flagCountryName: String?
         get() = ServerIdentityParser.countryNameForCode(flagCode)
+
+    val effectiveIcon: String
+        get() = ServerIdentityParser.effectiveIcon(icon, flagCode)
 }
 
 
@@ -385,7 +388,21 @@ data class DefaultDnsProfile(
     val publicKey: String,
     val resolver: String = "",
     val recordTypes: List<String> = emptyList(),
-)
+    /** Panel flag/place (v0.8.73): carried for every engine,
+     *  not just OpenVPN; name is the last-resort fallback. */
+    val flag: String = "",
+    val country: String = "",
+    val city: String = "",
+) {
+    val flagCode: String?
+        get() = ServerIdentityParser.resolveFlagCode(
+            flag, icon, country, city, name,
+        )
+    val flagCountryName: String?
+        get() = ServerIdentityParser.countryNameForCode(flagCode)
+    val effectiveIcon: String
+        get() = ServerIdentityParser.effectiveIcon(icon, flagCode)
+}
 
 /**
  * Default SSH profile from the panel payload (`sshProfiles[]`).
@@ -421,7 +438,21 @@ data class DefaultSshProfile(
     val dnsTransport: String = "UDP",
     val udpgwPort: Int = 0,
     val connections: Int = 1,
-)
+    /** Panel flag/place (v0.8.73): carried for every engine,
+     *  not just OpenVPN; name is the last-resort fallback. */
+    val flag: String = "",
+    val country: String = "",
+    val city: String = "",
+) {
+    val flagCode: String?
+        get() = ServerIdentityParser.resolveFlagCode(
+            flag, icon, country, city, name,
+        )
+    val flagCountryName: String?
+        get() = ServerIdentityParser.countryNameForCode(flagCode)
+    val effectiveIcon: String
+        get() = ServerIdentityParser.effectiveIcon(icon, flagCode)
+}
 
 /** Panel Xray profile (`xrayProfiles[]`): link/JSON + combo fields
  *  are connect-only secrets; UI shows icon/name/description only. */
@@ -445,7 +476,21 @@ data class DefaultXrayProfile(
     val wsPath: String = "",
     val pinnedPeerCertSha256: String = "",
     val verifyPeerCertByName: String = "",
-)
+    /** Panel flag/place (v0.8.73): carried for every engine,
+     *  not just OpenVPN; name is the last-resort fallback. */
+    val flag: String = "",
+    val country: String = "",
+    val city: String = "",
+) {
+    val flagCode: String?
+        get() = ServerIdentityParser.resolveFlagCode(
+            flag, icon, country, city, name,
+        )
+    val flagCountryName: String?
+        get() = ServerIdentityParser.countryNameForCode(flagCode)
+    val effectiveIcon: String
+        get() = ServerIdentityParser.effectiveIcon(icon, flagCode)
+}
 
 /**
  * Panel Xray subscription (`xraySubscriptions[]`): either a
@@ -494,7 +539,21 @@ data class DefaultWireGuardProfile(
     val mtu: Int = 0,
     val keepalive: Int = 0,
     val provisionUrl: String = "",
-)
+    /** Panel flag/place (v0.8.73): carried for every engine,
+     *  not just OpenVPN; name is the last-resort fallback. */
+    val flag: String = "",
+    val country: String = "",
+    val city: String = "",
+) {
+    val flagCode: String?
+        get() = ServerIdentityParser.resolveFlagCode(
+            flag, icon, country, city, name,
+        )
+    val flagCountryName: String?
+        get() = ServerIdentityParser.countryNameForCode(flagCode)
+    val effectiveIcon: String
+        get() = ServerIdentityParser.effectiveIcon(icon, flagCode)
+}
 
 /**
  * Payload count metadata (panel `counts`): header numbers are
@@ -840,189 +899,207 @@ object DefaultServers {
 
     private fun saveCache(context: Context, list: DefaultServerList) {
         try {
-            val arr = JSONArray()
-            list.servers.forEach { s ->
-                arr.put(JSONObject().put("id", s.id)
-                    .put("country", s.country).put("city", s.city)
-                    .put("proto", s.proto).put("host", s.host)
-                    .put("port", s.port).put("config", s.config)
-                    .put("autoPool", s.autoPool)
-                    .put("description", s.description)
-                    .put("sni", s.sni).put("payload", s.payload)
-                    .put("flag", s.flag).put("icon", s.icon)
-                    .put("cred", s.cred)
-                    .put("proxy", JSONObject()
-                        .put("host", s.proxyHost)
-                        .put("port", s.proxyPort)))
-            }
-            val dnsArr = JSONArray()
-            list.dnsProfiles.forEach { d ->
-                dnsArr.put(JSONObject().put("id", d.id)
-                    .put("name", d.name)
-                    .put("description", d.description)
-                    .put("icon", d.icon).put("domain", d.domain)
-                    .put("publicKey", d.publicKey)
-                    .put("resolver", d.resolver)
-                    .put("recordTypes", JSONArray(d.recordTypes)))
-            }
-            val root = JSONObject().put("version", list.version)
-                .put("servers", arr).put("username", list.username)
-                .put("password", list.password)
-                .put("credentials", JSONArray()
-                    .put(JSONObject().put("username", list.username)
-                        .put("password", list.password))
-                    .put(JSONObject().put("username", list.altUsername)
-                        .put("password", list.altPassword)))
-                .put("configVersion", list.configVersion)
-                .put("announcements", JSONArray().also { ja ->
-                    list.announcements.forEach { a -> ja.put(
-                        JSONObject().put("id", a.id)
-                            .put("title", a.title)
-                            .put("body", a.body)
-                            .put("image", a.image)
-                            .put("icon", a.icon)
-                            .put("type", a.type)
-                            .put("configVersion", a.configVersion)
-                            .put("showOnce", a.showOnce)
-                            .put("expiry", a.expiry)
-                            .put("enabled", a.enabled)) }
-                })
-                .put("directMessages", JSONArray().also { ja ->
-                    list.deviceMessages.forEach { m -> ja.put(
-                        JSONObject().put("id", m.id)
-                            .put("title", m.title)
-                            .put("body", m.body)
-                            .put("actionLabel", m.actionLabel)
-                            .put("actionUrl", m.actionUrl)
-                            .put("createdAt", m.createdAt)
-                            .put("expiry", m.expiry)
-                            .put("icon", m.icon)
-                            .put("type", m.type)
-                            .put("showOnce", m.showOnce)) }
-                })
-                .put("revokedDeviceMessageIds",
-                    JSONArray(list.revokedDeviceMessageIds))
-                .put("autoPool", JSONObject()
-                    .put("enabled", list.autoPool.enabled)
-                    .put("strategy", list.autoPool.strategy.name)
-                    .put("rotateMinutes", list.autoPool.rotateMinutes)
-                    .put("healthCheckSeconds",
-                        list.autoPool.healthCheckSeconds))
-                .put("dnsProfiles", dnsArr)
-                .put("sshProfiles", JSONArray().also { ja ->
-                    list.sshProfiles.forEach { sp -> ja.put(
-                        JSONObject().put("id", sp.id)
-                            .put("name", sp.name)
-                            .put("description", sp.description)
-                            .put("icon", sp.icon)
-                            .put("mode", sp.mode)
-                            .put("host", sp.host)
-                            .put("port", sp.port)
-                            .put("username", sp.username)
-                            .put("password", sp.password)
-                            .put("privateKey", sp.privateKey)
-                            .put("keyPassphrase", sp.keyPassphrase)
-                            .put("hostKeyFingerprint", sp.hostKeyFingerprint)
-                            .put("proxyHost", sp.proxyHost)
-                            .put("proxyPort", sp.proxyPort)
-                            .put("proxyUsername", sp.proxyUsername)
-                            .put("proxyPassword", sp.proxyPassword)
-                            .put("socks4UserId", sp.socks4UserId)
-                            .put("payload", sp.payload)
-                            .put("sni", sp.sni)
-                            .put("wsHost", sp.wsHost)
-                            .put("wsPath", sp.wsPath)
-                            .put("dnsDomain", sp.dnsDomain)
-                            .put("dnsPublicKey", sp.dnsPublicKey)
-                            .put("dnsResolver", sp.dnsResolver)
-                            .put("dnsTransport", sp.dnsTransport)
-                            .put("udpgwPort", sp.udpgwPort)
-                            .put("connections", sp.connections)) }
-                })
-                .put("xrayProfiles", JSONArray().also { ja ->
-                    list.xrayProfiles.forEach { xp -> ja.put(
-                        JSONObject().put("id", xp.id).put("name", xp.name)
-                            .put("description", xp.description)
-                            .put("icon", xp.icon).put("config", xp.config)
-                            .put("combo", xp.combo)
-                            .put("proxyHost", xp.proxyHost)
-                            .put("proxyPort", xp.proxyPort)
-                            .put("proxyUsername", xp.proxyUsername)
-                            .put("proxyPassword", xp.proxyPassword)
-                            .put("proxyTls", xp.proxyTls)
-                            .put("payload", xp.payload)
-                            .put("expectStatus", xp.expectStatus)
-                            .put("overDns", xp.overDns)
-                            .put("sni", xp.sni).put("wsHost", xp.wsHost)
-                            .put("wsPath", xp.wsPath)
-                            .put("pinnedPeerCertSha256", xp.pinnedPeerCertSha256)
-                            .put("verifyPeerCertByName", xp.verifyPeerCertByName)) }
-                })
-                .put("xraySubscriptions", JSONArray().also { ja ->
-                    list.xraySubscriptions.forEach { xs -> ja.put(
-                        JSONObject().put("id", xs.id)
-                            .put("name", xs.name)
-                            .put("description", xs.description)
-                            .put("icon", xs.icon)
-                            .put("url", xs.url)
-                            .put("links", JSONArray(xs.links))
-                            .put("userAgent", xs.userAgent)
-                            .put("customHeaders", xs.customHeaders)
-                            .put(
-                                "updateIntervalHours",
-                                xs.updateIntervalHours,
-                            )
-                            .put("linkCount", xs.linkCount)) }
-                })
-                .put("wireguardProfiles", JSONArray().also { ja ->
-                    list.wireguardProfiles.forEach { wp -> ja.put(
-                        JSONObject().put("id", wp.id).put("name", wp.name)
-                            .put("description", wp.description)
-                            .put("icon", wp.icon).put("config", wp.config)
-                            .put("privateKey", wp.privateKey)
-                            .put("address", wp.address)
-                            .put("presharedKey", wp.presharedKey)
-                            .put("serverPublicKey", wp.serverPublicKey)
-                            .put("endpoint", wp.endpoint)
-                            .put("allowedIps", wp.allowedIps)
-                            .put("dns", wp.dns).put("mtu", wp.mtu)
-                            .put("keepalive", wp.keepalive)
-                            .put("provisionUrl", wp.provisionUrl)) }
-                })
-                .put("subscription", list.subscription?.let { sub ->
-                    JSONObject().put("banned", sub.banned)
-                        .put("disabled", sub.disabled)
-                        .put("reason", sub.reason)
-                        .put("banExpiry", sub.banExpiry)
-                        .put("plan", sub.plan)
-                        .put("expiry", sub.expiry)
-                        .put("bandwidthLimitGB",
-                            sub.bandwidthLimitGB)
-                        .put("usedBytes", sub.usedBytes)
-                } ?: JSONObject.NULL)
-                .put("fetchedAtMs", list.fetchedAtMs)
-                .put("updatedAt", list.updatedAtMs)
-                .put("counts", JSONObject()
-                    .put("servers", list.counts.servers)
-                    .put("dnsProfiles", list.counts.dnsProfiles)
-                    .put("sshProfiles", list.counts.sshProfiles)
-                    .put("xrayProfiles", list.counts.xrayProfiles)
-                    .put(
-                        "xraySubscriptions",
-                        list.counts.xraySubscriptions,
-                    )
-                    .put(
-                        "xraySubscriptionLinks",
-                        list.counts.xraySubscriptionLinks,
-                    )
-                    .put(
-                        "wireguardProfiles",
-                        list.counts.wireguardProfiles,
-                    ))
             cacheFile(context).writeText(
-                CredentialCipher.encrypt(root.toString()),
+                CredentialCipher.encrypt(cacheJson(list).toString()),
             )
         } catch (_: Exception) { }
+    }
+
+    /** Cache payload JSON; parseRoot(cacheJson(list)) must
+     *  round-trip every field the rows/connect need,
+     *  flag/country/city included (v0.8.73). */
+    internal fun cacheJson(list: DefaultServerList): JSONObject {
+        val arr = JSONArray()
+        list.servers.forEach { s ->
+            arr.put(JSONObject().put("id", s.id)
+                .put("country", s.country).put("city", s.city)
+                .put("proto", s.proto).put("host", s.host)
+                .put("port", s.port).put("config", s.config)
+                .put("autoPool", s.autoPool)
+                .put("description", s.description)
+                .put("sni", s.sni).put("payload", s.payload)
+                .put("flag", s.flag).put("icon", s.icon)
+                .put("cred", s.cred)
+                .put("proxy", JSONObject()
+                    .put("host", s.proxyHost)
+                    .put("port", s.proxyPort)))
+        }
+        val dnsArr = JSONArray()
+        list.dnsProfiles.forEach { d ->
+            dnsArr.put(JSONObject().put("id", d.id)
+                .put("name", d.name)
+                .put("description", d.description)
+                .put("icon", d.icon).put("flag", d.flag)
+                .put("country", d.country).put("city", d.city)
+                .put("domain", d.domain)
+                .put("publicKey", d.publicKey)
+                .put("resolver", d.resolver)
+                .put("recordTypes", JSONArray(d.recordTypes)))
+        }
+        val root = JSONObject().put("version", list.version)
+            .put("servers", arr).put("username", list.username)
+            .put("password", list.password)
+            .put("credentials", JSONArray()
+                .put(JSONObject().put("username", list.username)
+                    .put("password", list.password))
+                .put(JSONObject().put("username", list.altUsername)
+                    .put("password", list.altPassword)))
+            .put("configVersion", list.configVersion)
+            .put("announcements", JSONArray().also { ja ->
+                list.announcements.forEach { a -> ja.put(
+                    JSONObject().put("id", a.id)
+                        .put("title", a.title)
+                        .put("body", a.body)
+                        .put("image", a.image)
+                        .put("icon", a.icon)
+                        .put("type", a.type)
+                        .put("configVersion", a.configVersion)
+                        .put("showOnce", a.showOnce)
+                        .put("expiry", a.expiry)
+                        .put("enabled", a.enabled)) }
+            })
+            .put("directMessages", JSONArray().also { ja ->
+                list.deviceMessages.forEach { m -> ja.put(
+                    JSONObject().put("id", m.id)
+                        .put("title", m.title)
+                        .put("body", m.body)
+                        .put("actionLabel", m.actionLabel)
+                        .put("actionUrl", m.actionUrl)
+                        .put("createdAt", m.createdAt)
+                        .put("expiry", m.expiry)
+                        .put("icon", m.icon)
+                        .put("type", m.type)
+                        .put("showOnce", m.showOnce)) }
+            })
+            .put("revokedDeviceMessageIds",
+                JSONArray(list.revokedDeviceMessageIds))
+            .put("autoPool", JSONObject()
+                .put("enabled", list.autoPool.enabled)
+                .put("strategy", list.autoPool.strategy.name)
+                .put("rotateMinutes", list.autoPool.rotateMinutes)
+                .put("healthCheckSeconds",
+                    list.autoPool.healthCheckSeconds))
+            .put("dnsProfiles", dnsArr)
+            .put("sshProfiles", JSONArray().also { ja ->
+                list.sshProfiles.forEach { sp -> ja.put(
+                    JSONObject().put("id", sp.id)
+                        .put("name", sp.name)
+                        .put("description", sp.description)
+                        .put("icon", sp.icon)
+                        .put("flag", sp.flag)
+                        .put("country", sp.country)
+                        .put("city", sp.city)
+                        .put("mode", sp.mode)
+                        .put("host", sp.host)
+                        .put("port", sp.port)
+                        .put("username", sp.username)
+                        .put("password", sp.password)
+                        .put("privateKey", sp.privateKey)
+                        .put("keyPassphrase", sp.keyPassphrase)
+                        .put("hostKeyFingerprint", sp.hostKeyFingerprint)
+                        .put("proxyHost", sp.proxyHost)
+                        .put("proxyPort", sp.proxyPort)
+                        .put("proxyUsername", sp.proxyUsername)
+                        .put("proxyPassword", sp.proxyPassword)
+                        .put("socks4UserId", sp.socks4UserId)
+                        .put("payload", sp.payload)
+                        .put("sni", sp.sni)
+                        .put("wsHost", sp.wsHost)
+                        .put("wsPath", sp.wsPath)
+                        .put("dnsDomain", sp.dnsDomain)
+                        .put("dnsPublicKey", sp.dnsPublicKey)
+                        .put("dnsResolver", sp.dnsResolver)
+                        .put("dnsTransport", sp.dnsTransport)
+                        .put("udpgwPort", sp.udpgwPort)
+                        .put("connections", sp.connections)) }
+            })
+            .put("xrayProfiles", JSONArray().also { ja ->
+                list.xrayProfiles.forEach { xp -> ja.put(
+                    JSONObject().put("id", xp.id).put("name", xp.name)
+                        .put("description", xp.description)
+                        .put("icon", xp.icon).put("flag", xp.flag)
+                        .put("country", xp.country)
+                        .put("city", xp.city)
+                        .put("config", xp.config)
+                        .put("combo", xp.combo)
+                        .put("proxyHost", xp.proxyHost)
+                        .put("proxyPort", xp.proxyPort)
+                        .put("proxyUsername", xp.proxyUsername)
+                        .put("proxyPassword", xp.proxyPassword)
+                        .put("proxyTls", xp.proxyTls)
+                        .put("payload", xp.payload)
+                        .put("expectStatus", xp.expectStatus)
+                        .put("overDns", xp.overDns)
+                        .put("sni", xp.sni).put("wsHost", xp.wsHost)
+                        .put("wsPath", xp.wsPath)
+                        .put("pinnedPeerCertSha256", xp.pinnedPeerCertSha256)
+                        .put("verifyPeerCertByName", xp.verifyPeerCertByName)) }
+            })
+            .put("xraySubscriptions", JSONArray().also { ja ->
+                list.xraySubscriptions.forEach { xs -> ja.put(
+                    JSONObject().put("id", xs.id)
+                        .put("name", xs.name)
+                        .put("description", xs.description)
+                        .put("icon", xs.icon)
+                        .put("url", xs.url)
+                        .put("links", JSONArray(xs.links))
+                        .put("userAgent", xs.userAgent)
+                        .put("customHeaders", xs.customHeaders)
+                        .put(
+                            "updateIntervalHours",
+                            xs.updateIntervalHours,
+                        )
+                        .put("linkCount", xs.linkCount)) }
+            })
+            .put("wireguardProfiles", JSONArray().also { ja ->
+                list.wireguardProfiles.forEach { wp -> ja.put(
+                    JSONObject().put("id", wp.id).put("name", wp.name)
+                        .put("description", wp.description)
+                        .put("icon", wp.icon).put("flag", wp.flag)
+                        .put("country", wp.country)
+                        .put("city", wp.city)
+                        .put("config", wp.config)
+                        .put("privateKey", wp.privateKey)
+                        .put("address", wp.address)
+                        .put("presharedKey", wp.presharedKey)
+                        .put("serverPublicKey", wp.serverPublicKey)
+                        .put("endpoint", wp.endpoint)
+                        .put("allowedIps", wp.allowedIps)
+                        .put("dns", wp.dns).put("mtu", wp.mtu)
+                        .put("keepalive", wp.keepalive)
+                        .put("provisionUrl", wp.provisionUrl)) }
+            })
+            .put("subscription", list.subscription?.let { sub ->
+                JSONObject().put("banned", sub.banned)
+                    .put("disabled", sub.disabled)
+                    .put("reason", sub.reason)
+                    .put("banExpiry", sub.banExpiry)
+                    .put("plan", sub.plan)
+                    .put("expiry", sub.expiry)
+                    .put("bandwidthLimitGB",
+                        sub.bandwidthLimitGB)
+                    .put("usedBytes", sub.usedBytes)
+            } ?: JSONObject.NULL)
+            .put("fetchedAtMs", list.fetchedAtMs)
+            .put("updatedAt", list.updatedAtMs)
+            .put("counts", JSONObject()
+                .put("servers", list.counts.servers)
+                .put("dnsProfiles", list.counts.dnsProfiles)
+                .put("sshProfiles", list.counts.sshProfiles)
+                .put("xrayProfiles", list.counts.xrayProfiles)
+                .put(
+                    "xraySubscriptions",
+                    list.counts.xraySubscriptions,
+                )
+                .put(
+                    "xraySubscriptionLinks",
+                    list.counts.xraySubscriptionLinks,
+                )
+                .put(
+                    "wireguardProfiles",
+                    list.counts.wireguardProfiles,
+                ))
+        return root
     }
 
     internal fun parseRoot(root: JSONObject): DefaultServerList {
@@ -1530,6 +1607,9 @@ object DefaultServers {
                     "description", "desc", "subtitle",
                 ),
                 icon = first("icon"),
+                flag = first("flag"),
+                country = first("country"),
+                city = first("city"),
                 domain = domain,
                 publicKey = key,
                 resolver = first("resolver"),
@@ -1654,6 +1734,9 @@ object DefaultServers {
                     .coerceIn(0, 65535),
                 connections = num("connections")
                     .takeIf { it == 2 || it == 4 } ?: 1,
+                flag = first("flag"),
+                country = first("country"),
+                city = first("city"),
             )
         }
         return out
@@ -1697,6 +1780,9 @@ object DefaultServers {
                 verifyPeerCertByName = first(
                     "verifyPeerCertByName",
                 ).trim(),
+                flag = first("flag"),
+                country = first("country"),
+                city = first("city"),
             )
         }
         return out
@@ -1820,6 +1906,9 @@ object DefaultServers {
                     ?: conf("PersistentKeepalive").toIntOrNull()
                     ?: 0,
                 provisionUrl = first("provisionUrl", "provision_url").trim(),
+                flag = first("flag"),
+                country = first("country"),
+                city = first("city"),
             )
         }
         return out

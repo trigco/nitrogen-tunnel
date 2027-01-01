@@ -133,7 +133,12 @@ class XraySubscriptionStore(context: Context) {
                                     .canonicalIdOfLink(o.link)
                                     ?.let { it to o }
                             }.toMap()
-                        inline.servers.map { fresh ->
+                        // Panel-inline rows dedupe on sync too
+                        // (parseBody already does; stored-panel
+                        // refresh must never resurrect dupes).
+                        XraySubscription
+                            .dedupeServers(inline.servers)
+                            .map { fresh ->
                             fresh.copy(
                                 favourite =
                                     prev[fresh.id]?.favourite
@@ -153,7 +158,8 @@ class XraySubscriptionStore(context: Context) {
                 icon = entry.icon,
                 etag = if (urlChanged) "" else old?.etag.orEmpty(),
                 expectedCount = when {
-                    inline != null -> inline.servers.size
+                    inline != null -> XraySubscription
+                        .dedupeServers(inline.servers).size
                     entry.linkCount >= 0 -> entry.linkCount
                     else -> old?.expectedCount ?: -1
                 },

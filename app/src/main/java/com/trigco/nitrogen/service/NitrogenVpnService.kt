@@ -39,6 +39,9 @@ import com.trigco.nitrogen.core.SshConfig
 import com.trigco.nitrogen.core.SshEngine
 import com.trigco.nitrogen.core.WireGuardConfig
 import com.trigco.nitrogen.core.WireGuardEngine
+import com.trigco.nitrogen.core.WgStage
+import com.trigco.nitrogen.core.WgStageException
+import com.trigco.nitrogen.core.WireGuardStages
 import com.trigco.nitrogen.core.XrayConfig
 import com.trigco.nitrogen.core.XrayEngine
 import com.trigco.nitrogen.core.TunnelState
@@ -156,6 +159,19 @@ class NitrogenVpnService : VpnService() {
 
     @Volatile
     private var wgDetailsLabel: String = "WireGuard"
+
+    /**
+     * Terminal connect failure (v0.8.73): set synchronously by
+     * engineFailed, cleared only by an explicit user connect
+     * (prepareEngineSwitch / DNS start) or a real Connected.
+     * While set, a START_STICKY recreate (null intent) must
+     * NOT flip the UI back to CONNECTING and retry the same
+     * dead profile — that was the "Connecting + error at
+     * once, timer running" state. Persisted too, because the
+     * recreate can land in a fresh process.
+     */
+    @Volatile
+    private var terminalErrorMessage: String? = null
 
     /** SlowDNS: Go DNS core runs under SSH as transport. */
     @Volatile
@@ -455,6 +471,7 @@ class NitrogenVpnService : VpnService() {
      * Gives up after [MAX_RESTART_ATTEMPTS] and surfaces the error.
      */
     private fun scheduleCoreRestart(reason: String) {
+        if (terminalErrorMessage != null) return
         val cfg = config ?: return
         if (pendingRestart != null) return
         restartAttempts += 1
@@ -605,6 +622,24 @@ class NitrogenVpnService : VpnService() {
         if (intent == null &&
             lastSavedType() in setOf("openvpn", "ssh", "xray", "wireguard")
         ) {
+            // Terminal-failure guard (v0.8.73): the last
+            // explicit connect already failed with a named
+            // stage error. A sticky recreate is not a user
+            // retry — restore the single final ERROR and stop,
+            // never CONNECTING again for the failed generation.
+            val terminal = terminalErrorMessage
+                ?: getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getString(KEY_TERMINAL_ERROR_MSG, null)
+            if (terminal != null) {
+                terminalErrorMessage = terminal
+                _status.value = TunnelStatus(
+                    TunnelState.ERROR,
+                    message = terminal,
+                )
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
             // Crash-loop guard (v0.8.64 video: process died
             // on SSH connect, START_STICKY recreated the
             // service, same connect crashed again on the
@@ -678,6 +713,7 @@ class NitrogenVpnService : VpnService() {
         stopXraySession()
         stopWireGuardSession()
         config = cfg
+        clearTerminalError()
         saveConfig(cfg.toSavedJson())
         userStopped = false
         sessionEstablished = false
@@ -765,6 +801,7 @@ class NitrogenVpnService : VpnService() {
     }
 
     private fun startOpenVpn(profile: TunnelProfile) {
+        clearTerminalError()
         // Clean switch: proven DNS core stops, watchdog cancelled.
         stopSshSession()
         stopXraySession()
@@ -1017,6 +1054,7 @@ class NitrogenVpnService : VpnService() {
      * the DNS core itself is untouched.
      */
     private fun startSsh(profile: TunnelProfile) {
+        clearTerminalError()
         cancelWatchdog()
         try { Mobile.stopTun() } catch (_: Exception) {}
         try { Mobile.stop() } catch (_: Exception) {}
@@ -1221,6 +1259,9 @@ class NitrogenVpnService : VpnService() {
     }
 
     private fun prepareEngineSwitch() {
+        // Explicit user connect: a previous terminal failure
+        // no longer blocks anything.
+        clearTerminalError()
         cancelWatchdog()
         try { Mobile.stopTun() } catch (_: Exception) {}
         try { Mobile.stop() } catch (_: Exception) {}
@@ -1295,6 +1336,7 @@ class NitrogenVpnService : VpnService() {
 
     private fun engineConnected(sinceMs: Long) {
         clearAutoRestartGuard()
+        clearTerminalError()
         sessionEstablished = true
         connectedSinceMs = sinceMs.takeIf { it > 0 } ?: System.currentTimeMillis()
         _status.value = TunnelStatus(TunnelState.CONNECTED, message = "Connected")
@@ -1306,35 +1348,84 @@ class NitrogenVpnService : VpnService() {
         }
     }
 
+    private fun markTerminalError(message: String) {
+        terminalErrorMessage = message
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_TERMINAL_ERROR_MSG, message)
+                .putLong(
+                    KEY_TERMINAL_ERROR_AT,
+                    System.currentTimeMillis(),
+                )
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun clearTerminalError() {
+        terminalErrorMessage = null
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .remove(KEY_TERMINAL_ERROR_MSG)
+                .remove(KEY_TERMINAL_ERROR_AT)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun engineFailed(
         tag: String, generation: Int, current: () -> Int, e: Throwable,
         profile: TunnelProfile? = null,
     ) {
         // Crash file + logcat + status all get the redacted
         // form: a locked Xray/WG error embeds its endpoint/key.
-        val safe = profile?.let {
+        // A WgStageException message is stage-only and
+        // secret-free by construction, so it is shown verbatim
+        // even locked — the stage IS the actionable fact
+        // (resolve / handshake-timeout / probe / config / tun).
+        val stageError = e as? WgStageException
+        val safe = stageError?.let {
+            "stage=${it.stage.wire} tx=${it.txBytes} " +
+                "rx=${it.rxBytes}"
+        } ?: profile?.let {
             Redact.safeError(it, e, "$tag start")
         } ?: "$tag failed (${e.javaClass.simpleName})."
         CrashLog.record("$tag start failed: $safe")
-        if (generation == current() && !userStopped) {
-            Log.e(TAG, "$tag start failed: $safe")
-            _status.value = TunnelStatus(
-                TunnelState.ERROR,
-                message = if (profile?.locked == true) {
-                    "Connection failed. Locked profile " +
-                        "details are hidden."
-                } else {
-                    e.message ?: "$tag failed to connect."
-                },
-            )
-            watchdogHandler.post {
-                val message = _status.value.message
-                stopTunnel()
-                _status.value = TunnelStatus(TunnelState.ERROR, message = message)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+        if (generation != current() || userStopped) return
+        if (stageError?.stage == WgStage.STOPPED) return
+        Log.e(TAG, "$tag start failed: $safe")
+        val message = when {
+            stageError != null -> stageError.message
+                ?: WireGuardStages.userMessage(stageError.stage)
+            profile?.locked == true ->
+                "Connection failed. Locked profile " +
+                    "details are hidden."
+            else -> e.message ?: "$tag failed to connect."
         }
+        // Synchronous teardown, single final ERROR (v0.8.73):
+        // the old watchdogHandler.post left a window where the
+        // UI showed Connecting + error together and a sticky
+        // recreate could set CONNECTING again. Mark terminal
+        // first, publish ERROR, tear down on this thread, then
+        // re-assert the same ERROR (StateFlow conflates the
+        // equal value, so observers see exactly one ERROR and
+        // the elapsed timer clears with it).
+        markTerminalError(message)
+        _status.value = TunnelStatus(
+            TunnelState.ERROR,
+            message = message,
+        )
+        try {
+            stopTunnel()
+        } catch (_: Throwable) {
+        }
+        _status.value = TunnelStatus(
+            TunnelState.ERROR,
+            message = message,
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        refreshSurfaces()
+        stopSelf()
     }
 
     private fun startXray(profile: TunnelProfile) {
@@ -1447,71 +1538,238 @@ class NitrogenVpnService : VpnService() {
         val generation = wgGeneration
         Thread({
             try {
-                WireGuardConfig.validate(profile)?.let {
-                    throw IllegalArgumentException(it)
+                // stage=config: validate/parse before anything.
+                val cfg = try {
+                    WireGuardConfig.validate(profile)?.let {
+                        throw IllegalArgumentException(it)
+                    }
+                    WireGuardConfig.parse(profile.wgConfig)
+                } catch (e: IllegalArgumentException) {
+                    throw WgStageException(
+                        WgStage.CONFIG,
+                        if (profile.locked) {
+                            WireGuardStages.userMessage(
+                                WgStage.CONFIG,
+                            )
+                        } else {
+                            WireGuardStages.userMessage(
+                                WgStage.CONFIG,
+                            ) + " " + (e.message ?: "")
+                        },
+                        cause = e,
+                    )
                 }
-                val cfg = WireGuardConfig.parse(profile.wgConfig)
-                // MTU is set HERE, on the Builder, before
-                // establish() — the only place Android allows it.
-                // Go receives the same value as its pinned device
-                // MTU and must never SIOCSIFMTU-ioctl it (EPERM
-                // for apps: "failed to set MTU of TUN device:
-                // permission denied"). Auto = 1280.
-                val mtu = WireGuardConfig.effectiveMtu(profile, cfg)
+                // stage=resolve, BEFORE establish() (v0.8.73):
+                // resolving after the TUN was up sent the lookup
+                // through the dead tunnel's DNS, and only the
+                // first A record was ever tried. Now every A
+                // record is a candidate and an unresolvable
+                // endpoint fails fast with stage=resolve.
+                val candidates =
+                    WireGuardEngine.resolveCandidates(cfg)
+                val attempts = WireGuardStages.attemptCount(
+                    candidates.map { it.size },
+                )
+                val timeoutSeconds =
+                    WireGuardStages.attemptTimeoutSeconds(attempts)
                 com.trigco.nitrogen.core.AppLog.add(
                     "wireguard",
-                    "stage=builder mtu=$mtu " +
-                        "source=${WireGuardConfig.mtuSource(profile, cfg)} " +
-                        "api=${Build.VERSION.SDK_INT}",
+                    "stage=resolve result=ok " +
+                        "peers=${cfg.peers.size} " +
+                        "candidates=" +
+                        candidates.joinToString(",") {
+                            it.size.toString()
+                        } +
+                        " attempts=$attempts",
                 )
-                val builder = Builder()
-                    .setSession("Nitrogen Tunnel")
-                    .setMtu(mtu)
-                    .setBlocking(false)
-                for (addr in cfg.addresses) {
-                    val ip = addr.substringBefore("/")
-                    val prefix = addr.substringAfter("/", "")
-                        .toIntOrNull() ?: if (ip.contains(":")) 128 else 32
-                    builder.addAddress(ip, prefix)
-                }
-                val routes = WireGuardConfig.routePrefixes(cfg)
-                for (allowed in routes) {
-                    val ip = allowed.substringBefore("/")
-                    val prefix = allowed.substringAfter("/", "")
-                        .toIntOrNull() ?: if (ip.contains(":")) 128 else 32
-                    builder.addRoute(ip, prefix)
-                }
-                // Full tunnel in one family only: block the other
-                // family instead of leaking around the TUN.
-                val fullV4 = routes.contains("0.0.0.0/0")
-                val fullV6 = routes.contains("::/0")
-                if (fullV4 && !fullV6) builder.addRoute("::", 0)
-                if (fullV6 && !fullV4) builder.addRoute("0.0.0.0", 0)
-                WireGuardConfig.effectiveDnsServers(profile, cfg)
-                    .forEach { builder.addDnsServer(it) }
-                try {
-                    builder.addDisallowedApplication(packageName)
-                } catch (_: PackageManager.NameNotFoundException) {
-                }
-                val established = builder.establish()
-                    ?: throw IllegalStateException("VPN permission not granted")
-                tun = established
-                com.trigco.nitrogen.core.AppLog.add(
-                    "wireguard", "stage=established mtu=$mtu",
-                )
+                // MTU is set on the Builder, before establish()
+                // — the only place Android allows it. Go gets
+                // the same value as its pinned device MTU and
+                // must never SIOCSIFMTU-ioctl it (EPERM for
+                // apps). Auto = 1280.
+                val mtu = WireGuardConfig.effectiveMtu(profile, cfg)
                 CrashLog.init(applicationContext)
-                CrashLog.stage("wireguard start mtu=$mtu")
-                WireGuardEngine.start(profile, established.detachFd(), mtu)
-                if (generation != wgGeneration || userStopped) {
-                    WireGuardEngine.stop()
+                var lastFailure: WgStageException? = null
+                for (attempt in 1..attempts) {
+                    if (generation != wgGeneration ||
+                        userStopped
+                    ) {
+                        return@Thread
+                    }
+                    if (attempt > 1) {
+                        _status.value = TunnelStatus(
+                            TunnelState.CONNECTING,
+                            message = "WireGuard handshake " +
+                                "হয়নি, পরের ঠিকানায় চেষ্টা " +
+                                "করছি (attempt " +
+                                "$attempt/$attempts)…",
+                        )
+                        updateNotification()
+                    }
+                    val resolved = candidates.map { list ->
+                        list[minOf(attempt - 1, list.size - 1)]
+                    }
+                    // Fresh Builder + establish() per attempt:
+                    // Go owns the fd and closes it with the
+                    // failed device, so a retry cannot reuse it.
+                    val established = try {
+                        buildWireGuardTun(profile, cfg, mtu)
+                    } catch (e: WgStageException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        throw WgStageException(
+                            WgStage.TUN,
+                            WireGuardStages.userMessage(
+                                WgStage.TUN,
+                            ),
+                            cause = e,
+                        )
+                    }
+                    tun = established
+                    com.trigco.nitrogen.core.AppLog.add(
+                        "wireguard",
+                        "stage=established attempt=" +
+                            "$attempt/$attempts mtu=$mtu " +
+                            "source=" +
+                            WireGuardConfig.mtuSource(
+                                profile, cfg,
+                            ) +
+                            " api=${Build.VERSION.SDK_INT}",
+                    )
+                    CrashLog.stage(
+                        "wireguard start mtu=$mtu " +
+                            "attempt=$attempt/$attempts",
+                    )
+                    try {
+                        WireGuardEngine.startAttempt(
+                            profile, cfg, resolved,
+                            established.detachFd(), mtu,
+                            timeoutSeconds, attempt, attempts,
+                        )
+                    } catch (e: WgStageException) {
+                        lastFailure = e
+                        // Only a handshake timeout earns the
+                        // next A record: resolve/config/tun/
+                        // probe failures would repeat identically
+                        // on every address.
+                        val retryable =
+                            e.stage ==
+                                WgStage.HANDSHAKE_TIMEOUT &&
+                                attempt < attempts &&
+                                generation == wgGeneration &&
+                                !userStopped
+                        try {
+                            WireGuardEngine.stop()
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            established.close()
+                        } catch (_: Throwable) {
+                        }
+                        if (tun === established) tun = null
+                        if (!retryable) throw e
+                        continue
+                    }
+                    if (generation != wgGeneration ||
+                        userStopped
+                    ) {
+                        WireGuardEngine.stop()
+                        return@Thread
+                    }
+                    CrashLog.stage("wireguard handshake up")
+                    engineConnected(
+                        WireGuardEngine.connectedSinceMs,
+                    )
                     return@Thread
                 }
-                CrashLog.stage("wireguard handshake up")
-                engineConnected(WireGuardEngine.connectedSinceMs)
+                throw lastFailure ?: WgStageException(
+                    WgStage.HANDSHAKE_TIMEOUT,
+                    WireGuardStages.userMessage(
+                        WgStage.HANDSHAKE_TIMEOUT,
+                    ),
+                )
             } catch (e: Throwable) {
-                engineFailed("wireguard", generation, { wgGeneration }, e, profile)
+                engineFailed(
+                    "wireguard", generation,
+                    { wgGeneration }, e, profile,
+                )
             }
         }, "wireguard-core").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * Builder + establish() for one WireGuard attempt.
+     * Throws stage=tun when Android refuses the interface.
+     * Single-family full tunnel: the other family gets a
+     * blocking default route so it cannot leak around the
+     * TUN — with a dummy address of that family first when
+     * the config has none, because a route for a family with
+     * no interface address can make establish() reject the
+     * whole VPN. The blocking route is guarded: if Android
+     * still refuses it, log and continue rather than fail a
+     * connect that would otherwise work (the leak risk is
+     * logged, never silent).
+     */
+    private fun buildWireGuardTun(
+        profile: TunnelProfile,
+        cfg: WireGuardConfig.Config,
+        mtu: Int,
+    ): android.os.ParcelFileDescriptor {
+        val builder = Builder()
+            .setSession("Nitrogen Tunnel")
+            .setMtu(mtu)
+            .setBlocking(false)
+        for (addr in cfg.addresses) {
+            val ip = addr.substringBefore("/")
+            val prefix = addr.substringAfter("/", "")
+                .toIntOrNull()
+                ?: if (ip.contains(":")) 128 else 32
+            builder.addAddress(ip, prefix)
+        }
+        val routes = WireGuardConfig.routePrefixes(cfg)
+        for (allowed in routes) {
+            val ip = allowed.substringBefore("/")
+            val prefix = allowed.substringAfter("/", "")
+                .toIntOrNull()
+                ?: if (ip.contains(":")) 128 else 32
+            builder.addRoute(ip, prefix)
+        }
+        val fullV4 = routes.contains("0.0.0.0/0")
+        val fullV6 = routes.contains("::/0")
+        val hasV4Addr = cfg.addresses.any { !it.contains(":") }
+        val hasV6Addr = cfg.addresses.any { it.contains(":") }
+        try {
+            if (fullV4 && !fullV6) {
+                if (!hasV6Addr) {
+                    builder.addAddress("fd00:10:10:10::2", 128)
+                }
+                builder.addRoute("::", 0)
+            }
+            if (fullV6 && !fullV4) {
+                if (!hasV4Addr) {
+                    builder.addAddress("10.10.10.2", 32)
+                }
+                builder.addRoute("0.0.0.0", 0)
+            }
+        } catch (e: Throwable) {
+            com.trigco.nitrogen.core.AppLog.add(
+                "wireguard",
+                "stage=tun-blocking-route result=fail " +
+                    "err=${e.javaClass.simpleName} " +
+                    "(other family may bypass TUN)",
+            )
+        }
+        WireGuardConfig.effectiveDnsServers(profile, cfg)
+            .forEach { builder.addDnsServer(it) }
+        try {
+            builder.addDisallowedApplication(packageName)
+        } catch (_: PackageManager.NameNotFoundException) {
+        }
+        return builder.establish()
+            ?: throw WgStageException(
+                WgStage.TUN,
+                WireGuardStages.userMessage(WgStage.TUN),
+            )
     }
 
     private fun startSlowDnsTransport(
@@ -2453,6 +2711,10 @@ class NitrogenVpnService : VpnService() {
             "auto_restart_count"
         private const val KEY_LAST_CONFIG = "last_config"
         private const val KEY_LAST_TYPE = "last_type"
+        private const val KEY_TERMINAL_ERROR_MSG =
+            "terminal_error_msg"
+        private const val KEY_TERMINAL_ERROR_AT =
+            "terminal_error_at"
 
         @Volatile
         private var activeOvpnClient: OpenVpnClient? = null

@@ -64,6 +64,7 @@ object ServerIdentityParser {
         icon: String?,
         country: String?,
         city: String?,
+        name: String? = null,
     ): String? {
         fun code(raw: String?): String? {
             val c = raw?.trim()?.uppercase().orEmpty()
@@ -76,12 +77,54 @@ object ServerIdentityParser {
             ?.takeIf { it.startsWith("flag:", ignoreCase = true) }
             ?.substringAfter(':')
         code(iconFlag)?.let { return it }
+        // Panel icon stored as a raw emoji flag: decode it,
+        // never render the glyph itself.
+        icon?.let { code(emojiFlagCode(it)) }?.let { return it }
         code(country)?.let { return it }
         country?.let { findCountry(it)?.first }?.let { return it }
         city?.let { findCity(it)?.second }?.let { return it }
         // City stored in the country field ("Helsinki").
         country?.let { findCity(it)?.second }?.let { return it }
+        // Name fallback (v0.8.73): panel rows for SSH/Xray/
+        // WireGuard/DNS often carry the place only in the
+        // name ("Canada 1", "Kyiv relay", emoji flag prefix).
+        // Explicit flag/icon/country/city above always win.
+        name?.let { code(emojiFlagCode(it)) }?.let { return it }
+        name?.let { findCountry(it)?.first }?.let { return it }
+        name?.let { findCity(it)?.second }?.let { return it }
         return null
+    }
+
+    /**
+     * Explicit operator/custom/resolver/record/proto icon:
+     * the operator picked a real identity disc, so it wins
+     * over the flag (flag rides as its badge). Blank,
+     * shield/shield-flag/default-shield-flag, flag:XX and
+     * plain glyph names (bolt/globe/…) are NOT explicit.
+     */
+    fun isExplicitIcon(icon: String?): Boolean {
+        val v = icon?.trim()?.lowercase().orEmpty()
+        return v.startsWith("custom:") || v.startsWith("url:") ||
+            v.startsWith("operator:") || v.startsWith("op:") ||
+            v.startsWith("resolver:") || v.startsWith("record:") ||
+            v.startsWith("proto:") || v.startsWith("protocol:") ||
+            v.startsWith("https://")
+    }
+
+    /**
+     * Icon spec to store/show for a panel server: explicit
+     * icon wins; otherwise a resolved flag becomes flag:XX
+     * (the shield-flag default must not swallow it — that
+     * was the v0.8.72 non-OVPN bug); otherwise the raw
+     * icon (glyph name / shield-flag / blank) is kept.
+     */
+    fun effectiveIcon(icon: String?, flagCode: String?): String {
+        val raw = icon?.trim().orEmpty()
+        if (isExplicitIcon(raw)) return raw
+        val code = flagCode?.trim()?.uppercase()
+            ?.takeIf { it in PROFILE_FLAG_COUNTRIES }
+        if (code != null) return "flag:$code"
+        return raw
     }
 
     /** PremiumFlag country key for an ISO code, or null. */

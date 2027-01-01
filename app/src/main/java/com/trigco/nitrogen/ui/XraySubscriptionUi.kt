@@ -1,5 +1,11 @@
 package com.trigco.nitrogen.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -100,9 +107,17 @@ fun XraySubscriptionSection(
     var showAdd by remember { mutableStateOf(false) }
     var expandedId by remember { mutableStateOf<String?>(null) }
     var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pingingIds by remember {
+    // Live holders: launchPing is captured by refresh/add
+    // coroutines started earlier, so its double-run guard
+    // must read current state, not a composition snapshot.
+    val pingingState = remember {
         mutableStateOf<Set<String>>(emptySet())
     }
+    var pingingIds by pingingState
+    val autoPingedState = remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var autoPingedIds by autoPingedState
     var message by remember { mutableStateOf<String?>(null) }
 
     // Ping progress flushes arrive off the main thread;
@@ -161,8 +176,12 @@ fun XraySubscriptionSection(
         sub: Subscription,
         after: ((Map<String, Int>) -> Unit)? = null,
     ) {
-        if (sub.id in pingingIds || sub.servers.isEmpty()) return
-        pingingIds = pingingIds + sub.id
+        if (sub.id in pingingState.value ||
+            sub.servers.isEmpty()
+        ) {
+            return
+        }
+        pingingIds = pingingState.value + sub.id
         scope.launch {
             try {
                 val results = pingAll(sub) { partial ->
@@ -170,7 +189,7 @@ fun XraySubscriptionSection(
                 }
                 after?.invoke(results)
             } finally {
-                pingingIds = pingingIds - sub.id
+                pingingIds = pingingState.value - sub.id
             }
         }
     }
@@ -178,6 +197,10 @@ fun XraySubscriptionSection(
     fun refresh(sub: Subscription, thenFastest: Boolean = false) {
         if (sub.url.isBlank()) {
             // Inline panel subscription: panel refresh updates it.
+            if (!thenFastest) {
+                // Inline panel rows: Refresh re-pings in place.
+                launchPing(sub)
+            }
             if (thenFastest) {
                 XraySubscription.autoFastest(sub.servers)
                     ?.let { onConnect(it, sub.locked) }
@@ -229,6 +252,12 @@ fun XraySubscriptionSection(
                         } else {
                             ""
                         }
+                    if (!thenFastest) {
+                        // Plain Refresh (incl. 304 not-modified):
+                        // cached pingMs shows instantly, fresh
+                        // probes stream in over it.
+                        launchPing(updated)
+                    }
                     if (thenFastest) {
                         launchPing(updated) { results ->
                             val fastest = XraySubscription
@@ -287,6 +316,24 @@ fun XraySubscriptionSection(
     }
     LaunchedEffect(subscriptions) {
         onServerCount(subscriptions.sumOf { it.servers.size })
+        // Section entry: ping every subscription that has
+        // servers, once per visit. Subs whose servers land
+        // later (panel fetch) ping when they appear; cached
+        // pingMs renders instantly meanwhile, results stream
+        // in, dead settles on — ms. launchPing's pingingIds
+        // guard stops any double-run vs expand/refresh/add.
+        val targets = XraySubscription.autoPingIds(
+            subscriptions,
+            pingingState.value,
+            autoPingedState.value,
+        )
+        if (targets.isNotEmpty()) {
+            autoPingedIds = autoPingedState.value + targets
+            targets.forEach { id ->
+                subscriptions.firstOrNull { it.id == id }
+                    ?.let { launchPing(it) }
+            }
+        }
     }
 
     Column(
@@ -365,6 +412,9 @@ fun XraySubscriptionSection(
                                     keepInterval = false,
                                 )
                                 persist(subscriptions + saved)
+                                autoPingedIds =
+                                    autoPingedState.value + saved.id
+                                launchPing(saved)
                                 expandedId = saved.id
                                 showAdd = false
                                 message =
@@ -427,8 +477,10 @@ fun XraySubscriptionSection(
                 busy = sub.id in busyIds,
                 pinging = sub.id in pingingIds,
                 onToggleExpand = {
+                    val expanding = expandedId != sub.id
                     expandedId =
                         if (expandedId == sub.id) null else sub.id
+                    if (expanding) launchPing(sub)
                 },
                 onRefresh = { refresh(sub) },
                 onPingAll = { launchPing(sub) },
@@ -876,10 +928,14 @@ private fun SubscriptionCard(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                val labels = remember(sub.servers) {
+                    XraySubscription.displayLabels(sub.servers)
+                }
                 XraySubscription.sorted(sub.servers)
                     .forEach { server ->
                         ServerRow(
                             server = server,
+                            displayLabel = labels[server.id],
                             locked = sub.locked,
                             pinging = pinging,
                             panelIcon = sub.icon,
@@ -973,9 +1029,35 @@ private fun SubscriptionActions(
             spinning: Boolean,
             modifier: Modifier,
             onClick: () -> Unit,
+            spinIcon: Boolean = false,
         ) {
             val content: @Composable () -> Unit = {
-                if (spinning) {
+                if (spinning && spinIcon) {
+                    // Same Material refresh icon, rotating at
+                    // constant speed — no spinner swap.
+                    val transition =
+                        rememberInfiniteTransition(
+                            label = "refresh-spin",
+                        )
+                    val rotation by transition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(
+                                durationMillis = 900,
+                                easing = LinearEasing,
+                            ),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "refresh-rotation",
+                    )
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                            .rotate(rotation),
+                    )
+                } else if (spinning) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
@@ -1016,6 +1098,7 @@ private fun SubscriptionActions(
                 action(
                     "Refresh", NitrogenIcons.Refresh, false,
                     !busy, busy, Modifier.weight(1f), onRefresh,
+                    spinIcon = true,
                 )
                 action(
                     if (pinging) "Pinging" else "Ping",
@@ -1038,6 +1121,7 @@ private fun SubscriptionActions(
                     action(
                         "Refresh", NitrogenIcons.Refresh, false,
                         !busy, busy, Modifier.weight(1f), onRefresh,
+                        spinIcon = true,
                     )
                     action(
                         if (pinging) "Pinging" else "Ping",
@@ -1103,6 +1187,7 @@ private fun TrafficLine(sub: Subscription) {
 @Composable
 private fun ServerRow(
     server: Server,
+    displayLabel: String? = null,
     locked: Boolean,
     pinging: Boolean = false,
     panelIcon: String = "",
@@ -1130,7 +1215,9 @@ private fun ServerRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                identity.displayName,
+                // Distinct same-name servers: "AE-01 ·2"
+                // suffix only, never a host leak when locked.
+                displayLabel ?: identity.displayName,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,

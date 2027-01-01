@@ -40,45 +40,139 @@ object WireGuardEngine {
     }
 
     /**
-     * Blocking start on an already-established TUN fd (owned by Go
-     * after this call). Throws on config/resolve/handshake/data-probe
-     * failure. Endpoint hostnames are resolved HERE, before Go sees
-     * them: wireguard-go's ParseEndpoint accepts only IP:port, so an
-     * unresolved hostname used to fail IpcSet opaquely.
+     * Resolve every peer endpoint to ALL its A records (IPv4
+     * first, resolver order preserved, de-duplicated), BEFORE
+     * any TUN exists. This ordering is the v0.8.73 fix: the
+     * service used to establish() the TUN first, so the
+     * endpoint lookup ran through the dead tunnel's DNS and
+     * the handshake then timed out against nothing; and only
+     * the first A record was ever tried, so one dead address
+     * behind a multi-A hostname burned the whole connect.
      *
-     * [mtu] MUST be the exact value the service gave
-     * Builder.setMtu() before establish() — one source of truth, so
-     * the Go device MTU can never disagree with the kernel TUN MTU.
-     * Go pins it in memory and never ioctls it (SIOCSIFMTU is EPERM
-     * for apps). mtu <= 0 falls back to effectiveMtu (Auto 1280).
+     * Fail-fast: an unresolvable peer throws stage=resolve
+     * here, before establish(), never after a 20 s wait.
+     * Returns one candidate list per peer, same order as
+     * [WireGuardConfig.Config.peers]. Literal IPs are their
+     * own single candidate. AAAA-only hostnames keep their
+     * IPv6 candidates (after any A records).
      */
-    fun start(profile: TunnelProfile, tunFd: Int, mtu: Int) {
-        WireGuardConfig.validate(profile)?.let { throw IllegalArgumentException(it) }
-        val cfg = WireGuardConfig.parse(profile.wgConfig)
+    fun resolveCandidates(
+        cfg: WireGuardConfig.Config,
+    ): List<List<String>> = cfg.peers.map { peer ->
+        val candidates = resolveEndpointCandidates(peer.endpoint)
+        if (candidates.isEmpty()) {
+            AppLog.add(
+                "wireguard",
+                "stage=resolve result=fail " +
+                    "peers=${cfg.peers.size}",
+            )
+            throw WgStageException(
+                WgStage.RESOLVE,
+                WireGuardStages.userMessage(WgStage.RESOLVE),
+            )
+        }
+        candidates
+    }
+
+    /**
+     * Blocking single attempt on an already-established TUN fd
+     * (owned by Go after this call; on failure Go closes the
+     * device and the fd with it, so a retry needs a FRESH
+     * establish() — the service loop does that per attempt).
+     * [resolvedEndpoints] are pre-resolved ip:port strings, one
+     * per peer, from [resolveCandidates]; no DNS happens here,
+     * after the TUN is up.
+     *
+     * Throws [WgStageException] naming the failed stage, with
+     * the last tx/rx snapshot taken while the device was alive
+     * (a poller thread: after Go throws, byte totals are gone).
+     * [mtu] MUST be the exact Builder.setMtu() value (see
+     * WireGuardConfig.effectiveMtu; Go never ioctls it).
+     */
+    fun startAttempt(
+        profile: TunnelProfile,
+        cfg: WireGuardConfig.Config,
+        resolvedEndpoints: List<String>,
+        tunFd: Int,
+        mtu: Int,
+        timeoutSeconds: Long,
+        attempt: Int,
+        attempts: Int,
+    ) {
+        require(resolvedEndpoints.size == cfg.peers.size) {
+            "resolved endpoint per peer required"
+        }
         val effectiveMtu = if (mtu > 0) {
             mtu.coerceIn(WireGuardConfig.MIN_MTU, WireGuardConfig.MAX_MTU)
         } else {
             WireGuardConfig.effectiveMtu(profile, cfg)
         }
-        val uapi = WireGuardConfig.toUapi(cfg) { endpoint ->
-            resolveEndpoint(endpoint)
-                ?: throw IllegalStateException(
-                    "Could not resolve WireGuard endpoint — check the server address or network.")
+        var peerIndex = 0
+        val uapi = WireGuardConfig.toUapi(cfg) {
+            resolvedEndpoints[peerIndex++]
         }
         val probe = WireGuardConfig.probeTarget(profile, cfg)
         AppLog.add(
             "wireguard",
-            "stage=go-start mtu=$effectiveMtu " +
+            "stage=go-start attempt=$attempt/$attempts " +
+                "mtu=$effectiveMtu timeout=${timeoutSeconds}s " +
                 "source=${WireGuardConfig.mtuSource(profile, cfg)}",
         )
-        Mobile.startWireGuardWithProbe(
-            uapi,
-            tunFd.toLong(),
-            effectiveMtu.toLong(),
-            20L,
-            probe?.first ?: "",
-            probe?.second ?: "",
-            null,
+        // Snapshot poller: byteTotals() only answers while the
+        // Go device exists, i.e. during the blocking call below.
+        val snapshot = java.util.concurrent.atomic
+            .AtomicReference<Pair<Long, Long>?>(null)
+        val polling = java.util.concurrent.atomic.AtomicBoolean(true)
+        val poller = Thread({
+            while (polling.get()) {
+                byteTotals()?.let { snapshot.set(it) }
+                try {
+                    Thread.sleep(400)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "wireguard-snapshot").apply { isDaemon = true }
+        poller.start()
+        try {
+            Mobile.startWireGuardWithProbe(
+                uapi,
+                tunFd.toLong(),
+                effectiveMtu.toLong(),
+                timeoutSeconds,
+                probe?.first ?: "",
+                probe?.second ?: "",
+                null,
+            )
+        } catch (e: Throwable) {
+            // One last read in case the device is still up
+            // (e.g. stopped concurrently), then the poller's.
+            val totals = byteTotals() ?: snapshot.get()
+            val rx = totals?.first ?: -1L
+            val tx = totals?.second ?: -1L
+            val stage = WireGuardStages.fromGoMessage(e.message)
+            AppLog.add(
+                "wireguard",
+                WireGuardStages.failureLogLine(
+                    stage, attempt, attempts, tx, rx,
+                ),
+            )
+            throw WgStageException(
+                stage,
+                WireGuardStages.userMessage(stage),
+                txBytes = tx,
+                rxBytes = rx,
+                cause = e,
+            )
+        } finally {
+            polling.set(false)
+            poller.interrupt()
+        }
+        val totals = byteTotals()
+        AppLog.add(
+            "wireguard",
+            "stage=connected attempt=$attempt/$attempts " +
+                "tx=${totals?.second ?: -1} rx=${totals?.first ?: -1}",
         )
         connectedSinceMs = System.currentTimeMillis()
     }
@@ -123,29 +217,42 @@ object WireGuardEngine {
     }
 
     /**
-     * host:port -> ip:port using the system resolver, or null when
-     * the host cannot be resolved. IPv4 is preferred when the
-     * hostname has both families: carriers here often have no
-     * working IPv6 route, and an AAAA-first answer burned the whole
-     * handshake timeout despite a usable A record (same lesson as
-     * DefaultServers.pingMs). Literal IPs pass through untouched.
+     * host:port -> every ip:port candidate, A records first
+     * (resolver order), then AAAA, de-duplicated; empty when
+     * unresolvable. IPv4 first because carriers here often
+     * have no working IPv6 route and an AAAA-first answer
+     * burned the whole handshake timeout despite a usable A
+     * record (same lesson as DefaultServers.pingMs) — but the
+     * AAAA records stay as later retry candidates instead of
+     * being dropped. Literal IPs pass through untouched.
+     * Never logs the host or the addresses.
      */
-    fun resolveEndpoint(endpoint: String): String? {
+    fun resolveEndpointCandidates(endpoint: String): List<String> {
         val host = endpoint.substringBeforeLast(":").trim('[', ']')
         val port = endpoint.substringAfterLast(":").toIntOrNull()
-        if (host.isBlank() || port == null || port !in 1..65535) return null
+        if (host.isBlank() || port == null || port !in 1..65535) {
+            return emptyList()
+        }
         if (WireGuardConfig.isIpLiteral(host)) {
-            return if (host.contains(":")) "[$host]:$port" else "$host:$port"
+            return listOf(
+                if (host.contains(":")) "[$host]:$port"
+                else "$host:$port",
+            )
         }
-        return try {
-            val all = InetAddress.getAllByName(host)
-            val pick = all.firstOrNull { it is Inet4Address }
-                ?: all.firstOrNull()
-                ?: return null
-            val ip = pick.hostAddress ?: return null
-            if (ip.contains(":")) "[$ip]:$port" else "$ip:$port"
+        val all = try {
+            InetAddress.getAllByName(host).toList()
         } catch (e: Exception) {
-            null
+            return emptyList()
         }
+        val ordered = all.filter { it is Inet4Address } +
+            all.filter { it !is Inet4Address }
+        return ordered.mapNotNull { addr ->
+            val ip = addr.hostAddress ?: return@mapNotNull null
+            if (ip.contains(":")) "[$ip]:$port" else "$ip:$port"
+        }.distinct()
     }
+
+    /** First candidate only (reresolve path); null if none. */
+    fun resolveEndpoint(endpoint: String): String? =
+        resolveEndpointCandidates(endpoint).firstOrNull()
 }

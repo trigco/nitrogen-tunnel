@@ -991,8 +991,11 @@ class MainViewModel(
             xrayVerifyPeerCertByName =
                 xray.verifyPeerCertByName.trim(),
             wgConfig = "",
+            // Explicit icon wins; shield-flag/blank/glyph
+            // + resolved flag becomes flag:XX (v0.8.73,
+            // same contract OpenVPN already had).
             icon = com.trigco.nitrogen.model.ProfileIcons
-                .sanitize(xray.icon),
+                .sanitize(xray.effectiveIcon),
         )
         if (!next.hasUsableCredentials) return false
         if (com.trigco.nitrogen.core.XrayConfig
@@ -1090,8 +1093,11 @@ class MainViewModel(
                 }
                 .joinToString(", "),
             wgMtu = wg.mtu,
+            // Explicit icon wins; shield-flag/blank/glyph
+            // + resolved flag becomes flag:XX (v0.8.73,
+            // same contract OpenVPN already had).
             icon = com.trigco.nitrogen.model.ProfileIcons
-                .sanitize(wg.icon),
+                .sanitize(wg.effectiveIcon),
         )
         if (!next.hasUsableCredentials) {
             return "This WireGuard server config is incomplete."
@@ -1152,8 +1158,11 @@ class MainViewModel(
                 ?: return false,
             sshUdpgwPort = ssh.udpgwPort.coerceIn(0, 65535),
             sshConnections = ssh.connections,
+            // Explicit icon wins; shield-flag/blank/glyph
+            // + resolved flag becomes flag:XX (v0.8.73,
+            // same contract OpenVPN already had).
             icon = com.trigco.nitrogen.model.ProfileIcons
-                .sanitize(ssh.icon),
+                .sanitize(ssh.effectiveIcon),
         )
         if (!next.hasUsableCredentials ||
             com.trigco.nitrogen.core.SshConfig
@@ -1253,15 +1262,12 @@ class MainViewModel(
             ovpnAltUsername = altPair?.first ?: "",
             ovpnAltPassword = altPair?.second ?: "",
             // Panel flag/icon reach the profile disc: explicit
-            // icon wins, shield-flag/blank becomes flag:XX.
+            // icon wins, shield-flag/blank/glyph + resolved
+            // flag becomes flag:XX.
             icon = com.trigco.nitrogen.model.ProfileIcons
                 .sanitize(
-                    icon.takeIf {
-                        it.isNotBlank() &&
-                            !it.equals(
-                                "shield-flag", ignoreCase = true,
-                            )
-                    } ?: flagCode?.let { "flag:$it" } ?: icon,
+                    com.trigco.nitrogen.core.ServerIdentityParser
+                        .effectiveIcon(icon, flagCode),
                 ),
         )
         if (!next.hasUsableCredentials) return false
@@ -1300,8 +1306,11 @@ class MainViewModel(
             profileSet = true, profileCustomized = true,
             locked = true, serverProfileId = "default-dns",
             profileType = ProfileType.DNS,
+            // Explicit icon wins; shield-flag/blank/glyph
+            // + resolved flag becomes flag:XX (v0.8.73,
+            // same contract OpenVPN already had).
             icon = com.trigco.nitrogen.model.ProfileIcons
-                .sanitize(dns.icon),
+                .sanitize(dns.effectiveIcon),
             resolver = resolver.ifEmpty { base.resolver },
             selectedResolvers = if (resolver.isEmpty()) {
                 base.selectedResolvers

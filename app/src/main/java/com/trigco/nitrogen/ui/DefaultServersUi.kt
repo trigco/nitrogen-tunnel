@@ -765,6 +765,8 @@ fun DefaultServersScreen(
                         ) { xray ->
                             LockedProfileRow(
                                 icon = xray.icon,
+                                flagCountryName =
+                                    xray.flagCountryName,
                                 fallbackIcon = NitrogenIcons.Bolt,
                                 name = xray.name,
                                 subtitle = listOf(
@@ -820,6 +822,8 @@ fun DefaultServersScreen(
                         ) { wg ->
                             LockedProfileRow(
                                 icon = wg.icon,
+                                flagCountryName =
+                                    wg.flagCountryName,
                                 fallbackIcon = NitrogenIcons.Shield,
                                 name = wg.name,
                                 subtitle = listOf(
@@ -1003,7 +1007,6 @@ fun DefaultServersScreen(
                                 } else {
                                     null
                                 }
-                            val flagCode = best?.flagCode
                             // Tonal primary container, calm —
                             // never a saturated block.
                             Surface(
@@ -1023,12 +1026,15 @@ fun DefaultServersScreen(
                                     verticalAlignment =
                                         Alignment.CenterVertically,
                                 ) {
-                                    ProfileIcon(
-                                        icon = flagCode?.let {
-                                            "flag:$it"
-                                        } ?: "default-shield-flag",
-                                        size = 48.dp,
-                                    )
+                                    if (best != null) {
+                                        ServerFlagDisc(best, 48.dp)
+                                    } else {
+                                        ProfileIcon(
+                                            icon =
+                                                "default-shield-flag",
+                                            size = 48.dp,
+                                        )
+                                    }
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
@@ -1276,7 +1282,6 @@ fun DefaultServersScreen(
         val pool = current?.poolServers().orEmpty()
         val best = AutoPoolSelector.ranked(pool, pings).firstOrNull()
         if (current != null && best != null) {
-            val flagCode = best.flagCode
             ConnectSheet(
                 server = best,
                 ping = AutoPoolSelector.bestPing(pool, pings)
@@ -1290,8 +1295,6 @@ fun DefaultServersScreen(
                     current.autoPool.strategy,
                 ),
                 autoHasTcp = pool.any { it.isTcp },
-                autoIcon = flagCode?.let { "flag:$it" }
-                    ?: "default-shield-flag",
                 onDismiss = { showAutoSheet = false },
                 onConnect = { options ->
                     showAutoSheet = false
@@ -1342,7 +1345,6 @@ private fun ConnectSheet(
     autoPoolSize: Int = 0,
     autoStrategy: String = "",
     autoHasTcp: Boolean = true,
-    autoIcon: String = "default-shield-flag",
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -1383,11 +1385,9 @@ private fun ConnectSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (autoPoolSize > 0) {
-                    ProfileIcon(icon = autoIcon, size = 52.dp)
-                } else {
-                    ServerFlagDisc(server, 52.dp)
-                }
+                // Same disc as the rows/Auto card: explicit
+                // icon + flag badge, else the flag itself.
+                ServerFlagDisc(server, 52.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -1653,33 +1653,64 @@ private fun PingText(ping: Int?, protocol: String? = null) {
 }
 
 /**
- * Server disc honouring the panel flag/icon contract: an
- * explicit non-flag icon (operator/custom/…) renders as the
- * profile disc with the panel flag as badge; otherwise the
- * resolved country flag fills the disc.
+ * Server disc honouring the panel flag/icon contract for
+ * EVERY engine (v0.8.73; before, only OpenVPN rows did and
+ * SSH/Xray/WireGuard/DNS fell back to a glyph): an explicit
+ * custom/operator/resolver/record/proto icon renders as
+ * the profile disc with the resolved flag as badge;
+ * otherwise the resolved country flag fills the disc
+ * edge-to-edge; otherwise a calm tonal glyph disc (panel
+ * glyph name, else the engine fallback). No emoji, no
+ * letter avatar, ever.
  */
+@Composable
+private fun ServerFlagDisc(
+    icon: String,
+    flagCountryName: String?,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    size: androidx.compose.ui.unit.Dp = 44.dp,
+) {
+    val colors = MaterialTheme.colorScheme
+    when {
+        com.trigco.nitrogen.core.ServerIdentityParser
+            .isExplicitIcon(icon) -> ProfileIcon(
+            icon = icon.trim(),
+            size = size,
+            flagCountryName = flagCountryName,
+        )
+        flagCountryName != null -> PremiumFlag(
+            country = flagCountryName,
+            size = size,
+        )
+        else -> Surface(
+            shape = RoundedCornerShape(size * 0.32f),
+            color = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            modifier = Modifier.size(size),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    dnsIcon(icon).takeIf {
+                        it != NitrogenIcons.Shield
+                    } ?: fallbackIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(size * 0.5f),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ServerFlagDisc(
     server: DefaultServer,
     size: androidx.compose.ui.unit.Dp = 44.dp,
-) {
-    val icon = server.icon.trim()
-    if (icon.isNotEmpty() &&
-        !icon.equals("shield-flag", ignoreCase = true) &&
-        !icon.startsWith("flag:", ignoreCase = true)
-    ) {
-        ProfileIcon(
-            icon = icon,
-            size = size,
-            flagCountryName = server.flagCountryName,
-        )
-    } else {
-        PremiumFlag(
-            country = server.flagCountryName ?: server.country,
-            size = size,
-        )
-    }
-}
+) = ServerFlagDisc(
+    icon = server.icon,
+    flagCountryName = server.flagCountryName,
+    fallbackIcon = NitrogenIcons.Globe,
+    size = size,
+)
 
 @Composable
 private fun ServerRow(
@@ -1876,29 +1907,11 @@ private fun DnsRow(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-                modifier = Modifier.size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    // Short panel glyph (e.g. emoji) shows as-is;
-                    // named icons map to the in-app icon set.
-                    if (dns.icon.isNotBlank() &&
-                        dns.icon.length <= 2 &&
-                        dns.icon.none { it.isLetterOrDigit() }
-                    ) {
-                        Text(dns.icon)
-                    } else {
-                        Icon(
-                            dnsIcon(dns.icon),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            }
+            ServerFlagDisc(
+                icon = dns.icon,
+                flagCountryName = dns.flagCountryName,
+                fallbackIcon = NitrogenIcons.Shield,
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1966,27 +1979,11 @@ private fun SshRow(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-                modifier = Modifier.size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (ssh.icon.isNotBlank() &&
-                        ssh.icon.length <= 2 &&
-                        ssh.icon.none { it.isLetterOrDigit() }
-                    ) {
-                        Text(ssh.icon)
-                    } else {
-                        Icon(
-                            dnsIcon(ssh.icon),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            }
+            ServerFlagDisc(
+                icon = ssh.icon,
+                flagCountryName = ssh.flagCountryName,
+                fallbackIcon = NitrogenIcons.Lock,
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -2062,6 +2059,7 @@ private fun LockedServersEmpty(
 @Composable
 private fun LockedProfileRow(
     icon: String,
+    flagCountryName: String? = null,
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
     name: String,
     subtitle: String,
@@ -2085,34 +2083,11 @@ private fun LockedProfileRow(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-                modifier = Modifier.size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (icon.isNotBlank() && icon.length <= 2 &&
-                        icon.none { it.isLetterOrDigit() }
-                    ) {
-                        Text(icon)
-                    } else if (icon.isNotBlank() &&
-                        dnsIcon(icon) != NitrogenIcons.Shield
-                    ) {
-                        Icon(
-                            dnsIcon(icon),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    } else {
-                        Icon(
-                            fallbackIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            }
+            ServerFlagDisc(
+                icon = icon,
+                flagCountryName = flagCountryName,
+                fallbackIcon = fallbackIcon,
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(

@@ -267,7 +267,12 @@ object XraySubscription {
                 }
                 val server = if (row.link.startsWith("{")) {
                     Server(
-                        id = stableId(row.link),
+                        // Name-free canonical key (remarks/tag/
+                        // tuning excluded), never a hash of the
+                        // raw JSON — renamed/reordered JSON
+                        // duplicates collapse like link ones.
+                        id = canonicalIdOfLink(row.link)
+                            ?: stableId(row.link),
                         name = row.name.ifBlank {
                             "${row.protocol.uppercase()} server"
                         }.take(80),
@@ -284,7 +289,7 @@ object XraySubscription {
                     servers += server
                 }
             }
-            return ParseResult(servers, skipped)
+            return ParseResult(dedupeServers(servers), skipped)
         }
         val servers = ArrayList<Server>()
         val seen = HashSet<String>()
@@ -303,7 +308,7 @@ object XraySubscription {
                 servers += server
             }
         }
-        return ParseResult(servers, skipped)
+        return ParseResult(dedupeServers(servers), skipped)
     }
 
     /** Whole-body base64 when it decodes to link lines. */
@@ -420,48 +425,157 @@ object XraySubscription {
     }
 
     /**
-     * Canonical server identity: every connection field of the
-     * parsed link, name excluded, host/SNI case-normalised.
-     * The same server listed twice with a different fragment
-     * name, parameter order or encoding (Md screenshot:
-     * AE-01/AE-02 twice) collapses to one row; a genuinely
-     * different credential/transport/SNI stays a distinct
-     * server even under the same name. This is also the
+     * Canonical server identity (v0.8.73 shrink): protocol +
+     * normalised host/port + credential + transport
+     * essentials only (network, security, flow, Reality
+     * pbk/sid, unified SNI/Host, decoded path, serviceName,
+     * headerType/seed/obfs/alterId where relevant). Tuning
+     * and presentation fields — fingerprint, ALPN, ECH,
+     * finalmask/fragment, mux, xhttp extra, unknown extra
+     * params, headers, sniffing/sockopt, kcp/hysteria
+     * bandwidth tuning, cert pin/verify-name, spiderX,
+     * port-hopping, UoT — are NOT identity: the same server
+     * listed twice differing only in those (Md screenshot
+     * AE-01/AE-02 twice) collapses to one row, keeping the
+     * first copy's full link for connect. A genuinely
+     * different credential/endpoint/transport/SNI/path
+     * stays distinct even under the same name (UI adds a
+     * "·2" label suffix, never a host leak on locked rows).
+     * Normalisation: blank/none/raw network+security,
+     * UUID case, host/SNI case + trailing dot, path percent
+     * encoding, blank-vs-default SNI/Host. This is also the
      * stable id, so favourites/pings survive a refresh that
-     * merely reorders or renames links.
+     * merely reorders, renames or retunes links.
      */
     fun canonicalId(link: XrayConfig.Link): String {
-        fun norm(v: String) = v.trim().lowercase().trimEnd('.')
+        fun hostNorm(v: String): String = v.trim()
+            .trim('[', ']')
+            .substringBefore(',')
+            .trim().lowercase().trimEnd('.')
+            .let { stripDefaultPort(it) }
+        val protocol = when (link.protocol.trim().lowercase()) {
+            "ss" -> "shadowsocks"
+            "hy2" -> "hysteria"
+            else -> link.protocol.trim().lowercase()
+        }
+        val network = when {
+            protocol == "hysteria" -> "hysteria"
+            XrayConfig.isProxyProtocol(protocol) -> "tcp"
+            else -> XrayConfig.normalizeNetwork(link.network)
+                .ifBlank { "tcp" }
+        }
+        val security = when (
+            link.security.trim().lowercase()
+        ) {
+            "", "none" -> "none"
+            else -> link.security.trim().lowercase()
+        }
+        val host = hostNorm(link.host)
+        val isIp = host.matches(
+            Regex("[0-9.]+"),
+        ) || host.contains(':')
+        // Unified SNI/Host: only where each is actually used,
+        // each defaulting from the other then the address, so
+        // sni-only, host-only and both-set spellings of the
+        // same routing collapse, while sni=X/host=Y stays
+        // distinct from sni=X/host=X.
+        val needSni = security in setOf("tls", "reality")
+        val needHost = network in setOf(
+            "ws", "httpupgrade", "xhttp", "grpc",
+        )
+        val sniRaw = hostNorm(link.sni)
+        val hostRaw = hostNorm(link.hostHeader)
+        val sni = if (needSni) {
+            sniRaw.ifBlank { hostRaw }
+                .ifBlank { if (isIp) "" else host }
+        } else {
+            ""
+        }
+        val hostHeader = if (needHost) {
+            hostRaw.ifBlank { sniRaw }.ifBlank { host }
+        } else {
+            ""
+        }
+        val path = if (network in setOf(
+                "ws", "httpupgrade", "xhttp",
+            )
+        ) {
+            decodePath(link.path).ifBlank { "/" }
+                .let { if (it.startsWith("/")) it else "/$it" }
+        } else {
+            ""
+        }
+        val serviceName = if (network == "grpc") {
+            decodePath(link.serviceName)
+                .ifBlank { decodePath(link.path) }
+                .trim('/')
+        } else {
+            ""
+        }
+        val credential = normalizeCredential(link.id)
+        val method = when (protocol) {
+            "shadowsocks" -> link.method.trim().lowercase()
+            "vmess" -> link.method.trim().lowercase()
+                .ifBlank { "auto" }
+            else -> ""
+        }
+        // VLESS ML-KEM encryption is a credential-grade
+        // requirement, not tuning; blank == "none".
+        val encryption = if (protocol == "vless") {
+            link.encryption.trim().let {
+                if (it.equals("none", true)) "" else it
+            }
+        } else {
+            ""
+        }
+        val headerType = if (network in setOf("tcp", "kcp")) {
+            link.headerType.trim().lowercase()
+                .takeIf { it != "none" }.orEmpty()
+        } else {
+            ""
+        }
+        val seed = if (network == "kcp") link.seed.trim() else ""
+        val obfs = if (protocol == "hysteria") {
+            link.obfs.trim().lowercase()
+                .takeIf { it != "none" }.orEmpty()
+        } else {
+            ""
+        }
         val parts = listOf(
-            link.protocol.lowercase(), norm(link.host),
-            link.port.toString(), link.id, link.method.lowercase(),
-            link.network.lowercase(), link.security.lowercase(),
-            norm(link.sni), norm(link.hostHeader), link.path,
-            link.serviceName, link.flow, link.fingerprint.lowercase(),
-            link.publicKey, link.shortId, link.spiderX,
-            link.alpn.lowercase(), link.headerType.lowercase(),
-            link.seed, link.mode.lowercase(),
-            link.pinnedPeerCertSha256.lowercase(),
-            norm(link.verifyPeerCertByName),
-            link.allowInsecureLegacy.toString(),
-            link.obfs.lowercase(), link.obfsPassword,
-            link.encryption, link.username, link.alterId.toString(),
-            link.echConfigList, link.extra, link.portHopping,
-            link.finalMask, link.fragment,
-            link.muxEnabled.toString(),
-            link.muxConcurrency.toString(),
-            link.extraParams.entries.sortedBy { it.key }
-                .joinToString("&") { "${it.key}=${it.value}" },
-            link.headers, link.finalmask, link.mux,
-            link.sniffing, link.sockopt, link.echForceQuery,
-            link.mldsa65Verify, link.kcpMtu.toString(),
-            link.kcpTti.toString(),
-            link.kcpUplinkCapacity.toString(),
-            link.kcpDownlinkCapacity.toString(),
-            link.kcpReadBufferSize.toString(),
-            link.kcpWriteBufferSize.toString(),
-            link.upMbps.toString(), link.downMbps.toString(),
-            link.congestion.lowercase(), link.uot.toString(),
+            protocol, host, link.port.toString(),
+            credential, method, encryption,
+            link.username.trim(),
+            network, security,
+            link.flow.trim().lowercase(),
+            if (security == "reality") {
+                link.publicKey.trim()
+            } else {
+                ""
+            },
+            if (security == "reality") {
+                link.shortId.trim().lowercase()
+            } else {
+                ""
+            },
+            sni, hostHeader, path, serviceName,
+            headerType, seed, obfs,
+            if (obfs.isNotBlank()) link.obfsPassword else "",
+            if (protocol == "vmess") {
+                link.alterId.toString()
+            } else {
+                ""
+            },
+            // WireGuard peer identity is credential-grade.
+            if (protocol == "wireguard") {
+                link.wgPeerPublicKey.trim()
+            } else {
+                ""
+            },
+            if (protocol == "wireguard") {
+                link.wgPreSharedKey.trim()
+            } else {
+                ""
+            },
         )
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(parts.joinToString("\u0000")
@@ -469,11 +583,339 @@ object XraySubscription {
         return digest.take(10).joinToString("") { "%02x".format(it) }
     }
 
-    /** Canonical id of a stored share link, or null. */
-    fun canonicalIdOfLink(raw: String): String? =
-        (XrayConfig.parseLink(raw.trim())
-            ?: parseVmessFallback(raw.trim()))
+    /** Host-header ":443"/":80" is the default, not identity. */
+    private fun stripDefaultPort(v: String): String = when {
+        v.endsWith(":443") -> v.dropLast(4)
+        v.endsWith(":80") -> v.dropLast(3)
+        else -> v
+    }
+
+    /** UUIDs are case-insensitive; passwords are not. */
+    private fun normalizeCredential(raw: String): String {
+        val v = raw.trim()
+        return if (v.matches(
+                Regex(
+                    "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-" +
+                        "[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
+                        "[0-9a-fA-F]{12}",
+                ),
+            )
+        ) {
+            v.lowercase()
+        } else {
+            v
+        }
+    }
+
+    /** Percent-decode a path (never throws, '+' stays '+'). */
+    private fun decodePath(raw: String): String {
+        var v = raw.trim()
+        // Double-encoded paths (%252Fws) spell the same route.
+        repeat(2) {
+            val decoded = XrayConfig.percentDecode(v)
+            if (decoded == v) return v
+            v = decoded
+        }
+        return v
+    }
+
+    /** Canonical id of a stored share link / JSON row, or null. */
+    fun canonicalIdOfLink(raw: String): String? {
+        val text = raw.trim()
+        if (text.startsWith("{")) return canonicalIdOfJson(text)
+        return (XrayConfig.parseLink(text)
+            ?: parseVmessFallback(text))
             ?.let { canonicalId(it) }
+    }
+
+    /**
+     * Name-free canonical key for an Xray-JSON row (3x-ui
+     * JSON subscription): extract only the first supported
+     * outbound's identity essentials with the bounded
+     * no-org.json parser, so remarks/tag/key order/tuning
+     * never split one server into two rows — and JVM unit
+     * tests (org.json stub) see the same identity as device.
+     */
+    fun canonicalIdOfJson(raw: String): String? {
+        val root = try {
+            XraySubscriptionFormats.JsonParser(raw).parse()
+        } catch (_: Exception) {
+            null
+        } as? Map<*, *> ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val rootMap = root as Map<String, Any?>
+        val outbounds = (rootMap["outbounds"] as? List<*>)
+            ?.mapNotNull { it as? Map<*, *> }
+            ?: listOf(rootMap)
+        for (entry in outbounds) {
+            @Suppress("UNCHECKED_CAST")
+            val o = entry as Map<String, Any?>
+            val protocol = o.str("protocol").lowercase()
+            if (protocol !in setOf(
+                    "vless", "vmess", "trojan", "shadowsocks",
+                    "hysteria", "socks", "socks4", "http",
+                    "wireguard",
+                )
+            ) {
+                continue
+            }
+            val settings = o.map("settings") ?: continue
+            val stream = o.map("streamSettings")
+            val network = XrayConfig.normalizeNetwork(
+                stream?.str("network").orEmpty()
+                    .ifBlank { "tcp" },
+            )
+            val tls = stream?.map("tlsSettings")
+            val reality = stream?.map("realitySettings")
+            val security = stream?.str("security")
+                ?.lowercase()?.ifBlank { null }
+                ?: when {
+                    reality != null -> "reality"
+                    tls != null -> "tls"
+                    protocol in setOf("trojan", "hysteria") ->
+                        "tls"
+                    else -> "none"
+                }
+            var host = ""
+            var port = 0
+            var id = ""
+            var method = ""
+            var flow = ""
+            var encryption = ""
+            var username = ""
+            var alterId = 0
+            var wgPeer = ""
+            var wgPsk = ""
+            when (protocol) {
+                "vless", "vmess" -> {
+                    val vnext = settings.listMap("vnext")
+                    val src = vnext ?: settings
+                    host = src.str("address")
+                    port = src.int("port", 443)
+                    val user = vnext?.listMap("users")
+                    id = user?.str("id") ?: src.str("id")
+                    flow = user?.str("flow") ?: src.str("flow")
+                    method = user?.str("security", "cipher")
+                        ?: src.str("security", "cipher")
+                    encryption = user?.str("encryption")
+                        ?: src.str("encryption")
+                    alterId = user?.int("alterId", 0)
+                        ?: src.int("alterId", 0)
+                }
+                "trojan", "shadowsocks", "socks", "socks4",
+                "http" -> {
+                    val server = settings.listMap("servers")
+                    val src = server ?: settings
+                    host = src.str("address")
+                    port = src.int("port", 443)
+                    id = src.str("password", "pass")
+                    flow = src.str("flow")
+                    method = src.str("method")
+                    val user = server?.listMap("users")
+                    username = user?.str("user")
+                        ?: src.str("user", "username")
+                    if (id.isBlank()) {
+                        id = user?.str("pass").orEmpty()
+                    }
+                }
+                "wireguard" -> {
+                    id = settings.str("secretKey")
+                    val peer = settings.listMap("peers")
+                        ?: continue
+                    wgPeer = peer.str("publicKey")
+                    wgPsk = peer.str("preSharedKey")
+                    val endpoint = peer.str("endpoint")
+                    val colon = endpoint.lastIndexOf(':')
+                    if (colon <= 0) continue
+                    host = endpoint.substring(0, colon)
+                        .trim('[', ']')
+                    port = endpoint.substring(colon + 1)
+                        .toIntOrNull() ?: continue
+                }
+                "hysteria" -> {
+                    host = settings.str("address")
+                    port = settings.int("port", 443)
+                    id = stream?.map("hysteriaSettings")
+                        ?.str("auth").orEmpty()
+                        .ifBlank { settings.str("auth") }
+                }
+            }
+            if (host.isBlank() || port !in 1..65535) continue
+            // Salamander obfs rides finalmask.udp in JSON;
+            // it is identity, the rest of finalmask is not.
+            var obfs = ""
+            var obfsPassword = ""
+            val masks = stream?.map("finalmask")
+                ?.get("udp") as? List<*>
+            masks?.forEach { mask ->
+                val m = mask as? Map<*, *> ?: return@forEach
+                @Suppress("UNCHECKED_CAST")
+                val mm = m as Map<String, Any?>
+                if (mm.str("type") == "salamander") {
+                    obfs = "salamander"
+                    obfsPassword = mm.map("settings")
+                        ?.str("password").orEmpty()
+                }
+            }
+            val ws = stream?.map("wsSettings")
+            val wsHeaders = ws?.map("headers")
+            val hostHeader = wsHeaders?.entries
+                ?.firstOrNull {
+                    it.key.equals("host", true)
+                }?.value?.toString()?.trim().orEmpty()
+                .ifBlank { ws?.str("host").orEmpty() }
+                .ifBlank {
+                    stream?.map("httpupgradeSettings")
+                        ?.str("host").orEmpty()
+                }
+                .ifBlank {
+                    stream?.map("xhttpSettings")
+                        ?.str("host").orEmpty()
+                }
+                .ifBlank {
+                    stream?.map("grpcSettings")
+                        ?.str("authority").orEmpty()
+                }
+            val grpc = stream?.map("grpcSettings")
+            val kcp = stream?.map("kcpSettings")
+            return canonicalId(
+                XrayConfig.Link(
+                    protocol = protocol,
+                    host = host, port = port, id = id,
+                    method = method,
+                    network = network,
+                    security = security,
+                    sni = tls?.str("serverName").orEmpty()
+                        .ifBlank {
+                            reality?.str("serverName")
+                                .orEmpty()
+                        },
+                    hostHeader = hostHeader,
+                    path = ws?.str("path").orEmpty()
+                        .ifBlank {
+                            stream
+                                ?.map("httpupgradeSettings")
+                                ?.str("path").orEmpty()
+                        }
+                        .ifBlank {
+                            stream?.map("xhttpSettings")
+                                ?.str("path").orEmpty()
+                        },
+                    serviceName = grpc
+                        ?.str("serviceName").orEmpty(),
+                    flow = flow,
+                    publicKey = reality
+                        ?.str("publicKey").orEmpty(),
+                    shortId = reality
+                        ?.str("shortId").orEmpty(),
+                    headerType = stream?.map("tcpSettings")
+                        ?.map("header")?.str("type")
+                        .orEmpty()
+                        .ifBlank {
+                            kcp?.map("header")
+                                ?.str("type").orEmpty()
+                        },
+                    seed = kcp?.str("seed").orEmpty(),
+                    obfs = obfs,
+                    obfsPassword = obfsPassword,
+                    encryption = encryption,
+                    username = username,
+                    alterId = alterId,
+                    wgPeerPublicKey = wgPeer,
+                    wgPreSharedKey = wgPsk,
+                ),
+            )
+        }
+        return null
+    }
+
+    private fun Map<String, Any?>.str(
+        vararg keys: String,
+    ): String {
+        for (k in keys) {
+            val v = this[k] ?: continue
+            val text = when (v) {
+                is List<*> -> v.joinToString(",") {
+                    it.toString()
+                }
+                is Double -> if (v == v.toLong().toDouble()) {
+                    v.toLong().toString()
+                } else {
+                    v.toString()
+                }
+                else -> v.toString()
+            }.trim()
+            if (text.isNotEmpty() && text != "null") return text
+        }
+        return ""
+    }
+
+    private fun Map<String, Any?>.int(
+        key: String,
+        default: Int,
+    ): Int = str(key).toDoubleOrNull()?.toInt() ?: default
+
+    @Suppress("UNCHECKED_CAST")
+    private fun Map<String, Any?>.map(
+        key: String,
+    ): Map<String, Any?>? = this[key] as? Map<String, Any?>
+
+    private fun Map<String, Any?>.listMap(
+        key: String,
+    ): Map<String, Any?>? =
+        (this[key] as? List<*>)?.firstOrNull()
+            ?.let { it as? Map<*, *> }
+            ?.let {
+                @Suppress("UNCHECKED_CAST")
+                it as Map<String, Any?>
+            }
+
+    /**
+     * Display labels for a server list: distinct servers
+     * sharing one display name stay, suffixed "·2", "·3" in
+     * list order (first keeps the plain name). Suffix only —
+     * never host/credential, so locked rows leak nothing.
+     * Keyed by server id.
+     */
+    fun displayLabels(servers: List<Server>): Map<String, String> {
+        val counts = HashMap<String, Int>()
+        val out = LinkedHashMap<String, String>()
+        for (server in servers) {
+            val base = ServerIdentityParser
+                .parse(server.name).displayName
+            val key = base.lowercase()
+            val n = (counts[key] ?: 0) + 1
+            counts[key] = n
+            out[server.id] = if (n == 1) base else "$base ·$n"
+        }
+        return out
+    }
+
+    /**
+     * Auto-ping decision (pure, unit-tested): ping a
+     * subscription on section entry only when it has servers,
+     * is not already pinging, and has not auto-pinged yet
+     * this section visit. Expand/refresh/add call launchPing
+     * directly (fresh values on demand), guarded by the same
+     * pinging set.
+     */
+    fun shouldAutoPing(
+        hasServers: Boolean,
+        isPinging: Boolean,
+        alreadyAutoPinged: Boolean,
+    ): Boolean = hasServers && !isPinging && !alreadyAutoPinged
+
+    fun autoPingIds(
+        subscriptions: List<Subscription>,
+        pingingIds: Set<String>,
+        autoPingedIds: Set<String>,
+    ): List<String> = subscriptions.filter {
+        shouldAutoPing(
+            hasServers = it.servers.isNotEmpty(),
+            isPinging = it.id in pingingIds,
+            alreadyAutoPinged = it.id in autoPingedIds,
+        )
+    }.map { it.id }
 
     /**
      * Collapse identical servers (same canonical identity),
