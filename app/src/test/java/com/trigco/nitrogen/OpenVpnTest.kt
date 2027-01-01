@@ -407,6 +407,113 @@ class OpenVpnSecurityTest {
     }
 
     @Test
+    fun prepareForCoreKeepsInlineCaPiaShape() {
+        // Md device file shape (v0.8.74 "CA not defined"):
+        // legacy cipher/auth, bare compress, disable-occ,
+        // inline <ca> + inline <auth-user-pass>, no client
+        // cert. The opening <ca> tag must survive prepare.
+        val pia = """
+            client
+            dev tun
+            proto udp
+            remote vpn.example.com 1198
+            resolv-retry infinite
+            nobind
+            persist-key
+            persist-tun
+            cipher aes-128-cbc
+            auth sha1
+            compress
+            disable-occ
+            remote-cert-tls server
+            <ca>
+            -----BEGIN CERTIFICATE-----
+            MIIBsynthetic
+            -----END CERTIFICATE-----
+            </ca>
+            <auth-user-pass>
+            user1
+            pass1
+            </auth-user-pass>
+        """.trimIndent()
+        val parsed = OpenVpnConfig.parse(pia)
+        assertTrue(parsed.hasInlineCa)
+        assertTrue(parsed.hasInlineAuth)
+        val profile = TunnelProfile(
+            profileType = ProfileType.OPENVPN,
+            ovpnConfig = pia,
+            ovpnUsername = "user1",
+            ovpnPassword = "pass1",
+        )
+        for (relay in listOf<Int?>(null, 54321)) {
+            val prepared =
+                OpenVpnConfig.prepareForCore(profile, relay)
+            assertTrue(prepared.contains("<ca>"))
+            assertTrue(prepared.contains("</ca>"))
+            assertTrue(
+                prepared.contains("BEGIN CERTIFICATE"),
+            )
+            assertTrue(
+                prepared.indexOf("<ca>") <
+                    prepared.indexOf("BEGIN CERTIFICATE"),
+            )
+            assertTrue(prepared.contains("auth-user-pass"))
+            assertFalse(prepared.contains("pass1"))
+        }
+    }
+
+    @Test
+    fun prepareForCoreKeepsAllInlineBlocks() {
+        // Second Md file shape: inline ca+cert+key+
+        // tls-crypt-v2, AES-128-GCM/SHA256, no auth-user-pass.
+        val cfg = """
+            client
+            proto udp
+            remote vpn.example.com 1194
+            dev tun
+            remote-cert-tls server
+            auth SHA256
+            auth-nocache
+            cipher AES-128-GCM
+            data-ciphers AES-128-GCM
+            tls-client
+            tls-version-min 1.2
+            <ca>
+            -----BEGIN CERTIFICATE-----
+            MIIBsynthetic
+            -----END CERTIFICATE-----
+            </ca>
+            <cert>
+            -----BEGIN CERTIFICATE-----
+            MIIBsynthetic
+            -----END CERTIFICATE-----
+            </cert>
+            <key>
+            -----BEGIN PRIVATE KEY-----
+            MIIBsynthetic
+            -----END PRIVATE KEY-----
+            </key>
+            <tls-crypt-v2>
+            -----BEGIN OpenVPN tls-crypt-v2 client key-----
+            c3ludGhldGlj
+            -----END OpenVPN tls-crypt-v2 client key-----
+            </tls-crypt-v2>
+        """.trimIndent()
+        val profile = TunnelProfile(
+            profileType = ProfileType.OPENVPN,
+            ovpnConfig = cfg,
+        )
+        val prepared =
+            OpenVpnConfig.prepareForCore(profile, null)
+        for (tag in listOf(
+            "ca", "cert", "key", "tls-crypt-v2",
+        )) {
+            assertTrue(tag, prepared.contains("<$tag>"))
+            assertTrue(tag, prepared.contains("</$tag>"))
+        }
+    }
+
+    @Test
     fun serverLockedProfileCannotExportPlain() {
         val profile = TunnelProfile(
             name = "Server",

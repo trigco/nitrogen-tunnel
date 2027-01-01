@@ -2301,6 +2301,11 @@ object OpenVpnConfig {
                     .lowercase()
                 if (tag in INLINE_BLOCKS) {
                     inBlock = tag
+                    // Opening tag must be re-emitted with the
+                    // buffered body — without it the core sees
+                    // orphan PEM + closing tag and dies with
+                    // "CA not defined" (Md PIA file, v0.8.74).
+                    blockOpenRaw = raw
                     // Relay pins one remote; connection blocks
                     // and inline creds (provided via API) go.
                     if (tag == "auth-user-pass") {
