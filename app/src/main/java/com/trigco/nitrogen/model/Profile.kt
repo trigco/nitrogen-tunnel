@@ -181,6 +181,13 @@ data class TunnelProfile(
      */
     val ovpnAltUsername: String = "",
     val ovpnAltPassword: String = "",
+    /** Third/fourth fallback pairs (inline + per-server +
+     *  shared + second shared): the full chain is kept, no
+     *  pair is dropped (v0.8.82). */
+    val ovpnAlt2Username: String = "",
+    val ovpnAlt2Password: String = "",
+    val ovpnAlt3Username: String = "",
+    val ovpnAlt3Password: String = "",
     /** Passphrase for an encrypted client key / PKCS#12
      *  bundle (askpass). Distinct from the auth-user-pass
      *  password; handed to the core API only, never written
@@ -734,6 +741,8 @@ fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile {
         ovpnPayload = "", ovpnSni = "",
         ovpnUsername = "", ovpnPassword = "",
         ovpnAltUsername = "", ovpnAltPassword = "",
+        ovpnAlt2Username = "", ovpnAlt2Password = "",
+        ovpnAlt3Username = "", ovpnAlt3Password = "",
         ovpnKeyPassword = "",
         ovpnKeyPassphrase = "", ovpnSaveCredentials = true,
         ovpnDnsOverride = "", ovpnMtu = 0,

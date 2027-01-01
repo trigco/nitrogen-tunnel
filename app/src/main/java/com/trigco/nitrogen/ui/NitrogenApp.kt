@@ -1653,6 +1653,8 @@ fun NitrogenApp(
             sni = options.sni,
             icon = server.icon, flagCode = server.flagCode,
             credSource = server.cred,
+            perServerUsername = server.username,
+            perServerPassword = server.password,
         )
         if (!ok) return false
         session.current = server
@@ -2327,6 +2329,8 @@ fun NitrogenApp(
                     icon = server.icon,
                     flagCode = server.flagCode,
                     credSource = server.cred,
+                    perServerUsername = server.username,
+                    perServerPassword = server.password,
                 )
                 if (ok) {
                     showServers = false
@@ -2360,6 +2364,10 @@ fun NitrogenApp(
                                         icon = sibling.icon,
                                         flagCode = sibling.flagCode,
                                         credSource = sibling.cred,
+                                        perServerUsername =
+                                            sibling.username,
+                                        perServerPassword =
+                                            sibling.password,
                                     )
                                 if (ok2) {
                                     Toast.makeText(

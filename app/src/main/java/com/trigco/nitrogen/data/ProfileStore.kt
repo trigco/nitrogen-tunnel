@@ -300,6 +300,10 @@ class ProfileStore(context: Context) {
                 "ovpnAltPassword",
                 CredentialCipher.encrypt(profile.ovpnAltPassword),
             )
+            .put("ovpnAlt2Username", CredentialCipher.encrypt(profile.ovpnAlt2Username))
+            .put("ovpnAlt2Password", CredentialCipher.encrypt(profile.ovpnAlt2Password))
+            .put("ovpnAlt3Username", CredentialCipher.encrypt(profile.ovpnAlt3Username))
+            .put("ovpnAlt3Password", CredentialCipher.encrypt(profile.ovpnAlt3Password))
             .put(
                 "ovpnKeyPassword",
                 CredentialCipher.encrypt(profile.ovpnKeyPassword),
@@ -455,6 +459,10 @@ class ProfileStore(context: Context) {
             ovpnAltPassword = CredentialCipher.decrypt(
                 obj.optString("ovpnAltPassword"),
             ),
+            ovpnAlt2Username = CredentialCipher.decrypt(obj.optString("ovpnAlt2Username")),
+            ovpnAlt2Password = CredentialCipher.decrypt(obj.optString("ovpnAlt2Password")),
+            ovpnAlt3Username = CredentialCipher.decrypt(obj.optString("ovpnAlt3Username")),
+            ovpnAlt3Password = CredentialCipher.decrypt(obj.optString("ovpnAlt3Password")),
             ovpnKeyPassword = CredentialCipher.decrypt(
                 obj.optString("ovpnKeyPassword"),
             ).ifBlank {

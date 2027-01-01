@@ -32,6 +32,11 @@ class OpenVpnClient(
     },
     /** Persist a save-encrypted / session-only choice. */
     private val onStoreProfile: (TunnelProfile) -> Unit = {},
+    /** Remaining credential attempts (fallback chain);
+     *  null = derive from the profile. Child clients get
+     *  the tail so cert-only -> vpn/vpn advances once each. */
+    private val credAttempts:
+        List<OpenVpnConfig.CredAttempt>? = null,
     private val onStatus: (TunnelStatus) -> Unit,
 ) : ClientAPI_OpenVPNClient() {
 
@@ -102,6 +107,7 @@ class OpenVpnClient(
     private val secrets: List<String>
         get() = listOf(
             profile.ovpnPassword, profile.ovpnAltPassword,
+            profile.ovpnAlt2Password, profile.ovpnAlt3Password,
             profile.ovpnProxyPassword, profile.ovpnUsername,
             profile.ovpnAltUsername, profile.ovpnProxyUsername,
         ).filter { it.length >= 3 }
@@ -167,11 +173,25 @@ class OpenVpnClient(
                 *raw, recentLog.joinToString("\n"),
             ).stage == OpenVpnErrorStage.AUTH_REJECTED)
 
+    /** Ordered credential attempts (see
+     *  OpenVpnConfig.credentialAttempts): auth configs get
+     *  primary+alt as before; cert-only gets per-server
+     *  pair (if any), then no-auth, then VPN Gate vpn/vpn
+     *  for opengw/SoftEther shapes. The panel shared pair
+     *  is never among them for a cert-only config. */
+    private val attempts:
+        List<OpenVpnConfig.CredAttempt> by lazy {
+            credAttempts?.takeIf { it.isNotEmpty() }
+                ?: OpenVpnConfig.credentialAttempts(profile)
+        }
+
     private val hasAltPair: Boolean
-        get() = profile.ovpnAltUsername.isNotBlank() &&
-            profile.ovpnAltPassword.isNotBlank() &&
-            (profile.ovpnAltUsername != profile.ovpnUsername ||
-                profile.ovpnAltPassword != profile.ovpnPassword)
+        get() = attempts.size > 1
+
+    /** This attempt forces auth-user-pass onto a cert-only
+     *  config (per-server or vpn/vpn attempt). */
+    @Volatile
+    private var forceAuthUserPass: Boolean = false
 
     private enum class Outcome {
         DONE, AUTH_FAILED, DYNAMIC_CHALLENGE, CANCELLED,
@@ -187,6 +207,16 @@ class OpenVpnClient(
      * ONCE with that pair before any error reaches the UI.
      */
     fun run(relayPort: Int?) {
+        attempts.firstOrNull()?.let { first ->
+            forceAuthUserPass = first.forceAuthUserPass
+            effective = profile.copy(
+                ovpnUsername = first.username,
+                ovpnPassword = first.password,
+                ovpnAltUsername = "", ovpnAltPassword = "",
+                ovpnAlt2Username = "", ovpnAlt2Password = "",
+                ovpnAlt3Username = "", ovpnAlt3Password = "",
+            )
+        }
         var dynamicRound = 0
         var passphraseRetried = false
         while (true) {
@@ -294,19 +324,22 @@ class OpenVpnClient(
                             message = connectingMessage(),
                         ),
                     )
+                    val next = attempts[1]
                     val child = OpenVpnClient(
                         service,
                         profile.copy(
-                            ovpnUsername = profile.ovpnAltUsername,
-                            ovpnPassword = profile.ovpnAltPassword,
-                            ovpnAltUsername = "",
-                            ovpnAltPassword = "",
+                            ovpnUsername = next.username,
+                            ovpnPassword = next.password,
+                            ovpnAltUsername = "", ovpnAltPassword = "",
+                            ovpnAlt2Username = "", ovpnAlt2Password = "",
+                            ovpnAlt3Username = "", ovpnAlt3Password = "",
                             ovpnKeyPassphrase =
                                 effective.ovpnKeyPassphrase,
                         ),
                         prompt,
                         onStoreProfile,
-                        onStatus,
+                        credAttempts = attempts.drop(1),
+                        onStatus = onStatus,
                     )
                     activeChild = child
                     if (userStopped) {
@@ -393,7 +426,9 @@ class OpenVpnClient(
             }
         }
         return ClientAPI_Config().apply {
-            content = OpenVpnConfig.prepareForCore(effective, relayPort)
+            content = OpenVpnConfig.prepareForCore(
+                effective, relayPort, forceAuthUserPass,
+            )
             guiVersion = "Nitrogen Tunnel"
             // Compression follows the config (proven path):
             // full when the config frames/allows it, refused

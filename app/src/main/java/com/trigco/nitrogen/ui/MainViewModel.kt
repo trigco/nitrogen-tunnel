@@ -793,7 +793,9 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.XRAY,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAlt2Username = "", ovpnAlt2Password = "",
+            ovpnAlt3Username = "", ovpnAlt3Password = "", ovpnKeyPassword = "",
             ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
@@ -843,7 +845,9 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.WIREGUARD,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAlt2Username = "", ovpnAlt2Password = "",
+            ovpnAlt3Username = "", ovpnAlt3Password = "", ovpnKeyPassword = "",
             ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
@@ -905,7 +909,9 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.XRAY,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAlt2Username = "", ovpnAlt2Password = "",
+            ovpnAlt3Username = "", ovpnAlt3Password = "", ovpnKeyPassword = "",
             ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
@@ -1012,7 +1018,9 @@ class MainViewModel(
             smartTransport = false, quicTransport = false,
             profileType = ProfileType.WIREGUARD,
             ovpnConfig = "", ovpnUsername = "", ovpnPassword = "",
-            ovpnAltUsername = "", ovpnAltPassword = "", ovpnKeyPassword = "",
+            ovpnAltUsername = "", ovpnAltPassword = "",
+            ovpnAlt2Username = "", ovpnAlt2Password = "",
+            ovpnAlt3Username = "", ovpnAlt3Password = "", ovpnKeyPassword = "",
             ovpnKeyPassphrase = "",
             ovpnPayload = "",
             sshPassword = "", sshPrivateKey = "",
@@ -1132,6 +1140,8 @@ class MainViewModel(
         icon: String = "",
         flagCode: String? = null,
         credSource: String = "",
+        perServerUsername: String = "",
+        perServerPassword: String = "",
     ): Boolean {
         if (config.isBlank()) return false
         // Credential PAIRS are atomic: never mix inline user
@@ -1168,20 +1178,48 @@ class MainViewModel(
         } else {
             null
         }
-        val ordered = when (credSource.lowercase()) {
-            "shared" -> listOfNotNull(
-                sharedPair, secondShared, inlinePair,
-            )
-            "inline" -> listOfNotNull(
-                inlinePair, sharedPair, secondShared,
-            )
+        // Cert-only config (cert+key, no auth-user-pass —
+        // VPN Gate/OpenGW): NO credential pair at all,
+        // whatever the panel cred label says. Injecting the
+        // shared pair converted it to cert+user/pass and
+        // the server rejected it (Md, v0.8.82); the client
+        // chain then tries no-auth, then VPN Gate vpn/vpn.
+        // A panel "none"/"cert" source likewise never
+        // injects the shared pairs.
+        // Auth config: the config's OWN inline pair (or the
+        // panel per-server pair) is PRIMARY — cred=inline
+        // or inline auth present — and the shared pairs are
+        // fallback only, never overriding inline. The full
+        // chain is kept (primary + alt + alt2 + alt3); no
+        // pair is dropped as third/fourth any more.
+        val certOnly = inline?.isCertOnly == true
+        val noShared = credSource.lowercase().trim() in
+            setOf("none", "cert", "cert-only", "certonly")
+        val perServerPair = if (
+            perServerUsername.isNotBlank() &&
+            perServerPassword.isNotBlank()
+        ) {
+            perServerUsername to perServerPassword
+        } else {
+            null
+        }
+        val ordered = when {
+            certOnly -> emptyList()
+            noShared -> listOfNotNull(inlinePair, perServerPair)
             else -> listOfNotNull(
-                inlinePair, sharedPair, secondShared,
+                inlinePair, perServerPair,
+                sharedPair, secondShared,
             )
         }.distinct()
         val primaryPair = ordered.firstOrNull()
-            ?: (username to password)
+            ?: if (certOnly || noShared) {
+                "" to ""
+            } else {
+                username to password
+            }
         val altPair = ordered.getOrNull(1)
+        val alt2Pair = ordered.getOrNull(2)
+        val alt3Pair = ordered.getOrNull(3)
         // Fresh whitelist: no stale SSH/DNS fields, icon,
         // note, expiry or HWID from the previous profile.
         val next = resolverWhitelist().copy(
@@ -1199,6 +1237,10 @@ class MainViewModel(
             ovpnPassword = primaryPair.second,
             ovpnAltUsername = altPair?.first ?: "",
             ovpnAltPassword = altPair?.second ?: "",
+            ovpnAlt2Username = alt2Pair?.first ?: "",
+            ovpnAlt2Password = alt2Pair?.second ?: "",
+            ovpnAlt3Username = alt3Pair?.first ?: "",
+            ovpnAlt3Password = alt3Pair?.second ?: "",
             // Panel flag/icon reach the profile disc: explicit
             // icon wins, shield-flag/blank/glyph + resolved
             // flag becomes flag:XX.

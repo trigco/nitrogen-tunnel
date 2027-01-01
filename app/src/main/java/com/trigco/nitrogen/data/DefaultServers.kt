@@ -54,10 +54,17 @@ data class DefaultServer(
     val flag: String = "",
     val icon: String = "",
     /** Panel credential source: "inline" (config carries
-     *  its own pair) or "shared" (panel pairs). App used
-     *  to ignore this and always prefer inline, so a stale
-     *  inline pair in a shared server was tried first. */
+     *  its own pair), "shared" (panel pairs) or "none"
+     *  (cert-only config — no username/password at all,
+     *  v0.8.82). App used to ignore this and always prefer
+     *  inline, so a stale inline pair in a shared server
+     *  was tried first. */
     val cred: String = "shared",
+    /** Panel per-server pair (servers[].username/password),
+     *  when the panel publishes one outside the config.
+     *  Primary over the shared pairs; never logged/shown. */
+    val username: String = "",
+    val password: String = "",
 ) {
     val displayName: String
         get() = if (city.isBlank()) country else "$country · $city"
@@ -920,6 +927,8 @@ object DefaultServers {
                 .put("sni", s.sni).put("payload", s.payload)
                 .put("flag", s.flag).put("icon", s.icon)
                 .put("cred", s.cred)
+                .put("username", s.username)
+                .put("password", s.password)
                 .put("proxy", JSONObject()
                     .put("host", s.proxyHost)
                     .put("port", s.proxyPort)))
@@ -1144,9 +1153,28 @@ object DefaultServers {
                     ?.optInt("port", 0) ?: 0,
                 flag = s.optString("flag"),
                 icon = s.optString("icon"),
-                cred = s.optString("cred", "shared")
-                    .lowercase()
-                    .takeIf { it == "inline" } ?: "shared",
+                // Cert-only config shape wins over the panel
+                // label: a VPN Gate/OpenGW file stored with
+                // cred "shared" (or absent) is still "none" —
+                // injecting the shared pair broke its login.
+                // Auth configs keep the shared default so the
+                // existing catalogue is unchanged.
+                cred = run {
+                    val raw = s.optString("cred", "shared")
+                        .lowercase().trim()
+                    when {
+                        parsedConfig?.isCertOnly == true ->
+                            "none"
+                        raw == "inline" -> "inline"
+                        raw in setOf(
+                            "none", "cert", "cert-only",
+                            "certonly",
+                        ) -> "none"
+                        else -> "shared"
+                    }
+                },
+                username = s.optString("username"),
+                password = s.optString("password"),
             )
         }
         val annArr = root.optJSONArray("announcements")
