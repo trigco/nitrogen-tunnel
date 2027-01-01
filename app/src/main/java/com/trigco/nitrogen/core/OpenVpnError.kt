@@ -21,154 +21,143 @@ enum class OpenVpnErrorStage(
 ) {
     CERT_MISSING(
         "CERT_MISSING", "Certificate",
-        "সার্টিফিকেট পাওয়া যাচ্ছে না",
+        "",
         "Certificate missing",
-        "এই প্রোফাইলে দরকারি সার্টিফিকেট (CA বা client cert) নেই, " +
-            "তাই সার্ভার আপনার পরিচয় যাচাই করতে পারছে না।",
+        "" ,
         "This profile is missing a required certificate " +
             "(CA or client cert), so the server cannot verify you.",
-        "সম্পূর্ণ .ovpn ফাইল আবার import করুন — সার্টিফিকেটসহ।",
+        "",
         "Re-import the complete .ovpn file, certificates included.",
         retryable = false, editProfile = true,
     ),
     CERT_VERIFY_FAILED(
         "CERT_VERIFY_FAILED", "Certificate verify",
-        "সার্ভারের সার্টিফিকেট যাচাই হয়নি",
+        "",
         "Server certificate not trusted",
-        "সার্ভার যে সার্টিফিকেট দিয়েছে তা এই প্রোফাইলের CA দিয়ে " +
-            "যাচাই করা যায়নি। মেয়াদ শেষ বা ভুল সার্ভার হতে পারে।",
+        "" ,
         "The server certificate could not be verified against " +
             "this profile's CA. It may be expired or the wrong server.",
-        "প্রোভাইডারের নতুন .ovpn নিন, অথবা অন্য সার্ভার চেষ্টা করুন।",
+        "",
         "Get a fresh .ovpn from the provider, or try another server.",
         retryable = false, editProfile = true,
     ),
     KEY_PASSPHRASE_WRONG(
         "KEY_PASSPHRASE_WRONG", "Private key",
-        "কী-এর পাসফ্রেজ ভুল",
+        "",
         "Private-key passphrase wrong",
-        "আপনার client key খুলতে যে পাসফ্রেজ লাগে, সেটা মেলেনি। " +
-            "এটা লগইন পাসওয়ার্ডের থেকে আলাদা।",
+        "" ,
         "The passphrase that unlocks your client key did not " +
             "match. This is separate from the login password.",
-        "সঠিক key passphrase দিন, অথবা নতুন .ovpn import করুন।",
+        "",
         "Enter the correct key passphrase, or re-import the .ovpn.",
         retryable = false, editProfile = true,
     ),
     OTP_REQUIRED(
         "OTP_REQUIRED", "One-time code",
-        "ওয়ান-টাইম কোড (OTP) লাগবে",
+        "",
         "One-time code (OTP) needed",
-        "সার্ভার পাসওয়ার্ডের পাশাপাশি একবারের কোড চাইছে " +
-            "(authenticator app-এর কোড)। শুধু পাসওয়ার্ডে হবে না।",
+        "" ,
         "The server also wants a one-time code from your " +
             "authenticator app. The password alone is not enough.",
-        "লগইনের সময় OTP ঘরে বর্তমান কোডটা দিন, তারপর আবার চেষ্টা করুন।",
+        "",
         "Enter the current OTP at login, then try again.",
         retryable = true, editProfile = true,
     ),
     TLS_CRYPT_MISMATCH(
         "TLS_CRYPT_MISMATCH", "tls-crypt / tls-auth",
-        "tls-crypt কী মেলেনি",
+        "",
         "tls-crypt key mismatch",
-        "কন্ট্রোল চ্যানেলের গোপন কী (tls-crypt/tls-auth) সার্ভারের " +
-            "সাথে মেলেনি, তাই সার্ভার সাড়াই দিচ্ছে না।",
+        "" ,
         "The control-channel secret key (tls-crypt/tls-auth) " +
             "does not match the server, so it stays silent.",
-        "এই সার্ভারের হালনাগাদ .ovpn আবার import করুন।",
+        "",
         "Re-import the current .ovpn for this server.",
         retryable = false, editProfile = true,
     ),
     CIPHER_UNSUPPORTED(
         "CIPHER_UNSUPPORTED", "Cipher",
-        "এই সাইফার সাপোর্ট করে না",
+        "",
         "Cipher not supported",
-        "প্রোফাইল বা সার্ভার এমন encryption cipher চাইছে যা এই " +
-            "ইঞ্জিনে নেই, তাই ডেটা চ্যানেল খুলছে না।",
+        "" ,
         "The profile or server asks for an encryption cipher " +
             "this engine does not have, so the data channel cannot open.",
-        "data-ciphers-এ AES-256-GCM রেখে নতুন .ovpn নিন।",
+        "",
         "Get a fresh .ovpn with AES-256-GCM in data-ciphers.",
         retryable = false, editProfile = true,
     ),
     REMOTE_CERT_TLS(
         "REMOTE_CERT_TLS", "remote-cert-tls",
-        "সার্ভার সার্টিফিকেটের ধরন মেলেনি",
+        "",
         "Server certificate type mismatch",
-        "প্রোফাইলে remote-cert-tls দিয়ে সার্ভার-ধরনের সার্টিফিকেট " +
-            "চাওয়া হয়েছে, কিন্তু সার্ভারের সার্টিফিকেট সেই ধরনের নয়।",
+        "" ,
         "The profile requires a server-type certificate " +
             "(remote-cert-tls), but the server presented another type.",
-        "প্রোভাইডারের ঠিক .ovpn নিন — remote-cert-tls নিজে মুছবেন না, " +
-            "ওটা নিরাপত্তার জন্য।",
+        "" ,
         "Get the provider's correct .ovpn — do not just delete " +
             "remote-cert-tls; it is a security check.",
         retryable = false, editProfile = true,
     ),
     AUTH_REJECTED(
         "AUTH_REJECTED", "Login",
-        "লগইন গ্রহণ হয়নি",
+        "",
         "Login rejected",
-        "সার্ভার username/password গ্রহণ করেনি। মেয়াদ শেষ, " +
-            "সেশন লিমিট, বা ভুল পাসওয়ার্ড হতে পারে।",
+        "" ,
         "The server rejected the username/password. It may be " +
             "expired, at its session limit, or simply wrong.",
-        "পাসওয়ার্ড যাচাই করুন, অথবা অন্য শহর/সার্ভার চেষ্টা করুন।",
+        "",
         "Check the password, or try another city/server.",
         retryable = true, editProfile = true,
     ),
     TLS_HANDSHAKE(
         "TLS_HANDSHAKE", "TLS handshake",
-        "নিরাপদ হ্যান্ডশেক হয়নি",
+        "",
         "TLS handshake failed",
-        "সার্ভারের সাথে নিরাপদ সংযোগ (TLS) তৈরি হয়নি। নেটওয়ার্ক " +
-            "বাধা বা সার্ভারের সমস্যা হতে পারে।",
+        "" ,
         "The secure TLS connection to the server could not be " +
             "set up. The network may be interfering, or the server is faulty.",
-        "TCP মোড বা অন্য সার্ভার চেষ্টা করুন।",
+        "",
         "Try TCP mode or another server.",
         retryable = true, editProfile = false,
     ),
     CONFIG_INVALID(
         "CONFIG_INVALID", "Config",
-        "কনফিগে সমস্যা আছে",
+        "",
         "Config problem",
-        "এই .ovpn কনফিগের কোনো লাইন ইঞ্জিন বুঝতে পারেনি।",
+        "",
         "The engine could not understand a line in this .ovpn config.",
-        "প্রোফাইল edit করে লাইনটা ঠিক করুন, অথবা আবার import করুন।",
+        "",
         "Edit the profile to fix the line, or re-import it.",
         retryable = false, editProfile = true,
     ),
     TIMEOUT(
         "TIMEOUT", "No reply",
-        "সার্ভার সাড়া দিচ্ছে না",
+        "",
         "Server did not reply",
-        "সময় শেষ, সার্ভার থেকে কোনো উত্তর আসেনি। ব্লক, বন্ধ, " +
-            "বা নেটওয়ার্কের সমস্যা হতে পারে।",
+        "" ,
         "No reply from the server before the timeout. It may be " +
             "blocked, down, or unreachable on this network.",
-        "TCP মোড বা অন্য শহর চেষ্টা করুন।",
+        "",
         "Try TCP mode or another city.",
         retryable = true, editProfile = false,
     ),
     NETWORK_UNREACHABLE(
         "NETWORK_UNREACHABLE", "Network",
-        "নেটওয়ার্কে পৌঁছানো যাচ্ছে না",
+        "",
         "Network unreachable",
-        "সার্ভারের ঠিকানা খুঁজে পাওয়া বা সেখানে পৌঁছানো যাচ্ছে না।",
+        "",
         "The server address could not be resolved or reached.",
-        "ইন্টারনেট সংযোগ দেখুন, তারপর আবার চেষ্টা করুন।",
+        "",
         "Check the internet connection, then try again.",
         retryable = true, editProfile = false,
     ),
     UNKNOWN(
         "UNKNOWN", "OpenVPN",
-        "সংযোগ হয়নি",
+        "",
         "Connection failed",
-        "OpenVPN সংযোগ তৈরি হয়নি। Logs-এ stage কোডটা আছে।",
+        "",
         "The OpenVPN connection could not be established. " +
             "The stage code is in Logs.",
-        "আবার চেষ্টা করুন, অথবা অন্য সার্ভার নিন।",
+        "",
         "Try again, or pick another server.",
         retryable = true, editProfile = false,
     ),

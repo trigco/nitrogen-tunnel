@@ -109,13 +109,6 @@ internal fun OpenVpnErrorSheet(
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    stage.titleBn,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontFamily = BalooDa2FontFamily,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
-                )
-                Text(
                     stage.titleEn,
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onSurfaceVariant,
@@ -133,20 +126,9 @@ internal fun OpenVpnErrorSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        stage.bodyBn,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontFamily = BalooDa2FontFamily,
-                    )
-                    Text(
                         stage.bodyEn,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
-                    )
-                    Text(
-                        stage.actionBn,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontFamily = BalooDa2FontFamily,
-                        fontWeight = FontWeight.Bold,
                     )
                     Text(
                         stage.actionEn,
@@ -160,21 +142,21 @@ internal fun OpenVpnErrorSheet(
             // else close. Logs stay tonal.
             when {
                 stage.retryable -> PillButton(
-                    text = "আবার চেষ্টা · Try again",
+                    text = "Try again",
                     icon = NitrogenIcons.Refresh,
                     height = 56.dp,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onRetry,
                 )
                 stage.editProfile && !locked -> PillButton(
-                    text = "প্রোফাইল ঠিক করুন · Edit profile",
+                    text = "Edit profile",
                     icon = NitrogenIcons.Tune,
                     height = 56.dp,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onEditProfile,
                 )
                 else -> PillButton(
-                    text = "বন্ধ করুন · Close",
+                    text = "Close",
                     height = 56.dp,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onDismiss,

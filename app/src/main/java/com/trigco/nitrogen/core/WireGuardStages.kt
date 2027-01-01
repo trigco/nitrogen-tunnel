@@ -88,33 +88,15 @@ object WireGuardStages {
      * server/key — it does not claim which one it is.
      */
     fun userMessage(stage: WgStage): String = when (stage) {
-        WgStage.RESOLVE ->
-            "সার্ভারের ঠিকানা পাওয়া যায়নি (stage=resolve: " +
-                "DNS lookup failed) — নেটওয়ার্ক চেক করে আবার " +
-                "চেষ্টা করুন।"
+        WgStage.RESOLVE -> "Server address not found. Check network."
         WgStage.HANDSHAKE_TIMEOUT ->
-            "WireGuard handshake হয়নি (stage=handshake-timeout) " +
-                "— ক্যারিয়ার UDP ব্লক করতে পারে, সার্ভার বন্ধ " +
-                "থাকতে পারে, বা কী মিলছে না। WiFi-তে একবার " +
-                "টেস্ট করুন: WiFi-তে চললে সমস্যা ক্যারিয়ারের।"
-        WgStage.PROBE ->
-            "Handshake হয়েছে কিন্তু ডেটা যাচ্ছে না " +
-                "(stage=probe: no data through tunnel) — " +
-                "সার্ভারের forwarding / AllowedIPs সমস্যা " +
-                "হতে পারে।"
-        WgStage.CONFIG ->
-            "WireGuard কনফিগে সমস্যা (stage=config) — " +
-                "প্রোফাইলটি আবার ইমপোর্ট করে চেষ্টা করুন।"
-        WgStage.TUN ->
-            "VPN ইন্টারফেস তৈরি হয়নি (stage=tun) — VPN " +
-                "permission চেক করে আবার চেষ্টা করুন।"
-        WgStage.STOPPED ->
-            "সংযোগ বন্ধ করা হয়েছে (stage=stopped)।"
-        WgStage.UNKNOWN ->
-            "WireGuard সংযোগ হয়নি (stage=unknown) — Logs " +
-                "ট্যাবে stage লাইনটি দেখুন।"
+            "Handshake failed. UDP may be blocked — try WiFi."
+        WgStage.PROBE -> "Connected, but no data. Check AllowedIPs."
+        WgStage.CONFIG -> "Config problem. Re-import profile."
+        WgStage.TUN -> "VPN interface failed. Check permission."
+        WgStage.STOPPED -> "Stopped."
+        WgStage.UNKNOWN -> "Connection failed. See Logs."
     }
-
     /**
      * One-line tx/rx verdict for AppLog (counters only). This
      * is the split that tells the next debug step apart:
