@@ -1204,7 +1204,7 @@ class MainViewModel(
             null
         }
         val ordered = when {
-            certOnly -> emptyList()
+            certOnly -> listOfNotNull(perServerPair)
             noShared -> listOfNotNull(inlinePair, perServerPair)
             else -> listOfNotNull(
                 inlinePair, perServerPair,

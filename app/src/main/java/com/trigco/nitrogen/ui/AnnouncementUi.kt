@@ -4,12 +4,17 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +24,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +39,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,15 +58,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.DefaultServers
 import com.trigco.nitrogen.data.PanelAnnouncement
@@ -224,6 +239,18 @@ fun AnnouncementHost(
     }
 }
 
+// Quick reactions in the sheet row; the "+" picker expands to
+// the full grid below. All long-standing Unicode emoji so they
+// render (never tofu) on older Android versions too.
+private val QUICK_REACTIONS =
+    listOf("❤️", "😂", "😮", "😢", "👍", "👎")
+private val PICKER_REACTIONS = listOf(
+    "❤️", "😂", "😮", "😢", "👍", "👎", "🔥", "🎉",
+    "🙏", "😍", "🤔", "😡", "👏", "💯", "😊", "😎",
+    "🤣", "😭", "😱", "😴", "💪", "👀", "⭐", "💔",
+    "🙌", "🤝", "😅", "😁", "😉", "😘", "🤗", "😇",
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DeviceMessageSheet(
@@ -232,8 +259,53 @@ private fun DeviceMessageSheet(
     onAction: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetMaxHeight =
         (LocalConfiguration.current.screenHeightDp * 0.92f).dp
+    // Reaction/reply state lives in the sheet; reacting or
+    // replying never dismisses it. Both queue into the
+    // persisted outbox first, then flush on IO, so offline
+    // actions still reach the panel on the next launch.
+    var reaction by remember(msg.id) {
+        mutableStateOf(
+            DefaultServers.deviceMessageReaction(context, msg.id),
+        )
+    }
+    var pickerOpen by remember(msg.id) { mutableStateOf(false) }
+    var reply by remember(msg.id) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    var replySent by remember(msg.id) { mutableStateOf(false) }
+
+    fun flushOutbox() {
+        scope.launch(Dispatchers.IO) {
+            DefaultServers.flushDeviceMessageAcks(context)
+        }
+    }
+    fun react(emoji: String) {
+        // Tapping the selected emoji again removes it.
+        val next = if (reaction == emoji) "" else emoji
+        reaction = next
+        DefaultServers.queueDeviceMessageReaction(
+            context, msg.id, next,
+        )
+        flushOutbox()
+    }
+    fun sendReply() {
+        val text = reply.text.trim()
+        if (text.isEmpty()) return
+        if (DefaultServers.queueDeviceMessageReply(
+                context, msg.id, text,
+            ).isEmpty()
+        ) {
+            return
+        }
+        reply = TextFieldValue("")
+        replySent = true
+        flushOutbox()
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(
@@ -250,6 +322,7 @@ private fun DeviceMessageSheet(
                 .fillMaxWidth()
                 .heightIn(max = sheetMaxHeight)
                 .padding(horizontal = 24.dp)
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -317,6 +390,156 @@ private fun DeviceMessageSheet(
                         color = colors.onSurfaceVariant,
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                // A picker-chosen reaction takes the last quick
+                // slot so the selection stays visible (and
+                // removable) with the picker closed.
+                val quickRow = if (reaction.isNotEmpty() &&
+                    reaction !in QUICK_REACTIONS
+                ) {
+                    QUICK_REACTIONS.dropLast(1) + reaction
+                } else {
+                    QUICK_REACTIONS
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    quickRow.forEach { emoji ->
+                        ReactionCell(
+                            emoji = emoji,
+                            selected = reaction == emoji,
+                            modifier = Modifier.weight(1f),
+                        ) { react(emoji) }
+                    }
+                    ReactionMoreCell(
+                        expanded = pickerOpen,
+                        modifier = Modifier.weight(1f),
+                    ) { pickerOpen = !pickerOpen }
+                }
+                AnimatedVisibility(
+                    visible = pickerOpen,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Column(
+                        Modifier.padding(top = 4.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(4.dp),
+                    ) {
+                        PICKER_REACTIONS.chunked(8)
+                            .forEach { row ->
+                                Row(Modifier.fillMaxWidth()) {
+                                    row.forEach { emoji ->
+                                        ReactionCell(
+                                            emoji = emoji,
+                                            selected =
+                                                reaction == emoji,
+                                            modifier =
+                                                Modifier.weight(1f),
+                                        ) {
+                                            react(emoji)
+                                            pickerOpen = false
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    OutlinedTextField(
+                        value = reply,
+                        onValueChange = { value ->
+                            val capped = value.text.take(500)
+                            reply = value.copy(
+                                annotatedString =
+                                    banglaAnnotated(capped),
+                                selection = TextRange(
+                                    value.selection.start
+                                        .coerceAtMost(capped.length),
+                                    value.selection.end
+                                        .coerceAtMost(capped.length),
+                                ),
+                            )
+                            if (capped.isNotEmpty()) {
+                                replySent = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text(banglaAnnotated("Reply…")) },
+                        shape = RoundedCornerShape(24.dp),
+                        maxLines = 4,
+                        textStyle = MaterialTheme.typography
+                            .bodyLarge,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor =
+                                colors.surfaceContainerHigh,
+                            unfocusedContainerColor =
+                                colors.surfaceContainerHigh,
+                            focusedBorderColor = colors.primary,
+                            unfocusedBorderColor =
+                                colors.outlineVariant,
+                        ),
+                    )
+                    Button(
+                        onClick = ::sendReply,
+                        enabled = reply.text.isNotBlank(),
+                        modifier = Modifier.height(56.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = 18.dp,
+                        ),
+                    ) {
+                        Text("Send", fontWeight = FontWeight.Bold)
+                    }
+                }
+                AnimatedVisibility(
+                    visible = replySent,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Row(
+                        Modifier.padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(colors.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                NitrogenIcons.Check,
+                                contentDescription = null,
+                                tint = colors.onPrimaryContainer,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            banglaAnnotated("Sent"),
+                            style = MaterialTheme.typography
+                                .labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (reply.text.length > 400) {
+                    Text(
+                        "${reply.text.length}/500",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.End),
+                    )
+                }
             }
             if (msg.actionUrl.isNotBlank()) {
                 Row(
@@ -366,6 +589,100 @@ private fun DeviceMessageSheet(
                     Text("Got it", fontWeight = FontWeight.Bold)
                 }
             }
+        }
+    }
+}
+
+/**
+ * One emoji reaction target: symmetric 48dp-high cell (width
+ * shares the row evenly), tonal disc, selected = primary
+ * container fill + primary ring. Press ripple is clipped to
+ * the cell and the shape never changes on press.
+ */
+@Composable
+private fun ReactionCell(
+    emoji: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier
+            .height(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                this.selected = selected
+                contentDescription = "React $emoji"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(
+                    if (selected) colors.primaryContainer
+                    else colors.surfaceContainerHigh,
+                )
+                .then(
+                    if (selected) {
+                        Modifier.border(
+                            2.dp, colors.primary, CircleShape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(emoji, fontSize = 22.sp)
+        }
+    }
+}
+
+/** "+" cell expanding the in-sheet emoji picker grid. */
+@Composable
+private fun ReactionMoreCell(
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier
+            .height(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                selected = expanded
+                contentDescription = "More reactions"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(
+                    if (expanded) colors.primaryContainer
+                    else colors.surfaceContainerHigh,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                NitrogenIcons.Add,
+                contentDescription = null,
+                tint = if (expanded) {
+                    colors.onPrimaryContainer
+                } else {
+                    colors.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .size(22.dp)
+                    .rotate(if (expanded) 45f else 0f),
+            )
         }
     }
 }

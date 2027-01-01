@@ -218,10 +218,14 @@ object UsageReporter {
         } ?: return
         val sentUp = snapshot.up
         val sentDown = snapshot.down
-        // Direct-message read acks ride the usage POST too, so
-        // the panel flips to Read even if the immediate ack on
-        // dismiss failed offline.
+        // Direct-message read acks, reactions and replies ride
+        // the usage POST too, so the panel catches up even if
+        // the immediate flush on dismiss/react/reply failed
+        // offline. Entries clear only on HTTP 200 (below).
         val readIds = DefaultServers.pendingReadMessageIds(context)
+        val reactions =
+            DefaultServers.pendingMessageReactions(context)
+        val replies = DefaultServers.pendingMessageReplies(context)
         val ts = System.currentTimeMillis() / 1000
         val body = JSONObject()
             .put("hwid", hwid)
@@ -237,6 +241,32 @@ object UsageReporter {
             .put("manufacturer", Build.MANUFACTURER ?: "")
             .put("android", Build.VERSION.RELEASE ?: "")
             .put("readMessageIds", JSONArray(readIds))
+            .put(
+                "messageReactions",
+                JSONArray().apply {
+                    reactions.forEach { (id, emoji) ->
+                        put(
+                            JSONObject()
+                                .put("id", id)
+                                .put("emoji", emoji),
+                        )
+                    }
+                },
+            )
+            .put(
+                "messageReplies",
+                JSONArray().apply {
+                    replies.forEach { r ->
+                        put(
+                            JSONObject()
+                                .put("id", r.id)
+                                .put("replyId", r.replyId)
+                                .put("text", r.text)
+                                .put("ts", r.ts),
+                        )
+                    }
+                },
+            )
             .toString()
         val ok = try {
             val conn = URL(USAGE_URL).openConnection()
@@ -261,7 +291,9 @@ object UsageReporter {
             false
         }
         if (!ok) return
-        DefaultServers.clearReadMessageAcks(context, readIds)
+        DefaultServers.clearMessageOutbox(
+            context, readIds, reactions, replies,
+        )
         synchronized(lock) {
             val prefs = prefs(context)
             prefs.edit()

@@ -185,6 +185,20 @@ data class PanelDeviceMessage(
     }
 }
 
+/**
+ * One user reply to a [PanelDeviceMessage], queued in the
+ * device-message outbox until the signed usage POST carries it
+ * as `messageReplies[]` ({id,replyId,text,ts}). [replyId] is a
+ * client-generated unique id so a re-sent outbox (offline
+ * retry, concurrent usage flush) dedupes panel-side.
+ */
+data class DeviceMessageReply(
+    val id: String,
+    val replyId: String,
+    val text: String,
+    val ts: Long,
+)
+
 fun parseAnnouncementExpiry(raw: String?): Long {
     val value = raw?.trim().orEmpty()
     if (value.isEmpty() || value.equals("null", true)) return 0L
@@ -1571,6 +1585,219 @@ object DefaultServers {
         prefs.edit().putStringSet("pending_acks", left).apply()
     }
 
+    // ---- device-message reactions + replies outbox ----
+    // Selected reaction per message id persists ("reactions",
+    // msgId -> emoji) so reopening a sheet shows it; the owed
+    // copy ("pending_reactions", latest per message wins, empty
+    // emoji = removal) and queued replies ("pending_replies",
+    // JSON array) flush on the same signed usage POST as the
+    // read acks and clear only on HTTP 200.
+
+    private val msgOutboxLock = Any()
+
+    private fun msgJsonObject(
+        prefs: android.content.SharedPreferences, key: String,
+    ): JSONObject = try {
+        JSONObject(prefs.getString(key, null) ?: "{}")
+    } catch (_: Exception) {
+        JSONObject()
+    }
+
+    /** Emoji this device reacted with, "" when none. */
+    fun deviceMessageReaction(
+        context: Context, id: String,
+    ): String = synchronized(msgOutboxLock) {
+        msgJsonObject(msgPrefs(context), "reactions")
+            .optString(id)
+    }
+
+    /**
+     * Records [emoji] as this device's reaction to message
+     * [id] ("" removes it) and queues it for the panel,
+     * replacing any still-pending reaction for that message.
+     */
+    fun queueDeviceMessageReaction(
+        context: Context, id: String, emoji: String,
+    ) {
+        if (id.isBlank()) return
+        synchronized(msgOutboxLock) {
+            val prefs = msgPrefs(context)
+            val selected = msgJsonObject(prefs, "reactions")
+            if (emoji.isEmpty()) selected.remove(id)
+            else selected.put(id, emoji)
+            // Bound the store; oldest messages lose their
+            // remembered reaction first (arbitrary order).
+            while (selected.length() > 100) {
+                val keys = selected.keys()
+                var dropped = false
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key != id) {
+                        selected.remove(key)
+                        dropped = true
+                        break
+                    }
+                }
+                if (!dropped) break
+            }
+            val pending = msgJsonObject(prefs, "pending_reactions")
+            pending.put(id, emoji)
+            prefs.edit()
+                .putString("reactions", selected.toString())
+                .putString("pending_reactions", pending.toString())
+                .apply()
+        }
+    }
+
+    /** Reactions still owed to the panel (msgId -> emoji). */
+    fun pendingMessageReactions(
+        context: Context,
+    ): Map<String, String> = synchronized(msgOutboxLock) {
+        val pending = msgJsonObject(
+            msgPrefs(context), "pending_reactions",
+        )
+        val out = LinkedHashMap<String, String>()
+        val keys = pending.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            out[key] = pending.optString(key)
+        }
+        out
+    }
+
+    /**
+     * Queues a reply to message [id] (trimmed, capped at 500
+     * chars) and returns its unique client id, or "" when the
+     * text is empty and nothing was queued.
+     */
+    fun queueDeviceMessageReply(
+        context: Context, id: String, text: String,
+    ): String {
+        val clean = text.trim().take(500)
+        if (id.isBlank() || clean.isEmpty()) return ""
+        val reply = DeviceMessageReply(
+            id = id,
+            replyId = java.util.UUID.randomUUID().toString(),
+            text = clean,
+            ts = System.currentTimeMillis(),
+        )
+        synchronized(msgOutboxLock) {
+            val prefs = msgPrefs(context)
+            val queued = pendingMessageRepliesLocked(prefs)
+                .takeLast(49) + reply
+            prefs.edit().putString(
+                "pending_replies",
+                JSONArray().apply {
+                    queued.forEach { r ->
+                        put(
+                            JSONObject()
+                                .put("id", r.id)
+                                .put("replyId", r.replyId)
+                                .put("text", r.text)
+                                .put("ts", r.ts),
+                        )
+                    }
+                }.toString(),
+            ).apply()
+        }
+        return reply.replyId
+    }
+
+    private fun pendingMessageRepliesLocked(
+        prefs: android.content.SharedPreferences,
+    ): List<DeviceMessageReply> {
+        val arr = try {
+            JSONArray(prefs.getString("pending_replies", null)
+                ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val out = ArrayList<DeviceMessageReply>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val replyId = o.optString("replyId")
+            val text = o.optString("text")
+            if (replyId.isBlank() || text.isBlank()) continue
+            out += DeviceMessageReply(
+                id = o.optString("id"),
+                replyId = replyId,
+                text = text,
+                ts = o.optLong("ts"),
+            )
+        }
+        return out
+    }
+
+    /** Replies still owed to the panel, oldest first. */
+    fun pendingMessageReplies(
+        context: Context,
+    ): List<DeviceMessageReply> = synchronized(msgOutboxLock) {
+        pendingMessageRepliesLocked(msgPrefs(context))
+    }
+
+    /**
+     * Drops exactly the outbox entries a successful (HTTP 200)
+     * usage POST carried. A reaction queued again while that
+     * POST was in flight has a different value and survives;
+     * replies clear by [DeviceMessageReply.replyId].
+     */
+    fun clearMessageOutbox(
+        context: Context,
+        readIds: Collection<String>,
+        reactions: Map<String, String>,
+        replies: List<DeviceMessageReply>,
+    ) {
+        if (readIds.isEmpty() && reactions.isEmpty() &&
+            replies.isEmpty()
+        ) {
+            return
+        }
+        synchronized(msgOutboxLock) {
+            val prefs = msgPrefs(context)
+            val edit = prefs.edit()
+            if (readIds.isNotEmpty()) {
+                val left = (prefs.getStringSet(
+                    "pending_acks", emptySet(),
+                ) ?: emptySet()).toMutableSet()
+                readIds.forEach { left.remove("$it:read") }
+                edit.putStringSet("pending_acks", left)
+            }
+            if (reactions.isNotEmpty()) {
+                val pending = msgJsonObject(
+                    prefs, "pending_reactions",
+                )
+                reactions.forEach { (id, emoji) ->
+                    if (pending.optString(id, "\u0000") == emoji) {
+                        pending.remove(id)
+                    }
+                }
+                edit.putString(
+                    "pending_reactions", pending.toString(),
+                )
+            }
+            if (replies.isNotEmpty()) {
+                val sent = replies.map { it.replyId }.toSet()
+                val left = pendingMessageRepliesLocked(prefs)
+                    .filter { it.replyId !in sent }
+                edit.putString(
+                    "pending_replies",
+                    JSONArray().apply {
+                        left.forEach { r ->
+                            put(
+                                JSONObject()
+                                    .put("id", r.id)
+                                    .put("replyId", r.replyId)
+                                    .put("text", r.text)
+                                    .put("ts", r.ts),
+                            )
+                        }
+                    }.toString(),
+                )
+            }
+            edit.apply()
+        }
+    }
+
     fun queueDeviceMessageAck(
         context: Context, id: String, status: String,
     ) {
@@ -1590,15 +1817,61 @@ object DefaultServers {
      */
     fun ackDeviceMessageRead(
         context: Context, ids: List<String>,
+    ): Boolean = postDeviceMessageOutbox(
+        context, ids, emptyMap(), emptyList(),
+    )
+
+    /**
+     * Blocking; call on IO. One signed usage POST carrying
+     * every owed direct-message entry: `readMessageIds`,
+     * `messageReactions` ([{id,emoji}], empty emoji removes)
+     * and `messageReplies` ([{id,replyId,text,ts}]). Zero
+     * deltas: counters are untouched. True only on HTTP 200.
+     */
+    fun postDeviceMessageOutbox(
+        context: Context,
+        readIds: List<String>,
+        reactions: Map<String, String>,
+        replies: List<DeviceMessageReply>,
     ): Boolean {
-        if (ids.isEmpty()) return true
+        if (readIds.isEmpty() && reactions.isEmpty() &&
+            replies.isEmpty()
+        ) {
+            return true
+        }
         val hwid = DeviceHwid.current(context)
         if (hwid.isBlank()) return false
         val ts = System.currentTimeMillis() / 1000
         val body = JSONObject().put("hwid", hwid).put("ts", ts)
             .put("sig", hmacHex(hwid, ts))
             .put("up", 0).put("down", 0)
-            .put("readMessageIds", JSONArray(ids))
+            .put("readMessageIds", JSONArray(readIds))
+            .put(
+                "messageReactions",
+                JSONArray().apply {
+                    reactions.forEach { (id, emoji) ->
+                        put(
+                            JSONObject()
+                                .put("id", id)
+                                .put("emoji", emoji),
+                        )
+                    }
+                },
+            )
+            .put(
+                "messageReplies",
+                JSONArray().apply {
+                    replies.forEach { r ->
+                        put(
+                            JSONObject()
+                                .put("id", r.id)
+                                .put("replyId", r.replyId)
+                                .put("text", r.text)
+                                .put("ts", r.ts),
+                        )
+                    }
+                },
+            )
             .toString()
         return try {
             val conn = URL(
@@ -1625,11 +1898,27 @@ object DefaultServers {
         }
     }
 
-    /** Blocking; call on IO. Flushes the persisted ack outbox. */
+    /**
+     * Blocking; call on IO. Flushes the whole persisted
+     * direct-message outbox (read acks + reactions + replies)
+     * in one POST; entries clear only on HTTP 200, so an
+     * offline react/reply/dismiss reaches the panel on the
+     * next launch or flush.
+     */
     fun flushDeviceMessageAcks(context: Context) {
         val ids = pendingReadMessageIds(context)
-        if (ids.isNotEmpty() && ackDeviceMessageRead(context, ids)) {
-            clearReadMessageAcks(context, ids)
+        val reactions = pendingMessageReactions(context)
+        val replies = pendingMessageReplies(context)
+        if (ids.isEmpty() && reactions.isEmpty() &&
+            replies.isEmpty()
+        ) {
+            return
+        }
+        if (postDeviceMessageOutbox(
+                context, ids, reactions, replies,
+            )
+        ) {
+            clearMessageOutbox(context, ids, reactions, replies)
         }
     }
 
