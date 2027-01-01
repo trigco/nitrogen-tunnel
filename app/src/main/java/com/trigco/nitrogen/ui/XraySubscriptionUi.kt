@@ -851,6 +851,16 @@ private fun SubscriptionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (sub.description.isNotBlank()) {
+                        Text(
+                            sub.description,
+                            style = MaterialTheme.typography
+                                .bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
                         buildString {
                             // Never a fake 0: while the first

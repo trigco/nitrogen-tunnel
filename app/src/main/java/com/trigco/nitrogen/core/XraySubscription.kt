@@ -136,6 +136,12 @@ object XraySubscription {
          * User subscriptions always leave this blank.
          */
         val icon: String = "",
+        /**
+         * Panel description (`description` on a panel
+         * `xraySubscriptions[]` entry), shown under the
+         * subscription name in the app. User subs: blank.
+         */
+        val description: String = "",
         /** Unsupported/malformed lines skipped on last fetch. */
         val skippedCount: Int = 0,
         val etag: String = "",

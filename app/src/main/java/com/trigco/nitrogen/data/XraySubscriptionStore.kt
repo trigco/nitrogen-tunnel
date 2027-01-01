@@ -156,6 +156,7 @@ class XraySubscriptionStore(context: Context) {
                 skippedCount = inline?.skipped
                     ?: old?.skippedCount ?: 0,
                 icon = entry.icon,
+                description = entry.description,
                 etag = if (urlChanged) "" else old?.etag.orEmpty(),
                 expectedCount = when {
                     inline != null -> XraySubscription
@@ -277,6 +278,7 @@ class XraySubscriptionStore(context: Context) {
                 .put("skippedCount", sub.skippedCount)
                 .put("expectedCount", sub.expectedCount)
                 .put("icon", sub.icon)
+                .put("description", sub.description)
                 .put("etag", sub.etag)
                 .put(
                     "userInfo",
@@ -369,6 +371,7 @@ class XraySubscriptionStore(context: Context) {
                 skippedCount = o.optInt("skippedCount"),
                 expectedCount = o.optInt("expectedCount", -1),
                 icon = o.optString("icon"),
+                description = o.optString("description"),
                 etag = o.optString("etag"),
             )
         }
