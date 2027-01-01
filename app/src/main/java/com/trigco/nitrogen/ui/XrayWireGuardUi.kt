@@ -592,7 +592,8 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         onManualChange()
     }
 
-    fun validationError(): String? = XrayConfig.validate(build())
+    fun validationError(): String? =
+        fieldErrors().values.firstOrNull() ?: XrayConfig.validate(build())
 }
 
 class WireGuardForm(profile: TunnelProfile = TunnelProfile()) {

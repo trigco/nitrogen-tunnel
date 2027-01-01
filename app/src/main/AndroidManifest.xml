@@ -54,6 +54,11 @@
                 <data android:scheme="ss" />
                 <data android:scheme="hysteria2" />
                 <data android:scheme="hy2" />
+                <data android:scheme="socks" />
+                <data android:scheme="socks5" />
+                <data android:scheme="socks5h" />
+                <data android:scheme="socks4" />
+                <data android:scheme="socks4a" />
             </intent-filter>
             <intent-filter android:label="Nitrogen WireGuard profile">
                 <action android:name="android.intent.action.VIEW" />

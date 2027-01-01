@@ -1710,7 +1710,7 @@ object XrayConfig {
             }
         }
         putJson("finalmask", link.finalmask)
-        putJson("mux", link.mux)
+        if (link.mux.trimStart().startsWith("{")) putJson("mux", link.mux)
         putJson("sniffing", link.sniffing)
         putJson("sockopt", link.sockopt)
         putJson("headers", link.headers)

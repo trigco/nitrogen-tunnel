@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
         val schemes = setOf(
             "vless", "vmess", "trojan", "ss",
             "hysteria2", "hy2", "wireguard", "wg",
+            "socks", "socks5", "socks5h", "socks4", "socks4a",
         )
         val uri = intent.data
         if (uri != null &&
