@@ -10,8 +10,12 @@ import org.json.JSONObject
  *
  * Protocols: VLESS, VMess (base64-JSON and URI forms), Trojan,
  * Shadowsocks (incl. 2022 methods via ss:// link), Hysteria2
- * (hysteria2:// / hy2://, Xray hysteria outbound) and SOCKS
- * (socks:// / socks5:// outbound). Transports: tcp/raw, ws,
+ * (hysteria2:// / hy2://, Xray hysteria outbound) and plain
+ * proxies as the single outbound: SOCKS5 (socks:// / socks5://
+ * / socks5h://, core socks outbound), SOCKS4 (socks4:// /
+ * socks4a:// — core has no SOCKS4 outbound, Go rides the combo
+ * relay + freedom) and HTTP/HTTPS proxy (http:// / https://,
+ * core http outbound; https = TLS to the proxy). Transports: tcp/raw, ws,
  * grpc, xhttp, httpupgrade, kcp, hysteria; security:
  * none/tls/reality. Full stream surface rides structured Go
  * fields (vaydns mobile/xray_stream.go): finalmask (fm= link
@@ -65,7 +69,7 @@ import org.json.JSONObject
 object XrayConfig {
 
     data class Link(
-        val protocol: String, // vless|vmess|trojan|shadowsocks|hysteria|socks
+        val protocol: String, // vless|vmess|trojan|shadowsocks|hysteria|socks|socks4|http|wireguard
         val host: String,
         val port: Int,
         val id: String = "", // uuid or password
@@ -105,7 +109,7 @@ object XrayConfig {
          *  into the structured profile — hardcoding "none"
          *  broke servers that require VLESS encryption. */
         val encryption: String = "",
-        /** SOCKS username (id holds the password). */
+        /** Proxy username (socks/socks4/http; id holds password). */
         val username: String = "",
         /** VMess alterId; Xray is AEAD-only, kept for display. */
         val alterId: Int = 0,
@@ -158,11 +162,34 @@ object XrayConfig {
         val congestion: String = "",
         /** Shadowsocks UDP-over-TCP. */
         val uot: Boolean = false,
+        /** WireGuard outbound (Xray proxy/wireguard, userspace):
+         *  id holds the secret key; peer fields below. Secrets —
+         *  never logged, masked like passwords. */
+        val wgPeerPublicKey: String = "",
+        val wgPreSharedKey: String = "",
+        val wgLocalAddress: String = "", // comma list CIDR/IP
+        val wgAllowedIPs: String = "", // comma list; "" = core default
+        val wgReserved: String = "", // "1,2,3" (WARP) or ""
+        val wgMtu: Int = 0,
+        val wgKeepAlive: Int = 0,
     ) {
         val summary: String
             get() = buildString {
-                append(protocol.uppercase())
-                append(" · ").append(network.uppercase())
+                append(
+                    when (protocol) {
+                        "socks" -> "SOCKS5"
+                        "socks4" -> "SOCKS4"
+                        "http" -> if (security == "tls") {
+                            "HTTPS PROXY"
+                        } else {
+                            "HTTP PROXY"
+                        }
+                        else -> protocol.uppercase()
+                    },
+                )
+                if (!isProxyProtocol(protocol)) {
+                    append(" · ").append(network.uppercase())
+                }
                 if (security != "none") append(" · ").append(security.uppercase())
                 if (finalmask.isNotBlank() || obfs.isNotBlank() ||
                     seed.isNotBlank()
@@ -175,8 +202,45 @@ object XrayConfig {
     private val SCHEMES = listOf(
         "vless://", "vmess://", "trojan://", "ss://",
         "hysteria2://", "hy2://", "socks5h://", "socks5://",
-        "socks4://", "socks://",
+        "socks4a://", "socks4://", "socks://",
+        "socks4://", "socks://", "http-proxy://",
+        "https-proxy://", "wireguard://",
     )
+
+    /** Plain-proxy protocols: the proxy IS the server, so no
+     *  transport/combo chain rides on top of it. */
+    fun isProxyProtocol(protocol: String): Boolean =
+        protocol.lowercase() in setOf("socks", "socks4", "http")
+
+    /**
+     * http(s):// as a proxy link, not a subscription/web URL:
+     * userinfo present, or an explicit port with no path beyond
+     * "/". A subscription URL (host + token path, no port) is
+     * never a proxy link. Inside the Xray config field
+     * [parseLink] is stricter still (path must be "/" or empty).
+     */
+    fun isHttpProxyLink(text: String): Boolean {
+        val t = clean(text)
+        val lower = t.lowercase()
+        if (!lower.startsWith("http://") &&
+            !lower.startsWith("https://")
+        ) {
+            return false
+        }
+        val rest = t.substring(t.indexOf("://") + 3)
+            .substringBefore('#').substringBefore('?')
+        val authority = rest.substringBefore('/')
+        val path = rest.substringAfter('/', "")
+        if (path.isNotEmpty()) return false
+        if (authority.contains('@')) return true
+        val hostPort = authority.substringAfterLast('@')
+        val tail = if (hostPort.startsWith("[")) {
+            hostPort.substringAfter("]:", "")
+        } else {
+            hostPort.substringAfterLast(':', "")
+        }
+        return tail.isNotEmpty() && tail.all { it.isDigit() }
+    }
 
     /** First link token of pasted text: trims wrapping quotes /
      *  backticks and line-wrap whitespace, unescapes &amp;. */
@@ -200,7 +264,8 @@ object XrayConfig {
 
     fun looksLikeLink(text: String): Boolean {
         val l = clean(text).lowercase()
-        return SCHEMES.any { l.startsWith(it) }
+        return SCHEMES.any { l.startsWith(it) } ||
+            isHttpProxyLink(text)
     }
 
     fun looksLikeJson(text: String): Boolean {
@@ -231,7 +296,19 @@ object XrayConfig {
                 lower.startsWith("hysteria2://") ||
                     lower.startsWith("hy2://") ->
                     parseHysteria2(text)
-                lower.startsWith("socks") -> parseSocks(text)
+                lower.startsWith("socks4") ->
+                    parseProxy(text, "socks4", 1080)
+                lower.startsWith("socks") ->
+                    parseProxy(text, "socks", 1080)
+                lower.startsWith("https://") ->
+                    parseProxy(text, "http", 443, tls = true)
+                lower.startsWith("http://") ->
+                    parseProxy(text, "http", 80)
+                lower.startsWith("http-proxy://") ||
+                    lower.startsWith("https-proxy://") ->
+                    parseHttpProxy(text)
+                lower.startsWith("wireguard://") ->
+                    parseWireGuardLink(text)
                 else -> null
             }
         } catch (e: Exception) {
@@ -962,18 +1039,32 @@ object XrayConfig {
     }
 
     /**
-     * socks://[user:pass@]host:port#name (socks5/socks5h/socks4
-     * aliases; userinfo may also be base64(user:pass)). Parsed
-     * into structured fields; [validate] rejects it plainly
-     * until the Go schema grows a socks outbound.
+     * Plain-proxy link: socks[5|5h]:// / socks4[a]:// /
+     * http:// / https://, each [user[:pass]@]host[:port]
+     * [?sni=&pcs=&vcn=&fp=&alpn=][#name]. SOCKS userinfo may
+     * also be base64(user:pass). https means TLS to the proxy
+     * (security=tls, SNI defaults to the host); ?security=tls
+     * does the same for socks/http. A path beyond "/" is not a
+     * proxy link (that is a subscription/web URL) — null.
+     * No-auth proxies are valid: username/password both blank.
      */
-    private fun parseSocks(text: String): Link? {
-        val parts = splitLink(text, 1080) ?: return null
+    private fun parseProxy(
+        text: String,
+        protocol: String,
+        defaultPort: Int,
+        tls: Boolean = false,
+    ): Link? {
+        val parts = splitLink(text, defaultPort) ?: return null
+        if (parts.urlPath.isNotEmpty() && parts.urlPath != "/") {
+            return null
+        }
         var username = ""
         var password = ""
         val userInfo = parts.userInfo
         if (!userInfo.isNullOrBlank()) {
             val decoded = if (userInfo.contains(':')) {
+                percentDecode(userInfo)
+            } else if (protocol == "http") {
                 percentDecode(userInfo)
             } else {
                 base64Decode(percentDecode(userInfo))
@@ -982,11 +1073,120 @@ object XrayConfig {
             username = decoded.substringBefore(':')
             password = decoded.substringAfter(':', "")
         }
+        val p = parts.params
+        val security = when {
+            protocol == "socks4" -> "none"
+            tls -> "tls"
+            else -> normalizeSecurity(p.first("security"), "none")
+        }
+        return withDefaults(
+            Link(
+                protocol = protocol, host = parts.host,
+                port = parts.port, id = password,
+                network = "tcp", security = security,
+                sni = p.first(
+                    "sni", "peer", "servername", "tlsservername",
+                ),
+                fingerprint = p.first(
+                    "fp", "fingerprint", "utlsfingerprint",
+                ),
+                alpn = p.first("alpn"),
+                name = parts.name, username = username,
+                pinnedPeerCertSha256 = p.first(
+                    "pcs", "pinsha256", "pinnedpeercertsha256",
+                    "certpin", "pin",
+                ),
+                verifyPeerCertByName = p.first(
+                    "vcn", "verifypeercertbyname",
+                ),
+                allowInsecureLegacy = p.flag(
+                    "allowinsecure", "insecure",
+                    "skip-cert-verify", "skipcertverify",
+                    "allow_insecure",
+                ),
+                echConfigList = p.first("ech", "echconfiglist"),
+                finalMask = p.first("fm", "finalmask"),
+                fragment = p.first("fragment"),
+                muxEnabled = p.flag("mux"),
+                muxConcurrency = p.first(
+                    "muxconcurrency", "mux_concurrency",
+                ).toIntOrNull() ?: 0,
+                extraParams = p.filterKeys {
+                    it !in KNOWN_PARAMS
+                },
+                finalmask = p.first("fm", "finalmask"),
+                mux = p.first("mux"),
+            ),
+        )
+    }
+
+    /**
+     * http-proxy://[user:pass@]host:port#name and
+     * https-proxy://… (TLS to the proxy). Plain http:// is
+     * deliberately NOT a proxy link here — it is a subscription
+     * URL / payload host in this app, so Clash type:http and
+     * panel entries convert to this explicit scheme.
+     */
+    private fun parseHttpProxy(text: String): Link? {
+        val tls = text.lowercase().startsWith("https-proxy://")
+        val parts = splitLink(text, if (tls) 443 else 8080)
+            ?: return null
+        var username = ""
+        var password = ""
+        val userInfo = parts.userInfo
+        if (!userInfo.isNullOrBlank()) {
+            val decoded = percentDecode(userInfo)
+            username = decoded.substringBefore(':')
+            password = decoded.substringAfter(':', "")
+        }
+        return withDefaults(
+            Link(
+                protocol = "http", host = parts.host,
+                port = parts.port, id = password,
+                network = "tcp",
+                security = if (tls) "tls" else "none",
+                sni = parts.params.first("sni"),
+                name = parts.name, username = username,
+                headers = parts.params.first("headers"),
+                pinnedPeerCertSha256 =
+                    parts.params.first("pcs", "pinsha256"),
+                allowInsecureLegacy =
+                    parts.params.first("insecure") == "1",
+            ),
+        )
+    }
+
+    /**
+     * wireguard://<secretKey>@host:port?publickey=&
+     * presharedkey=&address=172.16.0.2/32&allowedips=&mtu=&
+     * reserved=1,2,3&keepalive=25#name — Xray WireGuard
+     * outbound (userspace, noKernelTun in Go). Distinct from
+     * the native WireGuard profile type (.conf import).
+     */
+    private fun parseWireGuardLink(text: String): Link? {
+        val parts = splitLink(text, 51820) ?: return null
+        val secret = percentDecode(parts.userInfo ?: return null)
+            .trim()
+        if (secret.isBlank()) return null
+        val q = parts.params
         return Link(
-            protocol = "socks", host = parts.host,
-            port = parts.port, id = password,
+            protocol = "wireguard", host = parts.host,
+            port = parts.port, id = secret,
             network = "tcp", security = "none",
-            name = parts.name, username = username,
+            name = parts.name,
+            wgPeerPublicKey = q.first(
+                "publickey", "peerpublickey",
+            ),
+            wgPreSharedKey = q.first(
+                "presharedkey", "psk",
+            ),
+            wgLocalAddress = q.first("address", "localaddress"),
+            wgAllowedIPs = q.first("allowedips"),
+            wgReserved = q.first("reserved"),
+            wgMtu = q.first("mtu").toIntOrNull() ?: 0,
+            wgKeepAlive = q.first(
+                "keepalive",
+            ).toIntOrNull() ?: 0,
         )
     }
 
@@ -1013,8 +1213,8 @@ object XrayConfig {
      * runtime config (SOCKS 1080, TLS verification always on).
      * Legacy allowInsecure / insecure=1 is translated by Go to
      * pin/verify, never honoured as insecure. Fields the Go
-     * structured schema cannot express (socks outbound,
-     * salamander obfs, kcp seed/header, tcp http header,
+     * structured schema cannot express (salamander obfs,
+     * kcp seed/header, tcp http header,
      * hysteria2 port hopping, unknown transport/security) fail
      * here plainly instead of connecting with 0 B/s.
      */
@@ -1057,15 +1257,55 @@ object XrayConfig {
 
     fun validate(profile: TunnelProfile): String? {
         val cfg = profile.xrayConfig.trim()
-        if (cfg.isBlank()) return "Paste an Xray link (vless://, vmess://, trojan://, ss://, hysteria2://) or JSON config."
+        if (cfg.isBlank()) return "Paste an Xray link (vless://, vmess://, trojan://, ss://, hysteria2://, socks5://, socks4://, http://) or JSON config."
         val link = parseAny(cfg)
             ?: return if (looksLikeJson(cfg)) {
                 "JSON config has no supported outbound " +
-                    "(vless/vmess/trojan/shadowsocks/hysteria)."
+                    "(vless/vmess/trojan/shadowsocks/hysteria/socks/http)."
             } else {
                 "Link could not be parsed — check protocol, host and port."
             }
         if (link.port !in 1..65535) return "Port must be 1–65535."
+        if (isProxyProtocol(link.protocol)) {
+            val label = when (link.protocol) {
+                "socks" -> "SOCKS5"
+                "socks4" -> "SOCKS4"
+                else -> "HTTP proxy"
+            }
+            if (link.network != "tcp")
+                return "$label proxy has no transport — " +
+                    "remove type=${link.network}."
+            if (link.security == "reality")
+                return "$label proxy cannot use Reality — " +
+                    "use none or TLS."
+            if (link.protocol == "socks4" &&
+                link.security != "none"
+            )
+                return "SOCKS4 proxy cannot use TLS."
+            if (link.protocol == "socks4" && link.id.isNotBlank())
+                return "SOCKS4 has no password — keep only " +
+                    "the username (user ID)."
+            if (link.id.isNotBlank() && link.username.isBlank())
+                return "$label password needs a username."
+            if (link.headerType.isNotBlank() &&
+                link.headerType != "none"
+            )
+                return "$label proxy has no TCP header."
+            if (link.protocol == "socks4" &&
+                (link.fragment.isNotBlank() ||
+                    link.finalmask.isNotBlank() ||
+                    link.muxEnabled || link.mux.isNotBlank())
+            )
+                return "SOCKS4 proxy does not support " +
+                    "fragment/finalmask/mux."
+            if (profile.xrayOverDns ||
+                (profile.xrayCombo.trim().lowercase()
+                    .let { it.isNotEmpty() && it != "direct" })
+            )
+                return "$label is already the proxy — " +
+                    "combination / Xray over DNS cannot " +
+                    "chain on it. Set combination to Direct."
+        }
         if (link.network !in setOf(
                 "tcp", "ws", "grpc", "xhttp", "httpupgrade",
                 "kcp", "hysteria",
@@ -1078,10 +1318,6 @@ object XrayConfig {
             return "Security '${link.security}' is not supported."
         if (link.security == "reality" && link.publicKey.isBlank())
             return "Reality needs a public key (pbk)."
-        if (link.portHopping.isNotBlank())
-            return "Hysteria2 port hopping (${link.portHopping}) " +
-                "is not supported by the generated-config " +
-                "engine yet — use a single port."
         if (link.obfs.isNotEmpty() &&
             link.obfs != "salamander"
         )
@@ -1164,13 +1400,35 @@ object XrayConfig {
                 "transports (not ${link.network.uppercase()})."
         }
         finalmaskError(link.finalmask)?.let { return it }
+        if (link.protocol == "http" && link.id.isNotBlank() &&
+            link.username.isBlank()
+        )
+            return "HTTP proxy password needs a username."
+        if (link.protocol == "wireguard") {
+            if (link.wgPeerPublicKey.isBlank())
+                return "WireGuard outbound needs the peer " +
+                    "public key (publickey=)."
+            if (link.wgReserved.isNotBlank() &&
+                link.wgReserved.split(",").map { it.trim() }
+                    .let { parts ->
+                        parts.size != 3 || parts.any {
+                            (it.toIntOrNull() ?: -1) !in 0..255
+                        }
+                    }
+            )
+                return "WireGuard reserved must be 3 bytes " +
+                    "(e.g. 1,2,3)."
+            if (link.wgMtu != 0 && link.wgMtu !in 576..9000)
+                return "WireGuard MTU must be 576–9000."
+        }
         val combo = profile.xrayCombo.trim().lowercase()
         val hasCombo = combo.isNotEmpty() && combo != "direct"
         if (hasCombo && profile.xrayOverDns)
             return "Choose either a combination or Xray over " +
                 "DNS — both cannot chain at once."
         if ((hasCombo || profile.xrayOverDns) &&
-            link.network in setOf("hysteria", "kcp")
+            (link.network in setOf("hysteria", "kcp") ||
+                link.protocol == "wireguard")
         ) {
             return "Combination / Xray over DNS needs a TCP " +
                 "transport (not ${link.network.uppercase()})."
@@ -1310,12 +1568,41 @@ object XrayConfig {
                 o.put("password", link.id)
             }
             "hysteria" -> o.put("auth", link.id)
-            "socks" -> {
+            "socks", "socks4", "http" -> {
                 if (link.username.isNotBlank()) {
                     o.put("username", link.username)
                 }
                 if (link.id.isNotBlank()) {
                     o.put("password", link.id)
+                }
+            }
+            "wireguard" -> {
+                o.put("wgSecretKey", link.id)
+                o.put("wgPeerPublicKey", link.wgPeerPublicKey)
+                if (link.wgPreSharedKey.isNotBlank()) {
+                    o.put("wgPreSharedKey", link.wgPreSharedKey)
+                }
+                fun csv(key: String, raw: String) {
+                    val items = raw.split(",")
+                        .map { it.trim() }.filter { it.isNotEmpty() }
+                    if (items.isNotEmpty()) {
+                        o.put(key, org.json.JSONArray(items))
+                    }
+                }
+                csv("wgLocalAddress", link.wgLocalAddress)
+                csv("wgAllowedIPs", link.wgAllowedIPs)
+                if (link.wgReserved.isNotBlank()) {
+                    o.put(
+                        "wgReserved",
+                        org.json.JSONArray(
+                            link.wgReserved.split(",")
+                                .map { it.trim().toInt() },
+                        ),
+                    )
+                }
+                if (link.wgMtu > 0) o.put("wgMtu", link.wgMtu)
+                if (link.wgKeepAlive > 0) {
+                    o.put("wgKeepAlive", link.wgKeepAlive)
                 }
             }
         }
@@ -1339,9 +1626,17 @@ object XrayConfig {
             if (path.isBlank()) path = "/"
             if (!path.startsWith("/")) path = "/$path"
         }
-        if (sni.isNotBlank()) o.put("serverName", sni)
-        if (host.isNotBlank()) o.put("host", host)
-        if (path.isNotBlank()) o.put("path", path)
+        if (isProxyProtocol(link.protocol)) {
+            // Proxy outbound: TLS-to-proxy name only; WS host /
+            // path overrides have no meaning here.
+            if (link.security == "tls" && sni.isNotBlank()) {
+                o.put("serverName", sni)
+            }
+        } else {
+            if (sni.isNotBlank()) o.put("serverName", sni)
+            if (host.isNotBlank()) o.put("host", host)
+            if (path.isNotBlank()) o.put("path", path)
+        }
         val serviceName = link.serviceName.ifBlank {
             if (link.network == "grpc") {
                 path.trim('/')
@@ -1614,7 +1909,8 @@ object XrayConfig {
             val protocol = o.optString("protocol").lowercase()
             if (protocol !in setOf(
                     "vless", "vmess", "trojan", "shadowsocks",
-                    "hysteria", "socks",
+                    "hysteria", "socks", "socks4", "http",
+                    "hysteria", "socks", "http", "wireguard",
                 )
             ) {
                 continue
@@ -1652,6 +1948,13 @@ object XrayConfig {
             var encryption = ""
             var username = ""
             var alterId = 0
+            var wgPeerPublicKey = ""
+            var wgPreSharedKey = ""
+            var wgLocalAddress = ""
+            var wgAllowedIPs = ""
+            var wgReserved = ""
+            var wgMtu = 0
+            var wgKeepAlive = 0
             when (protocol) {
                 "vless", "vmess" -> {
                     val vnext = settings.optJSONArray("vnext")
@@ -1683,13 +1986,14 @@ object XrayConfig {
                         encryption = method
                     }
                 }
-                "trojan", "shadowsocks", "socks" -> {
+                "trojan", "shadowsocks", "socks", "socks4", "http" -> {
                     val server = settings.optJSONArray("servers")
                         ?.optJSONObject(0)
                     if (server != null) {
                         host = server.optString("address")
                         port = server.optInt("port", 443)
                         id = server.optString("password")
+                            .ifBlank { server.optString("pass") }
                         flow = server.optString("flow")
                         method = server.optString("method")
                         val user = server.optJSONArray("users")
@@ -1702,9 +2006,32 @@ object XrayConfig {
                         host = settings.optString("address")
                         port = settings.optInt("port", 443)
                         id = settings.optString("password")
+                            .ifBlank { settings.optString("pass") }
                         flow = settings.optString("flow")
                         method = settings.optString("method")
                         username = settings.str("user", "username")
+                    }
+                }
+                "wireguard" -> {
+                    id = settings.optString("secretKey")
+                    wgLocalAddress = settings.str("address")
+                    wgMtu = settings.optInt("mtu", 0)
+                    val peer = settings.optJSONArray("peers")
+                        ?.optJSONObject(0) ?: continue
+                    wgPeerPublicKey = peer.optString("publicKey")
+                    wgPreSharedKey =
+                        peer.optString("preSharedKey")
+                    wgAllowedIPs = peer.str("allowedIPs")
+                    wgKeepAlive = peer.optInt("keepAlive", 0)
+                    val endpoint = peer.optString("endpoint")
+                    val hp = splitHostPort(endpoint, 51820)
+                        ?: continue
+                    host = hp.component1(); port = hp.component2()
+                    val res = settings.optJSONArray("reserved")
+                    if (res != null && res.length() == 3) {
+                        wgReserved = (0 until 3).joinToString(",") {
+                            res.optInt(it).toString()
+                        }
                     }
                 }
                 "hysteria" -> {
@@ -1720,7 +2047,10 @@ object XrayConfig {
                     ?.optJSONObject(0)
                     ?.optBoolean("uot", false) == true
             if (host.isBlank() || port !in 1..65535) continue
-            if (id.isBlank() && protocol != "socks") continue
+            if (id.isBlank() && !isProxyProtocol(protocol)) continue
+            if (id.isBlank() &&
+                protocol !in setOf("socks", "http")
+            ) continue
             // Salamander finalmask, when present.
             var obfs = ""
             var obfsPassword = ""
@@ -1742,10 +2072,10 @@ object XrayConfig {
                 Link(
                     protocol = protocol, host = host, port = port,
                     id = id, method = method,
-                    network = if (protocol == "hysteria") {
-                        "hysteria"
-                    } else {
-                        network
+                    network = when {
+                        protocol == "hysteria" -> "hysteria"
+                        isProxyProtocol(protocol) -> "tcp"
+                        else -> network
                     },
                     security = if (protocol == "hysteria") {
                         "tls"
@@ -1829,8 +2159,16 @@ object XrayConfig {
                     encryption = encryption,
                     username = username,
                     alterId = alterId,
+                    wgPeerPublicKey = wgPeerPublicKey,
+                    wgPreSharedKey = wgPreSharedKey,
+                    wgLocalAddress = wgLocalAddress,
+                    wgAllowedIPs = wgAllowedIPs,
+                    wgReserved = wgReserved,
+                    wgMtu = wgMtu,
+                    wgKeepAlive = wgKeepAlive,
                     headers = run {
-                        val h = ws?.optJSONObject("headers")
+                        val h = settings.optJSONObject("headers")
+                            ?: ws?.optJSONObject("headers")
                             ?: httpupgrade
                                 ?.optJSONObject("headers")
                             ?: xhttp?.optJSONObject("headers")
@@ -2007,6 +2345,28 @@ object XrayConfig {
                 .put("version", 2)
                 .put("address", link.host)
                 .put("port", link.port)
+            "socks", "socks4", "http" -> {
+                // Classic servers/users shape (core also takes
+                // flat address/port/user/pass). socks4 is our
+                // dialect: core has no SOCKS4 outbound, Go
+                // rides the combo relay for it.
+                val server = JSONObject()
+                    .put("address", link.host)
+                    .put("port", link.port)
+                if (link.username.isNotBlank()) {
+                    server.put(
+                        "users",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("user", link.username)
+                                .put("pass", link.id),
+                        ),
+                    )
+                }
+                settings.put(
+                    "servers", JSONArray().put(server),
+                )
+            }
             else -> settings
                 .put("address", link.host)
                 .put("port", link.port)
@@ -2216,8 +2576,83 @@ object XrayConfig {
             .toString(2)
     }
 
+    /** Canonical plain-proxy link. Inverse of parseProxy:
+     *  socks5:// / socks4:// / http:// / https:// (TLS),
+     *  user[:pass]@ only when a username exists, TLS params
+     *  only when TLS, unknown params preserved. */
+    private fun proxyToLink(link: Link): String {
+        val q = linkedMapOf<String, String>()
+        fun put(k: String, v: String) {
+            if (v.isNotBlank()) q[k] = v
+        }
+        if (link.security == "tls") {
+            put("sni", link.sni)
+            put("fp", link.fingerprint)
+            put("alpn", link.alpn)
+            put("pcs", link.pinnedPeerCertSha256)
+            put("vcn", link.verifyPeerCertByName)
+            put("ech", link.echConfigList)
+            if (link.allowInsecureLegacy) {
+                q["allowInsecure"] = "1"
+            }
+        }
+        put("fm", link.finalMask)
+        put("fragment", link.fragment)
+        if (link.muxEnabled) {
+            q["mux"] = "1"
+            if (link.muxConcurrency > 0) {
+                q["muxConcurrency"] =
+                    link.muxConcurrency.toString()
+            }
+        }
+        for ((k, v) in link.extraParams) {
+            if (k !in q && k.lowercase() !in KNOWN_PARAMS) {
+                q[k] = v
+            }
+        }
+        val scheme = when {
+            link.protocol == "socks" -> "socks5"
+            link.protocol == "http" &&
+                link.security == "tls" -> "https"
+            else -> link.protocol
+        }
+        val hostPart = if (link.host.contains(':') &&
+            !link.host.startsWith("[")
+        ) {
+            "[${link.host}]"
+        } else {
+            link.host
+        }
+        val cred = if (link.username.isNotBlank()) {
+            percentEncode(link.username) +
+                if (link.id.isNotBlank()) {
+                    ":" + percentEncode(link.id)
+                } else {
+                    ""
+                } + "@"
+        } else {
+            ""
+        }
+        val query = if (q.isEmpty()) {
+            ""
+        } else {
+            "?" + q.entries.joinToString("&") { (k, v) ->
+                "${percentEncode(k)}=${percentEncode(v)}"
+            }
+        }
+        val frag = if (link.name.isBlank()) {
+            ""
+        } else {
+            "#" + percentEncode(link.name)
+        }
+        return "$scheme://$cred$hostPart:${link.port}$query$frag"
+    }
+
     fun toLink(raw: Link): String {
         val link = withDefaults(raw)
+        if (isProxyProtocol(link.protocol)) {
+            return proxyToLink(link)
+        }
         val q = linkedMapOf<String, String>()
         fun put(k: String, v: String) {
             if (v.isNotBlank()) q[k] = v
@@ -2292,6 +2727,23 @@ object XrayConfig {
                 put("obfs-password", link.obfsPassword)
                 put("mport", link.portHopping)
             }
+            "wireguard" -> {
+                put("publickey", link.wgPeerPublicKey)
+                put("presharedkey", link.wgPreSharedKey)
+                put("address", link.wgLocalAddress)
+                put("allowedips", link.wgAllowedIPs)
+                put("reserved", link.wgReserved)
+                if (link.wgMtu > 0) {
+                    put("mtu", link.wgMtu.toString())
+                }
+                if (link.wgKeepAlive > 0) {
+                    put("keepalive", link.wgKeepAlive.toString())
+                }
+            }
+            "http" -> {
+                put("sni", link.sni)
+                put("headers", link.headers)
+            }
         }
         // Unknown params last, never overriding modelled ones.
         for ((k, v) in link.extraParams) {
@@ -2310,7 +2762,7 @@ object XrayConfig {
             "shadowsocks" ->
                 base64Url("${link.method}:${link.id}") +
                     "@$hostPart:${link.port}"
-            "socks" -> {
+            "socks", "http" -> {
                 val cred = if (link.username.isNotBlank()) {
                     percentEncode(link.username) + ":" +
                         percentEncode(link.id) + "@"
@@ -2325,6 +2777,11 @@ object XrayConfig {
         val scheme = when (proto) {
             "shadowsocks" -> "ss"
             "hysteria" -> "hysteria2"
+            "http" -> if (link.security == "tls") {
+                "https-proxy"
+            } else {
+                "http-proxy"
+            }
             else -> proto
         }
         val query = if (q.isEmpty()) {
@@ -2365,6 +2822,16 @@ object XrayConfig {
             "[${link.host}]:${link.port}"
         } else {
             "${link.host}:${link.port}"
+        }
+        if (isProxyProtocol(link.protocol)) {
+            return toLink(
+                link.copy(
+                    name = name,
+                    sni = sni,
+                    pinnedPeerCertSha256 = pin,
+                    verifyPeerCertByName = verify,
+                ),
+            )
         }
         if (link.protocol == "vmess") {
             val o = JSONObject()
@@ -2476,7 +2943,7 @@ object XrayConfig {
     fun maskedStructuredJson(profile: TunnelProfile): String? =
         try {
             val o = JSONObject(structuredProfileJson(profile))
-            for (key in listOf("id", "password", "auth")) {
+            for (key in listOf("id", "password", "auth", "wgSecretKey", "wgPreSharedKey")) {
                 if (o.has(key)) o.put(key, "••••••••")
             }
             o.optJSONObject("combo")?.let { combo ->

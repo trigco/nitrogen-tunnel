@@ -938,6 +938,68 @@ object WireGuardConfig {
      * or throws); wireguard-go's ParseEndpoint does NOT resolve
      * hostnames, so an unresolved endpoint must never reach here.
      */
+    /** First value of a .conf key (case-insensitive), "" if
+     *  absent. For panel payloads that carry fields beside the
+     *  .conf; never log the result for secret keys. */
+    fun confValue(config: String, key: String): String =
+        Regex(
+            "(?im)^\\s*" + Regex.escape(key) +
+                "\\s*=\\s*(.+)$",
+        ).find(config)?.groupValues?.get(1)?.trim().orEmpty()
+
+    /** All values of a repeatable .conf key (Address/DNS/
+     *  AllowedIPs accumulate in wg-quick), comma-joined. */
+    fun confValues(config: String, key: String): String =
+        Regex(
+            "(?im)^\\s*" + Regex.escape(key) +
+                "\\s*=\\s*(.+)$",
+        ).findAll(config)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(", ")
+
+    /**
+     * Canonical single-peer .conf from panel fields (Md's panel
+     * WireGuard server: its own client private key/address,
+     * delivered locked). Blank optional lines are omitted so
+     * [parse] sees exactly the whitelist keys it accepts.
+     */
+    fun assemblePanelConfig(
+        privateKey: String,
+        address: String,
+        dns: String,
+        mtu: Int,
+        serverPublicKey: String,
+        presharedKey: String,
+        endpoint: String,
+        allowedIps: String,
+        keepalive: Int,
+    ): String = buildString {
+        append("[Interface]\n")
+        append("PrivateKey = ")
+            .append(normalizeKey(privateKey)).append("\n")
+        append("Address = ").append(address.trim()).append("\n")
+        if (dns.isNotBlank()) {
+            append("DNS = ").append(dns.trim()).append("\n")
+        }
+        if (mtu > 0) append("MTU = ").append(mtu).append("\n")
+        append("\n[Peer]\n")
+        append("PublicKey = ")
+            .append(normalizeKey(serverPublicKey)).append("\n")
+        val psk = normalizeKey(presharedKey)
+        if (psk.isNotEmpty() && !isAllZeroKey(psk)) {
+            append("PresharedKey = ").append(psk).append("\n")
+        }
+        append("Endpoint = ").append(endpoint.trim()).append("\n")
+        append("AllowedIPs = ").append(
+            allowedIps.trim().ifEmpty { "0.0.0.0/0, ::/0" },
+        ).append("\n")
+        if (keepalive > 0) {
+            append("PersistentKeepalive = ")
+                .append(keepalive).append("\n")
+        }
+    }
+
     fun toUapi(cfg: Config, endpointResolver: (String) -> String): String {
         val sb = StringBuilder()
         sb.append("private_key=").append(keyToHex(cfg.privateKey)).append("\n")

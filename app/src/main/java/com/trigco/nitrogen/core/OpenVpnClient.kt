@@ -112,18 +112,41 @@ class OpenVpnClient(
      * text is classified in memory and never displayed or logged,
      * locked or not.
      */
-    private fun emitError(vararg raw: String?) {
-        val info = OpenVpnErrors.classify(
+    private fun emitError(
+        vararg raw: String?,
+        fallback: OpenVpnErrorStage? = null,
+        messageOverride: String? = null,
+    ) {
+        val classified = OpenVpnErrors.classify(
             *raw, recentLog.joinToString("\n"),
         )
+        val info = if (
+            classified.stage == OpenVpnErrorStage.UNKNOWN &&
+            fallback != null
+        ) {
+            OpenVpnErrorInfo(fallback)
+        } else {
+            classified
+        }
+        // A later generic result (connect() returning after
+        // the fatal event already named the stage) must
+        // never overwrite the specific stage — that chain
+        // is exactly how Denver TCP ended as a bare
+        // "Connection error" with no sheet.
         if (emittedStage == info.stage) return
+        if (info.stage == OpenVpnErrorStage.UNKNOWN &&
+            emittedStage != null &&
+            emittedStage != OpenVpnErrorStage.UNKNOWN
+        ) {
+            return
+        }
         emittedStage = info.stage
         AppLog.add("openvpn", info.logLine)
         Log.w(TAG, info.logLine)
         onStatus(
             TunnelStatus(
                 TunnelState.ERROR,
-                message = info.statusLine,
+                message = messageOverride ?: info.statusLine,
                 ovpnError = info,
             ),
         )
@@ -135,9 +158,14 @@ class OpenVpnClient(
      * with the second pair, so name the stage at once instead.
      */
     private fun retryWillHelp(vararg raw: String?): Boolean =
-        hasAltPair && OpenVpnErrors.classify(
-            *raw, recentLog.joinToString("\n"),
-        ).stage == OpenVpnErrorStage.AUTH_REJECTED
+        // The AUTH_FAILED event itself is the signal; the
+        // classifier over recent core lines must not veto
+        // the alt-pair retry (an option echo mentioning
+        // tls-auth/data-ciphers used to mislabel it).
+        hasAltPair && (authFailed ||
+            OpenVpnErrors.classify(
+                *raw, recentLog.joinToString("\n"),
+            ).stage == OpenVpnErrorStage.AUTH_REJECTED)
 
     private val hasAltPair: Boolean
         get() = profile.ovpnAltUsername.isNotBlank() &&
@@ -175,13 +203,12 @@ class OpenVpnClient(
                             dynamicRound, challenge,
                         )
                     ) {
-                        onStatus(
-                            TunnelStatus(
-                                TunnelState.ERROR,
-                                message = "Server asked for a " +
+                        emitError(
+                            "dynamic challenge",
+                            messageOverride =
+                                "Server asked for a " +
                                     "verification code too many " +
                                     "times. Try connecting again.",
-                            ),
                         )
                         return
                     }
@@ -219,13 +246,12 @@ class OpenVpnClient(
                 }
                 Outcome.KEY_PASSPHRASE_ERROR -> {
                     if (passphraseRetried || profile.locked) {
-                        onStatus(
-                            TunnelStatus(
-                                TunnelState.ERROR,
-                                message = "Key passphrase was " +
+                        emitError(
+                            "key passphrase",
+                            messageOverride =
+                                "Key passphrase was " +
                                     "not accepted. Check it and " +
                                     "try again.",
-                            ),
                         )
                         return
                     }
@@ -318,24 +344,16 @@ class OpenVpnClient(
                     Outcome.AUTH_FAILED
                 }
                 else -> {
-                    if (profile.locked) {
-                        // Locked: class name only, no detail that
-                        // could carry host or credential text.
-                        Log.e(TAG, "core failure: " +
-                            t.javaClass.simpleName)
-                    } else {
-                        Log.e(TAG, "core failure", t)
-                    }
-                    onStatus(
-                        TunnelStatus(
-                            TunnelState.ERROR,
-                            message = if (profile.locked) {
-                                "OpenVPN connection failed."
-                            } else {
-                                t.message
-                                    ?: "OpenVPN core failed to start."
-                            },
-                        ),
+                    // Stage-classified, secret-free: raw
+                    // message is read in memory only, never
+                    // logged (it can carry host/credential).
+                    emitError(
+                        t.message, t.javaClass.simpleName,
+                        messageOverride = if (profile.locked) {
+                            null
+                        } else {
+                            t.message
+                        },
                     )
                     Outcome.DONE
                 }
@@ -344,17 +362,20 @@ class OpenVpnClient(
     }
 
     private fun authErrorStatus() {
-        onStatus(
-            TunnelStatus(
-                TunnelState.ERROR,
-                message = if (challengeResponse.isNotEmpty()) {
-                    "Verification code not accepted. " +
-                        "Check the code and try again."
-                } else {
-                    "Server rejected the login " +
-                        "(auth failed). Try another city."
-                },
-            ),
+        emitError(
+            if (challengeResponse.isNotEmpty()) {
+                "dynamic challenge AUTH_FAILED"
+            } else {
+                "AUTH_FAILED"
+            },
+            messageOverride = if (
+                challengeResponse.isNotEmpty()
+            ) {
+                "Verification code not accepted. " +
+                    "Check the code and try again."
+            } else {
+                null
+            },
         )
     }
 
@@ -406,15 +427,14 @@ class OpenVpnClient(
             if (OpenVpnAuth.isKeyPassphraseError(eval.message)) {
                 return Outcome.KEY_PASSPHRASE_ERROR
             }
-            onStatus(
-                TunnelStatus(
-                    TunnelState.ERROR,
-                    message = if (profile.locked) {
-                        "OpenVPN config error."
-                    } else {
-                        "OpenVPN config error: ${eval.message}"
-                    },
-                ),
+            emitError(
+                eval.message,
+                fallback = OpenVpnErrorStage.CONFIG_INVALID,
+                messageOverride = if (profile.locked) {
+                    null
+                } else {
+                    "OpenVPN config error: ${eval.message}"
+                },
             )
             return Outcome.DONE
         }
@@ -487,16 +507,17 @@ class OpenVpnClient(
                         ) {
                             Outcome.KEY_PASSPHRASE_ERROR
                         } else {
-                            onStatus(
-                                TunnelStatus(
-                                    TunnelState.ERROR,
-                                    message = if (profile.locked) {
-                                        "OpenVPN config error."
+                            emitError(
+                                eval.message,
+                                fallback =
+                                    OpenVpnErrorStage.CONFIG_INVALID,
+                                messageOverride =
+                                    if (profile.locked) {
+                                        null
                                     } else {
                                         "OpenVPN config error: " +
                                             eval.message
                                     },
-                                ),
                             )
                             Outcome.DONE
                         }
@@ -531,16 +552,15 @@ class OpenVpnClient(
                 ) {
                     return Outcome.KEY_PASSPHRASE_ERROR
                 }
-                onStatus(
-                    TunnelStatus(
-                        TunnelState.ERROR,
-                        message = if (profile.locked) {
-                            "OpenVPN credentials error."
-                        } else {
-                            "OpenVPN credentials error: " +
-                                status.message
-                        },
-                    ),
+                emitError(
+                    status.message,
+                    fallback = OpenVpnErrorStage.AUTH_REJECTED,
+                    messageOverride = if (profile.locked) {
+                        null
+                    } else {
+                        "OpenVPN credentials error: " +
+                            status.message
+                    },
                 )
                 return Outcome.DONE
             }
@@ -578,25 +598,19 @@ class OpenVpnClient(
             return Outcome.AUTH_FAILED
         }
         if (status.error) {
-            onStatus(
-                TunnelStatus(
-                    TunnelState.ERROR,
-                    message = when {
-                        status.message.contains(
-                            "timeout", true,
-                        ) || status.status.contains(
-                            "TIMEOUT", true,
-                        ) -> "Server did not reply (timeout). " +
-                            "It may be blocked or down — " +
-                            "try TCP or another city."
-                        profile.locked ->
-                            "OpenVPN connection failed."
-                        status.message.isNotBlank() ->
-                            "OpenVPN: ${status.message}"
-                        else -> "OpenVPN connection failed " +
-                            "(${status.status})."
-                    },
-                ),
+            // Named stage, never the old locked-generic
+            // line; emitError keeps an earlier fatal-event
+            // stage if this result classifies as UNKNOWN.
+            emitError(
+                status.status, status.message,
+                messageOverride = if (
+                    !profile.locked &&
+                    status.message.isNotBlank()
+                ) {
+                    "OpenVPN: ${status.message}"
+                } else {
+                    null
+                },
             )
         } else {
             onStatus(TunnelStatus(message = "Disconnected"))
@@ -693,6 +707,7 @@ class OpenVpnClient(
         }
         when {
             name == "CONNECTED" -> {
+                emittedStage = null
                 if (connectedSinceMsInternal == 0L) {
                     connectedSinceMsInternal =
                         System.currentTimeMillis()

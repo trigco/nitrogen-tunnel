@@ -18,6 +18,8 @@ import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import com.trigco.nitrogen.core.OpenVpnConfig
+import com.trigco.nitrogen.core.ServerIdentityParser
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -46,10 +48,31 @@ data class DefaultServer(
     val payload: String = "",
     val proxyHost: String = "",
     val proxyPort: Int = 0,
+    /** Panel-set flag code (ISO alpha-2) and icon spec.
+     *  Carried through payload + cache (v0.8.72); before
+     *  this they were dropped at parse and never showed. */
+    val flag: String = "",
+    val icon: String = "",
+    /** Panel credential source: "inline" (config carries
+     *  its own pair) or "shared" (panel pairs). App used
+     *  to ignore this and always prefer inline, so a stale
+     *  inline pair in a shared server was tried first. */
+    val cred: String = "shared",
 ) {
     val displayName: String
         get() = if (city.isBlank()) country else "$country · $city"
     val isTcp: Boolean get() = proto.equals("tcp", true)
+
+    /** Resolved flag code: panel flag > icon flag:XX >
+     *  country > city (Helsinki -> FI). */
+    val flagCode: String?
+        get() = ServerIdentityParser.resolveFlagCode(
+            flag, icon, country, city,
+        )
+
+    /** PremiumFlag country key for [flagCode], or null. */
+    val flagCountryName: String?
+        get() = ServerIdentityParser.countryNameForCode(flagCode)
 }
 
 
@@ -441,17 +464,29 @@ data class DefaultXraySubscription(
     val userAgent: String = "",
     val customHeaders: String = "",
     val updateIntervalHours: Long = 24,
+    /**
+     * Inline server count from payload metadata; -1 when the
+     * count is unknown until the subscription URL is fetched
+     * (UI shows loading, never a fake 0).
+     */
+    val linkCount: Int = -1,
 )
 
-/** Panel WireGuard profile (`wireguardProfiles[]`). Either a full
- *  .conf (per-device provisioned) or server fields for per-device
- *  keypair provisioning; never a shared private key. */
+/** Panel WireGuard profile (`wireguardProfiles[]`): the panel
+ *  server's own client config, delivered locked inside the
+ *  encrypted payload and cached Keystore-encrypted — private
+ *  key/address/endpoint are never shown or exportable in the
+ *  app. [config] is the full .conf; the fields mirror it so a
+ *  fields-only payload still assembles a connectable config. */
 data class DefaultWireGuardProfile(
     val id: String,
     val name: String,
     val description: String,
     val icon: String,
     val config: String = "",
+    val privateKey: String = "",
+    val address: String = "",
+    val presharedKey: String = "",
     val serverPublicKey: String = "",
     val endpoint: String = "",
     val allowedIps: String = "0.0.0.0/0, ::/0",
@@ -459,6 +494,21 @@ data class DefaultWireGuardProfile(
     val mtu: Int = 0,
     val keepalive: Int = 0,
     val provisionUrl: String = "",
+)
+
+/**
+ * Payload count metadata (panel `counts`): header numbers are
+ * correct the instant the payload lands, before subscription
+ * URL fetches/pings finish. -1 = not sent by an older panel.
+ */
+data class PanelCounts(
+    val servers: Int = -1,
+    val dnsProfiles: Int = -1,
+    val sshProfiles: Int = -1,
+    val xrayProfiles: Int = -1,
+    val xraySubscriptions: Int = -1,
+    val xraySubscriptionLinks: Int = -1,
+    val wireguardProfiles: Int = -1,
 )
 
 data class DefaultServerList(
@@ -486,6 +536,9 @@ data class DefaultServerList(
     val subscription: PanelSubscription? = null,
     /** When this payload was fetched; 0 = unknown-age cache. */
     val fetchedAtMs: Long = 0L,
+    /** Panel publish time (ms); 0 = older panel/cache. */
+    val updatedAtMs: Long = 0L,
+    val counts: PanelCounts = PanelCounts(),
 ) {
     /**
      * Auto pool members: empty when the pool is disabled or
@@ -534,6 +587,80 @@ object DefaultServers {
     const val MANIFEST_URL =
         "https://apk.nitrogen.bond/ovpn-servers.json"
 
+    /** "tcp-client"/"TCP"/"tcp4-client" -> tcp, udp* -> udp. */
+    internal fun normalizeProtoLabel(raw: String): String =
+        when {
+            raw.trim().lowercase().startsWith("tcp") -> "tcp"
+            raw.trim().lowercase().startsWith("udp") -> "udp"
+            else -> ""
+        }
+
+    /**
+     * Opposite-proto sibling for a failed Direct connect:
+     * same city first (Denver TCP -> Denver UDP), then same
+     * country. Null when no sibling — never invent one.
+     */
+    fun fallbackFor(
+        server: DefaultServer,
+        servers: List<DefaultServer>,
+    ): DefaultServer? {
+        val wantTcp = !server.isTcp
+        val candidates = servers.filter {
+            it.id != server.id && it.isTcp == wantTcp &&
+                it.config.isNotBlank() &&
+                it.country.equals(server.country, true)
+        }
+        if (server.city.isNotBlank()) {
+            candidates.firstOrNull {
+                it.city.equals(server.city, true)
+            }?.let { return it }
+        }
+        return candidates.firstOrNull()
+    }
+
+    /**
+     * Credential pairs from every payload shape the panel
+     * has shipped: credentials[] (authoritative, in order),
+     * a single credentials{} object, and/or the legacy
+     * top-level username/password mirror. Complete pairs
+     * only, de-duplicated, order preserved. Primary is the
+     * first, alt the second distinct pair — previously a
+     * payload with credentials[] but no top-level mirror
+     * dialled with a BLANK primary and only the second
+     * pair as alt.
+     */
+    internal fun credentialPairs(
+        root: JSONObject,
+    ): List<Pair<String, String>> {
+        val pairs = mutableListOf<Pair<String, String>>()
+        fun add(user: String, pass: String) {
+            if (user.isNotBlank() && pass.isNotBlank() &&
+                (user to pass) !in pairs
+            ) {
+                pairs += user to pass
+            }
+        }
+        fun addObj(o: JSONObject?) {
+            if (o == null) return
+            add(
+                o.optString("username")
+                    .ifBlank { o.optString("user") },
+                o.optString("password")
+                    .ifBlank { o.optString("pass") },
+            )
+        }
+        val arr = root.optJSONArray("credentials")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                addObj(arr.optJSONObject(i))
+            }
+        } else {
+            addObj(root.optJSONObject("credentials"))
+        }
+        add(root.optString("username"), root.optString("password"))
+        return pairs
+    }
+
     private fun key(): SecretKeySpec {
         val parts = listOf(
             "nitro", "gen-de", "fault-", "server", "s-v1:",
@@ -559,7 +686,31 @@ object DefaultServers {
             .joinToString("") { "%02x".format(it) }
     }
 
-    fun fetch(context: Context): DefaultServerList {
+    // Single-flight: launch, foreground, Servers-open and the
+    // 60s poll can all ask at once. One network fetch serves
+    // them all (result reused for 3s); without this, parallel
+    // fetches of the big payload raced and an older response
+    // could overwrite a newer cache — a publish then looked
+    // like it "loaded after a while".
+    private val fetchLock = Any()
+    @Volatile private var lastFetchAtMs = 0L
+    @Volatile private var lastFetchResult: DefaultServerList? = null
+
+    fun fetch(context: Context): DefaultServerList =
+        synchronized(fetchLock) {
+            val now = System.currentTimeMillis()
+            val recent = lastFetchResult
+            if (recent != null && now - lastFetchAtMs < 3_000) {
+                recent
+            } else {
+                fetchLocked(context).also {
+                    lastFetchResult = it
+                    lastFetchAtMs = System.currentTimeMillis()
+                }
+            }
+        }
+
+    private fun fetchLocked(context: Context): DefaultServerList {
         if (DeviceIntegrity.tampered()) {
             throw IllegalStateException(
                 "Default servers are unavailable on rooted or " +
@@ -577,6 +728,13 @@ object DefaultServers {
         conn.doOutput = true
         conn.setRequestProperty("User-Agent", "NitrogenTunnel")
         conn.setRequestProperty("Content-Type", "application/json")
+        // Never a cached payload: a panel publish must land on
+        // the very next fetch (worker also sends no-store).
+        conn.useCaches = false
+        conn.setRequestProperty(
+            "Cache-Control", "no-cache, no-store",
+        )
+        conn.setRequestProperty("Pragma", "no-cache")
         val body = try {
             conn.outputStream.use {
                 it.write(
@@ -691,6 +849,8 @@ object DefaultServers {
                     .put("autoPool", s.autoPool)
                     .put("description", s.description)
                     .put("sni", s.sni).put("payload", s.payload)
+                    .put("flag", s.flag).put("icon", s.icon)
+                    .put("cred", s.cred)
                     .put("proxy", JSONObject()
                         .put("host", s.proxyHost)
                         .put("port", s.proxyPort)))
@@ -811,13 +971,17 @@ object DefaultServers {
                             .put(
                                 "updateIntervalHours",
                                 xs.updateIntervalHours,
-                            )) }
+                            )
+                            .put("linkCount", xs.linkCount)) }
                 })
                 .put("wireguardProfiles", JSONArray().also { ja ->
                     list.wireguardProfiles.forEach { wp -> ja.put(
                         JSONObject().put("id", wp.id).put("name", wp.name)
                             .put("description", wp.description)
                             .put("icon", wp.icon).put("config", wp.config)
+                            .put("privateKey", wp.privateKey)
+                            .put("address", wp.address)
+                            .put("presharedKey", wp.presharedKey)
                             .put("serverPublicKey", wp.serverPublicKey)
                             .put("endpoint", wp.endpoint)
                             .put("allowedIps", wp.allowedIps)
@@ -837,24 +1001,62 @@ object DefaultServers {
                         .put("usedBytes", sub.usedBytes)
                 } ?: JSONObject.NULL)
                 .put("fetchedAtMs", list.fetchedAtMs)
+                .put("updatedAt", list.updatedAtMs)
+                .put("counts", JSONObject()
+                    .put("servers", list.counts.servers)
+                    .put("dnsProfiles", list.counts.dnsProfiles)
+                    .put("sshProfiles", list.counts.sshProfiles)
+                    .put("xrayProfiles", list.counts.xrayProfiles)
+                    .put(
+                        "xraySubscriptions",
+                        list.counts.xraySubscriptions,
+                    )
+                    .put(
+                        "xraySubscriptionLinks",
+                        list.counts.xraySubscriptionLinks,
+                    )
+                    .put(
+                        "wireguardProfiles",
+                        list.counts.wireguardProfiles,
+                    ))
             cacheFile(context).writeText(
                 CredentialCipher.encrypt(root.toString()),
             )
         } catch (_: Exception) { }
     }
 
-    private fun parseRoot(root: JSONObject): DefaultServerList {
-        val arr = root.getJSONArray("servers")
+    internal fun parseRoot(root: JSONObject): DefaultServerList {
+        val arr = root.optJSONArray("servers") ?: JSONArray()
         val servers = ArrayList<DefaultServer>(arr.length())
         for (i in 0 until arr.length()) {
-            val s = arr.getJSONObject(i)
+            // One malformed entry must not kill the whole
+            // catalogue (strict getString did exactly that).
+            val s = arr.optJSONObject(i) ?: continue
+            val config = s.optString("config")
+            val id = s.optString("id")
+            if (config.isBlank() || id.isBlank()) continue
+            // Config is the dial truth: panel proto/host/port
+            // are labels that can drift from the .ovpn (a
+            // "tcp" label on a UDP config, or vice versa).
+            val parsedConfig = runCatching {
+                OpenVpnConfig.parse(config)
+            }.getOrNull()
+            val proto = parsedConfig?.proto
+                ?: normalizeProtoLabel(s.optString("proto"))
+                    .ifEmpty { "udp" }
             servers += DefaultServer(
-                id = s.getString("id"), country = s.getString("country"),
+                id = id,
+                country = s.optString("country")
+                    .ifBlank { s.optString("city") }
+                    .ifBlank { "Unknown" },
                 city = s.optString("city"),
-                proto = s.optString("proto", "udp"),
-                host = s.optString("host"),
-                port = s.optInt("port", 1194),
-                config = s.getString("config"),
+                proto = proto,
+                host = s.optString("host").ifBlank {
+                    parsedConfig?.primary?.host.orEmpty()
+                },
+                port = s.optInt("port", 0).takeIf { it > 0 }
+                    ?: parsedConfig?.primary?.port ?: 1194,
+                config = config,
                 autoPool = s.optBoolean("autoPool"),
                 description = s.optString("description"),
                 sni = s.optString("sni"),
@@ -863,6 +1065,11 @@ object DefaultServers {
                     ?.optString("host").orEmpty(),
                 proxyPort = s.optJSONObject("proxy")
                     ?.optInt("port", 0) ?: 0,
+                flag = s.optString("flag"),
+                icon = s.optString("icon"),
+                cred = s.optString("cred", "shared")
+                    .lowercase()
+                    .takeIf { it == "inline" } ?: "shared",
             )
         }
         val annArr = root.optJSONArray("announcements")
@@ -909,8 +1116,9 @@ object DefaultServers {
                     poolObj.optInt("healthCheckSeconds", 60),
             ).sanitized()
         }
-        val credArr = root.optJSONArray("credentials")
-        val altCred = credArr?.optJSONObject(1)
+        val credPairs = credentialPairs(root)
+        val primaryCred = credPairs.firstOrNull()
+        val altCred = credPairs.getOrNull(1)
         val subscription = parseSubscription(root)
         // Banned/disabled/expired/limit-reached: purge every
         // usable default config at parse time, so neither the
@@ -928,12 +1136,14 @@ object DefaultServers {
         return DefaultServerList(
             version = root.optInt("version", 1),
             servers = if (blocked) emptyList() else servers,
-            username = if (blocked) "" else root.optString("username"),
+            username = if (blocked) "" else
+                primaryCred?.first.orEmpty(),
             altUsername = if (blocked) "" else
-                altCred?.optString("username").orEmpty(),
+                altCred?.first.orEmpty(),
             altPassword = if (blocked) "" else
-                altCred?.optString("password").orEmpty(),
-            password = if (blocked) "" else root.optString("password"),
+                altCred?.second.orEmpty(),
+            password = if (blocked) "" else
+                primaryCred?.second.orEmpty(),
             configVersion = root.optInt("configVersion", 1),
             announcements = announcements.filter {
                 it.id !in directIds
@@ -962,6 +1172,24 @@ object DefaultServers {
             wireguardProfiles = if (blocked) emptyList() else parseWireGuardProfiles(root),
             subscription = subscription,
             fetchedAtMs = root.optLong("fetchedAtMs", 0L),
+            // Panel sends ms now, seconds before: normalise.
+            updatedAtMs = root.optLong("updatedAt", 0L).let {
+                if (it in 1..9_999_999_999L) it * 1000 else it
+            },
+            counts = root.optJSONObject("counts")?.let { c ->
+                PanelCounts(
+                    servers = c.optInt("servers", -1),
+                    dnsProfiles = c.optInt("dnsProfiles", -1),
+                    sshProfiles = c.optInt("sshProfiles", -1),
+                    xrayProfiles = c.optInt("xrayProfiles", -1),
+                    xraySubscriptions =
+                        c.optInt("xraySubscriptions", -1),
+                    xraySubscriptionLinks =
+                        c.optInt("xraySubscriptionLinks", -1),
+                    wireguardProfiles =
+                        c.optInt("wireguardProfiles", -1),
+                )
+            } ?: PanelCounts(),
         )
     }
 
@@ -1523,6 +1751,11 @@ object DefaultServers {
                 updateIntervalHours = d.optLong(
                     "updateIntervalHours", 24,
                 ).coerceIn(0, 24 * 30),
+                linkCount = when {
+                    links.isNotEmpty() -> links.size
+                    d.isNull("linkCount") -> -1
+                    else -> d.optInt("linkCount", -1)
+                },
             )
         }
         return out
@@ -1537,21 +1770,55 @@ object DefaultServers {
             fun first(vararg keys: String): String =
                 keys.firstNotNullOfOrNull { k -> d.optString(k).takeIf { it.isNotBlank() } }.orEmpty()
             val config = first("config", "conf")
-            val serverPublicKey = first("serverPublicKey", "publicKey", "public_key").trim()
+            // Fields mirror the .conf; fill any the panel left
+            // blank from the .conf itself (older payloads).
+            fun conf(key: String, multi: Boolean = false): String =
+                if (config.isBlank()) "" else if (multi) {
+                    com.trigco.nitrogen.core.WireGuardConfig
+                        .confValues(config, key)
+                } else {
+                    com.trigco.nitrogen.core.WireGuardConfig
+                        .confValue(config, key)
+                }
+            val privateKey = first("privateKey", "private_key")
+                .trim().ifEmpty { conf("PrivateKey") }
+            val address = first("address", "addresses")
+                .trim().ifEmpty { conf("Address", multi = true) }
+            val presharedKey = first("presharedKey", "preshared_key")
+                .trim().ifEmpty { conf("PresharedKey") }
+            val serverPublicKey = first("serverPublicKey", "publicKey", "public_key")
+                .trim().ifEmpty { conf("PublicKey") }
             val endpoint = first("endpoint").trim()
-            if (config.isBlank() && (serverPublicKey.isBlank() || endpoint.isBlank())) continue
+                .ifEmpty { conf("Endpoint") }
+            val fieldsComplete = privateKey.isNotBlank() &&
+                address.isNotBlank() &&
+                serverPublicKey.isNotBlank() && endpoint.isNotBlank()
+            if (!fieldsComplete &&
+                !(config.contains("[Interface]") &&
+                    config.contains("[Peer]"))
+            ) continue
             out += DefaultWireGuardProfile(
                 id = first("id").ifEmpty { "wg-$i" },
                 name = first("name", "title").ifEmpty { "WireGuard server" },
                 description = first("description", "desc", "subtitle"),
                 icon = first("icon"),
                 config = config,
+                privateKey = privateKey,
+                address = address,
+                presharedKey = presharedKey,
                 serverPublicKey = serverPublicKey,
                 endpoint = endpoint,
-                allowedIps = first("allowedIps", "allowed_ips").ifEmpty { "0.0.0.0/0, ::/0" },
-                dns = first("dns").trim(),
-                mtu = d.optInt("mtu", 0),
-                keepalive = d.optInt("keepalive", 0),
+                allowedIps = first("allowedIps", "allowed_ips")
+                    .ifEmpty { conf("AllowedIPs", multi = true) }
+                    .ifEmpty { "0.0.0.0/0, ::/0" },
+                dns = first("dns").trim()
+                    .ifEmpty { conf("DNS", multi = true) },
+                mtu = d.optInt("mtu", 0).takeIf { it > 0 }
+                    ?: conf("MTU").toIntOrNull() ?: 0,
+                keepalive = d.optInt("keepalive", 0)
+                    .takeIf { it > 0 }
+                    ?: conf("PersistentKeepalive").toIntOrNull()
+                    ?: 0,
                 provisionUrl = first("provisionUrl", "provision_url").trim(),
             )
         }

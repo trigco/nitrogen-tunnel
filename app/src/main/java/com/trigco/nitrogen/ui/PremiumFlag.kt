@@ -145,8 +145,19 @@ fun PremiumFlag(
     size: Dp = 44.dp,
     modifier: Modifier = Modifier,
 ) {
+    // Resolve code / case / city spellings ("FI", "finland",
+    // "Helsinki") to the drawn flag; unknown draws a neutral
+    // tonal disc — never an invented tricolour that reads as
+    // another country's flag (Helsinki showed Lithuania-like).
+    val resolved = com.trigco.nitrogen.core.ServerIdentityParser
+        .resolveFlagCode(null, null, country, country)
     val spec = FLAG_SPECS[country]
-        ?: FlagSpec("H", listOf("#006A4E", "#F42A41", "#FFD520"))
+        ?: com.trigco.nitrogen.core.ServerIdentityParser
+            .countryNameForCode(resolved)
+            ?.let { FLAG_SPECS[it] }
+    val unknownBg =
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    val unknownDot = MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(size * 0.32f)
     Canvas(
         modifier
@@ -159,6 +170,15 @@ fun PremiumFlag(
                 shape,
             ),
     ) {
+        if (spec == null) {
+            drawRect(unknownBg)
+            drawCircle(
+                unknownDot.copy(alpha = 0.35f),
+                radius = this.size.minDimension * 0.22f,
+                center = center,
+            )
+            return@Canvas
+        }
         val colors = spec.colors.map { flagColor(it) }
         when (spec.kind) {
             "V" -> colors.forEachIndexed { i, color ->

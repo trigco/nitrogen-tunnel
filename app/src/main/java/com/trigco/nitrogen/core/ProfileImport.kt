@@ -45,6 +45,11 @@ object ProfileImport {
     private val LINK_SCHEMES = listOf(
         "vless://", "vmess://", "trojan://", "ss://",
         "hysteria2://", "hy2://", "wireguard://", "wg://",
+        "socks5h://", "socks5://", "socks4a://", "socks4://",
+        "socks://",
+        // http(s):// deliberately absent: a URL in shared
+        // prose is a web link, not a proxy. A lone http proxy
+        // link still detects via XrayConfig.looksLikeLink.
     )
 
     private val KNOWN_EXTENSIONS = listOf(

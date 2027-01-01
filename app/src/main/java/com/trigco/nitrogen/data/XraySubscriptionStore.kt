@@ -7,6 +7,12 @@ import com.trigco.nitrogen.core.XraySubscription.Server
 import com.trigco.nitrogen.core.XraySubscription.Source
 import com.trigco.nitrogen.core.XraySubscription.Subscription
 import com.trigco.nitrogen.core.XraySubscription.UserInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -72,10 +78,19 @@ class XraySubscriptionStore(context: Context) {
      * pings while their URL is unchanged. Inline-link panel
      * entries re-parse on every sync (panel refresh = update).
      * User subscriptions are untouched.
+     *
+     * [authoritative] false = [panel] came from the on-device
+     * cache, which may predate the latest publish: panel subs
+     * missing from it are KEPT (previously opening Servers on
+     * a pre-publish cache deleted the stored panel sub and its
+     * fetched servers, then the fresh payload re-added it at
+     * 0 until a full re-fetch — Md's "0, loads after a
+     * while"). Only a fresh payload may remove panel subs.
      */
     fun syncPanel(
         panel: List<DefaultXraySubscription>,
         nowMs: Long = System.currentTimeMillis(),
+        authoritative: Boolean = true,
     ): List<Subscription> {
         val current = load()
         val userSubs = current.filter { it.source == Source.USER }
@@ -111,8 +126,13 @@ class XraySubscriptionStore(context: Context) {
                 userInfo = old?.userInfo ?: UserInfo(),
                 servers = when {
                     inline != null -> {
-                        val prev = old?.servers
-                            ?.associateBy { it.id }.orEmpty()
+                        val prev = (old?.servers
+                            ?.associateBy { it.id }.orEmpty()) +
+                            old?.servers.orEmpty().mapNotNull { o ->
+                                XraySubscription
+                                    .canonicalIdOfLink(o.link)
+                                    ?.let { it to o }
+                            }.toMap()
                         inline.servers.map { fresh ->
                             fresh.copy(
                                 favourite =
@@ -122,21 +142,116 @@ class XraySubscriptionStore(context: Context) {
                             )
                         }
                     }
-                    urlChanged -> emptyList()
+                    // URL changed: keep the old servers visible
+                    // until the new fetch lands (lastRefresh=0
+                    // forces it due); never flash 0.
+                    urlChanged -> old?.servers ?: emptyList()
                     else -> old?.servers ?: emptyList()
                 },
                 skippedCount = inline?.skipped
                     ?: old?.skippedCount ?: 0,
                 icon = entry.icon,
                 etag = if (urlChanged) "" else old?.etag.orEmpty(),
+                expectedCount = when {
+                    inline != null -> inline.servers.size
+                    entry.linkCount >= 0 -> entry.linkCount
+                    else -> old?.expectedCount ?: -1
+                },
             )
         }
-        val next = userSubs + nextPanel
+        val keptPanel = if (authoritative) {
+            emptyList()
+        } else {
+            val freshIds = nextPanel.map { it.id }.toSet()
+            current.filter {
+                it.source == Source.PANEL && it.id !in freshIds
+            }
+        }
+        val next = userSubs + nextPanel + keptPanel
         save(next)
         return next
     }
 
+    /**
+     * Fetch every due/new URL subscription IN PARALLEL (max 4
+     * in flight) and persist each as it lands. Called on app
+     * launch/foreground and Servers-open so a just-published
+     * panel subscription is already populated when the user
+     * reaches the Xray tab — previously the first fetch only
+     * started after composing that tab. In-flight ids are
+     * deduped against the section's own refresh.
+     */
+    suspend fun refreshDue(
+        panel: List<DefaultXraySubscription>,
+        authoritative: Boolean,
+    ): List<Subscription> {
+        val synced = syncPanel(panel, authoritative = authoritative)
+        val now = System.currentTimeMillis()
+        val due = synced.filter {
+            it.url.isNotBlank() &&
+                (it.isDue(now) ||
+                    (it.servers.isEmpty() &&
+                        it.lastRefreshMs == 0L))
+        }
+        if (due.isEmpty()) return synced
+        coroutineScope {
+            val gate = Semaphore(4)
+            due.map { sub ->
+                async(Dispatchers.IO) {
+                    gate.withPermit { refreshOne(sub) }
+                }
+            }.awaitAll()
+        }
+        return load()
+    }
+
+    /** One fetch+merge+persist; no-op if already in flight. */
+    fun refreshOne(sub: Subscription): Subscription? {
+        synchronized(inFlight) {
+            if (!inFlight.add(sub.id)) return null
+        }
+        try {
+            val outcome = XraySubscription.fetch(
+                url = sub.url,
+                userAgent = sub.userAgent,
+                customHeaders = sub.customHeaders,
+                etag = sub.etag,
+            )
+            if (outcome !is XraySubscription.FetchOutcome.Ok) {
+                return null
+            }
+            val result = outcome.result
+            // Merge against the CURRENT stored copy, not the
+            // snapshot we started from: parallel completions
+            // must not overwrite each other.
+            synchronized(saveLock) {
+                val current = load()
+                val base = current.firstOrNull { it.id == sub.id }
+                    ?: return null
+                val updated = if (result.notModified) {
+                    base.copy(
+                        lastRefreshMs = System.currentTimeMillis(),
+                    )
+                } else {
+                    XraySubscription.merged(
+                        base, result, System.currentTimeMillis(),
+                    ).copy(
+                        expectedCount = result.servers.size,
+                    )
+                }
+                save(current.map {
+                    if (it.id == sub.id) updated else it
+                })
+                return updated
+            }
+        } finally {
+            synchronized(inFlight) { inFlight.remove(sub.id) }
+        }
+    }
+
     companion object {
+        private val inFlight = mutableSetOf<String>()
+        private val saveLock = Any()
         private const val PREFS = "xray-subscriptions"
         private const val KEY = "subscriptions-v1"
 
@@ -154,6 +269,7 @@ class XraySubscriptionStore(context: Context) {
                 .put("intervalHours", sub.interval.hours)
                 .put("lastRefreshMs", sub.lastRefreshMs)
                 .put("skippedCount", sub.skippedCount)
+                .put("expectedCount", sub.expectedCount)
                 .put("icon", sub.icon)
                 .put("etag", sub.etag)
                 .put(
@@ -241,8 +357,11 @@ class XraySubscriptionStore(context: Context) {
                     updateIntervalHours =
                         info?.optLong("updateIntervalHours") ?: 0,
                 ),
-                servers = servers,
+                // Collapse duplicates stored before canonical
+                // ids (same server, renamed/reordered link).
+                servers = XraySubscription.dedupeServers(servers),
                 skippedCount = o.optInt("skippedCount"),
+                expectedCount = o.optInt("expectedCount", -1),
                 icon = o.optString("icon"),
                 etag = o.optString("etag"),
             )

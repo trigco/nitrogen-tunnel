@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -121,7 +120,9 @@ fun SubscriptionServerIcon(
 fun protocolLabel(protocol: String): String = when (protocol) {
     "shadowsocks" -> "Shadowsocks"
     "hysteria" -> "Hysteria2"
-    "socks" -> "SOCKS"
+    "socks" -> "SOCKS5"
+    "socks4" -> "SOCKS4"
+    "http" -> "HTTP proxy"
     else -> protocol.uppercase()
 }
 
@@ -199,15 +200,14 @@ private fun ProtocolBadge(
     val (container, onContainer) = when (protocol) {
         "vless", "hysteria" ->
             colors.primaryContainer to colors.onPrimaryContainer
-        "vmess", "socks" ->
+        "vmess", "socks", "socks4", "http" ->
             colors.secondaryContainer to colors.onSecondaryContainer
         else ->
             colors.tertiaryContainer to colors.onTertiaryContainer
     }
-    val badgeSize = size * 0.42f
+    val badgeSize = size * 0.46f
     Box(
         modifier
-            .offset(x = size * 0.03f, y = size * 0.03f)
             .shadow(2.dp, CircleShape)
             .clip(CircleShape)
             // Cutout matches the subscription card tier the
@@ -223,7 +223,7 @@ private fun ProtocolBadge(
                 .background(lerp(container, colors.surfaceContainerLow, 0.18f)),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size((badgeSize - 4.dp) * 0.62f)) {
+            Canvas(Modifier.size((badgeSize - 4.dp) * 0.70f)) {
                 drawProtocolGlyph(
                     protocol,
                     onContainer,
@@ -322,7 +322,7 @@ private fun DrawScope.drawProtocolGlyph(
             drawPath(bolt, color)
             dot(0.82f, 0.82f, 0.07f, accent)
         }
-        "socks" -> {
+        "socks", "socks4", "http" -> {
             line(0.36f, 0.12f, 0.36f, 0.40f)
             line(0.64f, 0.12f, 0.64f, 0.40f, accent)
             drawArc(

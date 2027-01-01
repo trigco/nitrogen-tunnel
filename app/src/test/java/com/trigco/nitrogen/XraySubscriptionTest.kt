@@ -76,6 +76,65 @@ class XraySubscriptionTest {
     }
 
     @Test
+    fun renamedReorderedDuplicatesCollapse() {
+        // Same server twice: different fragment name, param
+        // order and host case (Md screenshot AE-01/AE-02 x2).
+        val a = "vless://11111111-2222-3333-4444-555555555555" +
+            "@ae.example.com:443?type=ws&security=tls" +
+            "&sni=ae.example.com&path=%2Fws#AE-01"
+        val b = "vless://11111111-2222-3333-4444-555555555555" +
+            "@AE.example.com:443?path=%2Fws&sni=AE.example.com" +
+            "&security=tls&type=ws#AE-01%20copy"
+        // Same name/host, different credential: distinct.
+        val c = "vless://99999999-2222-3333-4444-555555555555" +
+            "@ae.example.com:443?type=ws&security=tls" +
+            "&sni=ae.example.com&path=%2Fws#AE-01"
+        val result = XraySubscription.parseBody(
+            listOf(a, b, c).joinToString("\n"),
+        )
+        assertEquals(2, result.servers.size)
+        assertEquals("AE-01", result.servers[0].name)
+        // Stored pre-canonical duplicates dedupe on load path,
+        // keeping favourite + best ping.
+        val stored = result.servers[0].copy(
+            id = "oldhash", favourite = true, pingMs = 219,
+        )
+        val storedDupe = result.servers[0].copy(
+            id = "otherhash", pingMs = -1,
+        )
+        val deduped = XraySubscription.dedupeServers(
+            listOf(storedDupe, stored),
+        )
+        assertEquals(1, deduped.size)
+        assertTrue(deduped[0].favourite)
+        assertEquals(219, deduped[0].pingMs)
+        assertEquals(result.servers[0].id, deduped[0].id)
+    }
+
+    @Test
+    fun intervalShortLabelsWhole() {
+        assertEquals(
+            listOf("Manual", "1h", "3h", "6h", "12h", "1d", "3d"),
+            RefreshInterval.entries.map { it.shortLabel },
+        )
+    }
+
+    @Test
+    fun pingEndpointKeySharesDuplicates() {
+        val parsed = XraySubscription.parseBody(
+            listOf(vless, hy2).joinToString("\n"),
+        ).servers
+        assertEquals(
+            "sg.example.com:443",
+            XraySubscription.pingEndpointKey(parsed[0]),
+        )
+        assertEquals(
+            "nl.example.com:443/udp-host",
+            XraySubscription.pingEndpointKey(parsed[1]),
+        )
+    }
+
+    @Test
     fun base64BodyParses() {
         val plain = listOf(vless, trojan, socks).joinToString("\n")
         val encoded = Base64.getEncoder()
@@ -98,7 +157,8 @@ class XraySubscriptionTest {
         val link = XrayConfig.parseLink(socks)
         assertNotNull(link)
         assertEquals("socks", link!!.protocol)
-        assertEquals("user1", link.id)
+        assertEquals("user1", link.username)
+        assertEquals("pass1", link.id)
         assertEquals("us.example.com", link.host)
         assertEquals(1080, link.port)
         assertTrue(XrayConfig.looksLikeLink(socks))
@@ -124,8 +184,8 @@ class XraySubscriptionTest {
         val link2 = XrayConfig.parseLink(
             "socks5://$b64@h.example.com:1081#X",
         )
-        assertEquals("u2", link2!!.id)
-        assertEquals("p2", link2.method)
+        assertEquals("u2", link2!!.username)
+        assertEquals("p2", link2.id)
     }
 
     @Test
@@ -358,5 +418,31 @@ class XraySubscriptionTest {
         assertTrue(XraySubscription.pingMs(alive) > 0)
         socket.close()
         assertEquals(-1, XraySubscription.pingMs(alive))
+    }
+
+    @Test
+    fun expectedCountDefaultsUnknownAndSurvivesMerge() {
+        // Instant delivery: a just-published panel subscription
+        // shows loading/metadata count, never a fake 0.
+        val sub = Subscription(
+            id = "panel:x", name = "Panel", source = Source.PANEL,
+            locked = true, url = "https://example.com/sub",
+        )
+        assertEquals(-1, sub.expectedCount)
+        val withCount = sub.copy(expectedCount = 12)
+        val merged = XraySubscription.merged(
+            withCount,
+            XraySubscription.FetchResult(
+                servers = XraySubscription.parseBody(vless).servers,
+                skipped = 0,
+                userInfo = XraySubscription.UserInfo(),
+            ),
+            nowMs = 1_000L,
+        )
+        assertEquals(12, merged.expectedCount)
+        assertEquals(1, merged.servers.size)
+        // Never-fetched subscription is always due (first fetch
+        // must not wait for its interval).
+        assertTrue(sub.isDue(1_000L))
     }
 }

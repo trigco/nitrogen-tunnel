@@ -50,6 +50,46 @@ data class ServerIdentity(
 
 object ServerIdentityParser {
 
+    /**
+     * Flag contract for panel servers (v0.8.72): the panel-set
+     * flag wins, then an icon `flag:XX`, then the country
+     * name/code, then a known city (Helsinki -> FI). Before
+     * this the app dropped panel flag/icon entirely and the
+     * row guessed from the exact country string, so a
+     * Helsinki server whose country was not literally
+     * "Finland" rendered the fallback tricolour.
+     */
+    fun resolveFlagCode(
+        flag: String?,
+        icon: String?,
+        country: String?,
+        city: String?,
+    ): String? {
+        fun code(raw: String?): String? {
+            val c = raw?.trim()?.uppercase().orEmpty()
+            return c.takeIf {
+                it.length == 2 && it in PROFILE_FLAG_COUNTRIES
+            }
+        }
+        code(flag)?.let { return it }
+        val iconFlag = icon?.trim()
+            ?.takeIf { it.startsWith("flag:", ignoreCase = true) }
+            ?.substringAfter(':')
+        code(iconFlag)?.let { return it }
+        code(country)?.let { return it }
+        country?.let { findCountry(it)?.first }?.let { return it }
+        city?.let { findCity(it)?.second }?.let { return it }
+        // City stored in the country field ("Helsinki").
+        country?.let { findCity(it)?.second }?.let { return it }
+        return null
+    }
+
+    /** PremiumFlag country key for an ISO code, or null. */
+    fun countryNameForCode(code: String?): String? =
+        code?.trim()?.uppercase()?.let {
+            PROFILE_FLAG_COUNTRIES[it]
+        }
+
     fun parse(rawName: String): ServerIdentity {
         val name = rawName.trim()
         val emojiCode = emojiFlagCode(name)

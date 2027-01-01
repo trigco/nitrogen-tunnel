@@ -1,6 +1,8 @@
 package com.trigco.nitrogen.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,8 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +31,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.core.WireGuardConfig
@@ -105,6 +108,8 @@ val XRAY_PRESETS = listOf(
     "trojan-ws" to "Trojan WS",
     "ss2022" to "SS 2022",
     "hysteria2" to "Hysteria2",
+    "socks5" to "SOCKS5 proxy",
+    "http-proxy" to "HTTP proxy",
     "fragment-mux" to "Fragment + Mux",
 )
 
@@ -152,6 +157,7 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
     var address by mutableStateOf("")
     var port by mutableStateOf("443")
     var credential by mutableStateOf("") // UUID or password
+    var username by mutableStateOf("") // proxy user (optional)
     var method by mutableStateOf("") // SS cipher / VMess cipher
     var flow by mutableStateOf("")
     var transport by mutableStateOf("tcp")
@@ -185,6 +191,7 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         address = link.host
         port = link.port.toString()
         credential = link.id
+        username = link.username
         method = link.method
         flow = link.flow
         transport = link.network
@@ -224,15 +231,17 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         port = port.toIntOrNull() ?: 443,
         id = credential.trim(),
         method = method.trim(),
-        network = if (protocol == "hysteria") {
-            "hysteria"
-        } else {
-            transport
+        network = when {
+            protocol == "hysteria" -> "hysteria"
+            XrayConfig.isProxyProtocol(protocol) -> "tcp"
+            else -> transport
         },
-        security = if (protocol == "hysteria") {
-            "tls"
-        } else {
-            security
+        security = when {
+            protocol == "hysteria" -> "tls"
+            protocol == "socks4" -> "none"
+            XrayConfig.isProxyProtocol(protocol) &&
+                security == "reality" -> "none"
+            else -> security
         },
         sni = sni.trim(),
         hostHeader = wsHost.trim(),
@@ -254,6 +263,7 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         obfs = obfs.trim(),
         obfsPassword = obfsPassword,
         encryption = encryption.trim(),
+        username = username.trim(),
         alterId = alterId,
         echConfigList = echConfigList.trim(),
         extra = xhttpExtra.trim(),
@@ -272,7 +282,13 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
      *  credential leaves config untouched so a half-typed form
      *  never destroys a pasted link. */
     fun onManualChange() {
-        if (address.isBlank() || credential.isBlank()) return
+        if (address.isBlank()) return
+        // No-auth proxies are valid with a blank password.
+        if (credential.isBlank() &&
+            !XrayConfig.isProxyProtocol(protocol)
+        ) {
+            return
+        }
         config = XrayConfig.toLink(manualLink())
     }
 
@@ -289,9 +305,33 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
                 method = "aes-128-gcm"
             }
             "vmess" -> if (method.isBlank() ||
-                method in SS_METHODS
+                SS_METHODS.any { it.first == method }
             ) {
                 method = "auto"
+            }
+            "socks", "socks4" -> {
+                transport = "tcp"
+                combo = "direct"; overDns = false
+                if (value == "socks4") {
+                    security = "none"
+                    // No password/fragment/finalmask/mux in
+                    // SOCKS4; clear stale values the hidden
+                    // fields could no longer edit.
+                    credential = ""; fragment = ""
+                    finalMask = ""; mux = false
+                }
+                if (security == "reality") security = "none"
+                if (port.isBlank() || port == "443") {
+                    port = "1080"
+                }
+            }
+            "http" -> {
+                transport = "tcp"
+                combo = "direct"; overDns = false
+                if (security == "reality") security = "none"
+                if (port.isBlank() || port == "443") {
+                    port = "8080"
+                }
             }
         }
         if (transport == "hysteria" && value != "hysteria") {
@@ -405,8 +445,19 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
         if (p == null || p !in 1..65535) {
             e["port"] = "1–65535"
         }
-        if (credential.isBlank()) {
+        if (credential.isBlank() &&
+            !XrayConfig.isProxyProtocol(protocol)
+        ) {
             e["credential"] = "Required"
+        } else if (protocol == "socks4" &&
+            credential.isNotBlank()
+        ) {
+            e["credential"] =
+                "SOCKS4 has no password — user ID only"
+        } else if (XrayConfig.isProxyProtocol(protocol) &&
+            credential.isNotBlank() && username.isBlank()
+        ) {
+            e["username"] = "Password needs a username"
         } else if (protocol in setOf("vless", "vmess") &&
             !UUID_RE.matches(credential.trim())
         ) {
@@ -510,6 +561,20 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
                 protocol = "hysteria"; transport = "hysteria"
                 security = "tls"
                 if (port.isBlank()) port = "443"
+            }
+            "socks5" -> {
+                protocol = "socks"; transport = "tcp"
+                security = "none"; flow = ""
+                if (port.isBlank() || port == "443") {
+                    port = "1080"
+                }
+            }
+            "http-proxy" -> {
+                protocol = "http"; transport = "tcp"
+                security = "none"; flow = ""
+                if (port.isBlank() || port == "443") {
+                    port = "8080"
+                }
             }
             "fragment-mux" -> {
                 fragment = "tlshello,100-200,10-20"
@@ -934,7 +999,8 @@ private fun XwSwitchRow(
 val XRAY_PROTOCOLS = listOf(
     "vless" to "VLESS", "vmess" to "VMess",
     "trojan" to "Trojan", "shadowsocks" to "Shadowsocks",
-    "hysteria" to "Hysteria2",
+    "hysteria" to "Hysteria2", "socks" to "SOCKS5",
+    "socks4" to "SOCKS4", "http" to "HTTP proxy",
 )
 val XRAY_TRANSPORTS = listOf(
     "tcp" to "TCP", "ws" to "WS", "grpc" to "gRPC",
@@ -944,10 +1010,15 @@ val XRAY_TRANSPORTS = listOf(
 val XRAY_SECURITIES = listOf(
     "none" to "None", "tls" to "TLS", "reality" to "Reality",
 )
+// Short pill labels; the value is the full method name and
+// the custom-method field below always shows it in full.
 val SS_METHODS = listOf(
-    "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
-    "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
-    "2022-blake3-chacha20-poly1305",
+    "aes-128-gcm" to "AES-128-GCM",
+    "aes-256-gcm" to "AES-256-GCM",
+    "chacha20-poly1305" to "ChaCha20-Poly1305",
+    "2022-blake3-aes-128-gcm" to "2022 AES-128",
+    "2022-blake3-aes-256-gcm" to "2022 AES-256",
+    "2022-blake3-chacha20-poly1305" to "2022 ChaCha20",
 )
 val VMESS_CIPHERS = listOf(
     "auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero",
@@ -963,73 +1034,110 @@ val XRAY_FLOWS = listOf(
     "xtls-rprx-vision-udp443" to "Vision UDP443",
 )
 
-/** Equal-geometry pill rows: every pill identical width
- *  (weight), height and radius; check slot always present so
- *  selection never shifts layout. Same system as combo chips. */
+/**
+ * Equal-geometry pill rows, truncation-proof at any width /
+ * font scale (Md screenshots: "Shado…"/"Hysteri…" in 3-col
+ * FilterChips — chip padding + check slot left ~46dp for the
+ * label). Columns are chosen from the *measured* widest
+ * label in the real font: as many equal columns (up to
+ * [perRow]) as fit the whole label, otherwise fewer columns
+ * and more rows — never an ellipsis. Every pill is identical
+ * width/height/radius (last row padded with spacers), tonal
+ * M3 containers, check slot always present when [showCheck]
+ * so selection never shifts layout. Preset/action rows pass
+ * showCheck=false: they are momentary actions, an empty check
+ * slot only pushed their labels off-centre.
+ */
 @Composable
-private fun XwPillRows(
+internal fun XwPillRows(
     options: List<Pair<String, String>>,
     selected: String,
     perRow: Int,
+    showCheck: Boolean = true,
     onPick: (String) -> Unit,
 ) {
-    val chipColors = FilterChipDefaults.filterChipColors(
-        containerColor =
-            MaterialTheme.colorScheme.surfaceContainerHigh,
-        labelColor = MaterialTheme.colorScheme.onSurface,
-        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        selectedContainerColor =
-            MaterialTheme.colorScheme.secondaryContainer,
-        selectedLabelColor =
-            MaterialTheme.colorScheme.onSecondaryContainer,
-        selectedLeadingIconColor =
-            MaterialTheme.colorScheme.onSecondaryContainer,
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        options.chunked(perRow).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { (value, label) ->
-                    val isSel = selected == value
-                    FilterChip(
-                        selected = isSel,
-                        onClick = { onPick(value) },
-                        colors = chipColors,
-                        border = FilterChipDefaults
-                            .filterChipBorder(
-                                enabled = true,
-                                selected = isSel,
-                                borderColor = MaterialTheme
-                                    .colorScheme.outlineVariant,
-                                selectedBorderColor = MaterialTheme
-                                    .colorScheme.secondaryContainer,
-                            ),
-                        shape = MaterialTheme.shapes.medium,
-                        leadingIcon = {
-                            if (isSel) {
-                                Icon(
-                                    NitrogenIcons.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
+    val colors = MaterialTheme.colorScheme
+    val labelStyle = MaterialTheme.typography.labelLarge
+    val measurer = rememberTextMeasurer()
+    val widestLabel = remember(options, labelStyle) {
+        options.maxOfOrNull {
+            measurer.measure(it.second, labelStyle).size.width
+        } ?: 0
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val widestDp = with(density) { widestLabel.toDp() }
+        // Pill chrome: 8dp padding each side + check slot.
+        val needed = widestDp + if (showCheck) 38.dp else 16.dp
+        val gap = 8.dp
+        val fit = ((maxWidth + gap) / (needed + gap)).toInt()
+        val cols = fit.coerceIn(1, minOf(perRow, options.size))
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            options.chunked(cols).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    row.forEach { (value, label) ->
+                        val isSel = selected == value &&
+                            (showCheck || selected.isNotEmpty())
+                        Surface(
+                            onClick = { onPick(value) },
+                            shape = RoundedCornerShape(24.dp),
+                            color = if (isSel) {
+                                colors.secondaryContainer
                             } else {
-                                Spacer(Modifier.size(18.dp))
+                                colors.surfaceContainerHigh
+                            },
+                            contentColor = if (isSel) {
+                                colors.onSecondaryContainer
+                            } else {
+                                colors.onSurface
+                            },
+                            border = if (isSel) {
+                                null
+                            } else {
+                                BorderStroke(1.dp, colors.outlineVariant)
+                            },
+                            modifier = Modifier
+                                .weight(1f).height(48.dp)
+                                .semantics { this.selected = isSel },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                            ) {
+                                if (showCheck) {
+                                    if (isSel) {
+                                        Icon(
+                                            NitrogenIcons.Check,
+                                            contentDescription = null,
+                                            modifier =
+                                                Modifier.size(18.dp),
+                                        )
+                                    } else {
+                                        Spacer(Modifier.size(18.dp))
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(
+                                    label,
+                                    style = labelStyle,
+                                    fontWeight = if (isSel) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Medium
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
-                        },
-                        label = {
-                            Text(
-                                label, maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f).height(48.dp),
-                    )
-                }
-                repeat(perRow - row.size) {
-                    Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    repeat(cols - row.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -1062,7 +1170,8 @@ fun XrayFormFields(
                 placeholder = {
                     Text(
                         "vless://…  vmess://…  trojan://…  " +
-                            "ss://…  hysteria2://…",
+                            "ss://…  hysteria2://…  " +
+                            "socks5://…  http://…",
                     )
                 },
                 supportingText = {
@@ -1096,69 +1205,8 @@ fun XrayFormFields(
             XrayManualFields(form)
         }
         XwSectionLabel("Combination")
-        // Equal geometry: two chips per row, identical
-        // width/height/radius; the check slot is always
-        // present (empty when unselected) and the label is
-        // centred, so selecting never shifts or resizes a chip.
-        val chipColors = FilterChipDefaults.filterChipColors(
-            containerColor =
-                MaterialTheme.colorScheme.surfaceContainerHigh,
-            labelColor = MaterialTheme.colorScheme.onSurface,
-            iconColor =
-                MaterialTheme.colorScheme.onSurfaceVariant,
-            selectedContainerColor =
-                MaterialTheme.colorScheme.secondaryContainer,
-            selectedLabelColor =
-                MaterialTheme.colorScheme.onSecondaryContainer,
-            selectedLeadingIconColor =
-                MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-        XRAY_COMBO_PRESETS.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { (value, label) ->
-                    val selected = form.combo == value
-                    FilterChip(
-                        selected = selected,
-                        onClick = { form.combo = value },
-                        colors = chipColors,
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = MaterialTheme.colorScheme
-                                .outlineVariant,
-                            selectedBorderColor =
-                                MaterialTheme.colorScheme
-                                    .secondaryContainer,
-                        ),
-                        shape = MaterialTheme.shapes.medium,
-                        leadingIcon = {
-                            if (selected) {
-                                Icon(
-                                    NitrogenIcons.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            } else {
-                                Spacer(Modifier.size(18.dp))
-                            }
-                        },
-                        label = {
-                            Text(
-                                label,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                    )
-                }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
-            }
+        XwPillRows(XRAY_COMBO_PRESETS, form.combo, 2) {
+            form.combo = it
         }
         if (form.combo != "direct" && form.combo != "ws-payload") {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1578,7 +1626,9 @@ private fun XrayManualFields(form: XrayForm) {
     }
     val errors = form.fieldErrors()
     XwSectionLabel("Pro editor — presets")
-    XwPillRows(XRAY_PRESETS, "", 2) { form.applyPreset(it) }
+    XwPillRows(XRAY_PRESETS, "", 2, showCheck = false) {
+        form.applyPreset(it)
+    }
     XwSectionLabel("Manual — protocol")
     XwPillRows(XRAY_PROTOCOLS, form.protocol, 3) {
         form.onProtocolChange(it)
@@ -1603,22 +1653,36 @@ private fun XrayManualFields(form: XrayForm) {
         )
     }
     XwSectionLabel("Credential")
+    if (XrayConfig.isProxyProtocol(form.protocol)) {
+        XwField(
+            form.username, { v -> edit { form.username = v } },
+            if (form.protocol == "socks4") {
+                "User ID (optional)"
+            } else {
+                "Username (optional)"
+            },
+            error = errors["username"],
+        )
+    }
+    if (form.protocol != "socks4") {
     SecretTextField(
         value = form.credential,
         onValueChange = { v -> edit { form.credential = v } },
         label = when (form.protocol) {
             "vless", "vmess" -> "UUID"
             "hysteria" -> "Auth password"
+            "socks", "http" -> "Password (optional)"
             else -> "Password"
         },
         secretName = "credential",
         modifier = Modifier.fillMaxWidth().height(64.dp),
     )
+    }
     when (form.protocol) {
         "shadowsocks" -> {
             XwSectionLabel("Method")
             XwPillRows(
-                SS_METHODS.map { it to it }, form.method, 2,
+                SS_METHODS, form.method, 2,
             ) { v -> edit { form.method = v } }
             XwField(
                 form.method, { v -> edit { form.method = v } },
@@ -1672,7 +1736,25 @@ private fun XrayManualFields(form: XrayForm) {
             }
         }
     }
-    if (form.protocol != "hysteria") {
+    if (XrayConfig.isProxyProtocol(form.protocol) &&
+        form.protocol != "socks4"
+    ) {
+        XwSectionLabel("Proxy TLS")
+        XwPillRows(
+            listOf(
+                "none" to "None",
+                "tls" to if (form.protocol == "http") {
+                    "HTTPS"
+                } else {
+                    "TLS"
+                },
+            ),
+            form.security, 2,
+        ) { v -> edit { form.security = v } }
+    }
+    if (form.protocol != "hysteria" &&
+        !XrayConfig.isProxyProtocol(form.protocol)
+    ) {
         XwSectionLabel("Transport")
         XwPillRows(XRAY_TRANSPORTS, form.transport, 3) { v ->
             edit { form.transport = v }
@@ -1814,6 +1896,7 @@ private fun XrayManualFields(form: XrayForm) {
             )
         }
     }
+    if (form.protocol != "socks4") {
     XwSectionLabel("Advanced")
     if (form.transport in setOf(
             "tcp", "ws", "xhttp", "httpupgrade",
@@ -1845,6 +1928,7 @@ private fun XrayManualFields(form: XrayForm) {
             "Mux concurrency (blank = 8)",
             keyboard = KeyboardType.Number,
         )
+    }
     }
     var showJson by remember { mutableStateOf(false) }
     if (form.config.isNotBlank()) {

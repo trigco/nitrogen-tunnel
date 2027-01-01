@@ -130,8 +130,18 @@ object OpenVpnConfig {
         val configDns: List<String> = emptyList(),
         val searchDomains: List<String> = emptyList(),
         val blockOutsideDns: Boolean = false,
+        /** Allowlisted setenv variable names kept for the core
+         *  (names only — values are never surfaced/logged). */
+        val setenvKept: List<String> = emptyList(),
+        /** setenv names stripped before the core (PATH, script
+         *  hooks, anything not allowlisted). Names only. */
+        val setenvStripped: List<String> = emptyList(),
     ) {
-        val relayRemotes: List<Remote> get() = remotes
+        /** Relay dials a TCP socket upstream: UDP remotes
+         *  in a mixed config must never reach it. */
+        val relayRemotes: List<Remote>
+            get() = remotes.filter { it.proto == "tcp" }
+                .ifEmpty { remotes }
         val primary: Remote? get() = remotes.firstOrNull()
         val isTcp: Boolean get() = proto.startsWith("tcp")
         val authKind: AuthKind
@@ -145,6 +155,45 @@ object OpenVpnConfig {
                 needsAuthUserPass -> AuthKind.USER_PASS
                 else -> AuthKind.NONE
             }
+
+        /**
+         * Auth auto-detection chips for import/panel/profile:
+         * primary login type first, then extras. A config with
+         * no cert and no auth-user-pass still defaults to
+         * username/password at connect (server decides), so it
+         * is labelled as such instead of showing nothing.
+         */
+        fun authBadges(): List<String> {
+            val out = mutableListOf<String>()
+            out += when (authKind) {
+                AuthKind.PKCS12_AND_USER_PASS ->
+                    "PKCS#12 + password"
+                AuthKind.PKCS12 -> "PKCS#12"
+                AuthKind.CERT_AND_USER_PASS ->
+                    "Certificate + password"
+                AuthKind.CERT_ONLY -> "Certificate + key"
+                AuthKind.USER_PASS -> "Username/password"
+                AuthKind.NONE -> "Username/password (default)"
+            }
+            if (hasInlineAuth && inlineUsername.isNotBlank()) {
+                out += "Inline credentials"
+            }
+            if (hasClientCert &&
+                authKind == AuthKind.CERT_AND_USER_PASS
+            ) {
+                out += "Certificate + key"
+            }
+            when (tlsMode) {
+                "tls-auth" -> out += "tls-auth"
+                "tls-crypt" -> out += "tls-crypt"
+                "tls-crypt-v2" -> out += "tls-crypt-v2"
+            }
+            if (staticChallenge.isNotBlank()) {
+                out += "OTP / static challenge"
+            }
+            if (needsKeyPassword) out += "Key passphrase"
+            return out.distinct()
+        }
     }
 
     class ConfigException(message: String) : Exception(message)
@@ -159,12 +208,61 @@ object OpenVpnConfig {
         "down-pre", "config", "cd", "chroot", "daemon", "log",
         "log-append", "status", "writepid", "tmp-dir", "engine",
         "providers", "pkcs11-providers", "pkcs11-id",
-        "pkcs11-pin-cache", "setenv", "x509-track",
+        "pkcs11-pin-cache", "x509-track",
         "http-proxy-user-pass", "keying-material-exporter",
     )
 
     fun isBlockedDirective(head: String): Boolean =
         head in BLOCKED || head.startsWith("management")
+
+    /**
+     * `setenv` policy (v0.8.72): providers ship harmless
+     * setenv lines (Proton `setenv CLIENT_CERT 0`, Access
+     * Server `setenv UV_*` / FORWARD_COMPATIBLE) and blocking
+     * the whole directive broke those imports. Only an
+     * allowlist reaches the core; everything else — PATH,
+     * LD_PRELOAD, script/plugin/up/down hook names, IV_*
+     * spoofing, arbitrary vars — is stripped silently (name
+     * recorded in [Parsed.setenvStripped], value never kept
+     * or logged). Scripts/plugins themselves stay blocked.
+     */
+    /** True when this setenv may reach the core as-is. */
+    fun isSafeSetenv(name: String, value: String): Boolean {
+        val n = name.trim().uppercase()
+        if (!Regex("[A-Z][A-Z0-9_]*").matches(n)) return false
+        // Value: one short printable token/phrase, no shell
+        // metacharacters, no path — it is data, never a hook.
+        if (value.length > 128 ||
+            value.any { it.isISOControl() } ||
+            value.any { it in ";|&$`\\<>(){}\n\r" }
+        ) {
+            return false
+        }
+        return when {
+            n == "CLIENT_CERT" -> value in setOf("0", "1")
+            n == "FORWARD_COMPATIBLE" ->
+                value in setOf("0", "1")
+            // Access Server user variables (UV_ID, UV_NAME,
+            // UV_ASCLI_VER, …): sent to the server as peer
+            // info, execute nothing.
+            n.startsWith("UV_") -> true
+            else -> false
+        }
+    }
+
+    /** Normalized `setenv NAME value` line, or null to strip. */
+    private fun safeSetenvLine(parts: List<String>): String? {
+        val name = parts.getOrNull(1)?.uppercase() ?: return null
+        val value = parts.drop(2).joinToString(" ")
+        if (!isSafeSetenv(name, value)) return null
+        val rendered = if (value.contains(' ')) {
+            "\"" + value.replace("\\", "\\\\")
+                .replace("\"", "\\\"") + "\""
+        } else {
+            value
+        }
+        return "setenv $name $rendered".trimEnd()
+    }
 
     fun directiveHead(line: String): String {
         val clean = line.trim().removePrefix("--")
@@ -466,6 +564,18 @@ object OpenVpnConfig {
         var remoteRandom = false
         var remoteRandomHostname = false
         var blockOutsideDns = false
+        val setenvKept = mutableListOf<String>()
+        val setenvStripped = mutableListOf<String>()
+        fun noteSetenv(parts: List<String>) {
+            val name = parts.getOrNull(1)?.uppercase()
+                ?.takeIf { it.isNotBlank() } ?: return
+            val value = parts.drop(2).joinToString(" ")
+            if (isSafeSetenv(name, value)) {
+                if (name !in setenvKept) setenvKept += name
+            } else if (name !in setenvStripped) {
+                setenvStripped += name
+            }
+        }
         val configDns = mutableListOf<String>()
         val searchDomains = mutableListOf<String>()
         val rawRemotes = remotes
@@ -562,7 +672,17 @@ object OpenVpnConfig {
                     }
                 }
                 "tls-auth", "tls-crypt", "secret" -> {
-                    if (tag == "secret") sawSecretBlock = true
+                    if (tag == "secret") {
+                        sawSecretBlock = true
+                    } else {
+                        // Bare <tls-auth> block (no directive
+                        // line) is still the tls mode — auth
+                        // detection and mixed-mode refusal
+                        // must see it.
+                        tlsModeLines.putIfAbsent(tag, startLine)
+                        tlsBlockCounts[tag] =
+                            (tlsBlockCounts[tag] ?: 0) + 1
+                    }
                     if (!body.contains("BEGIN OpenVPN", true) &&
                         body.replace(Regex("[^0-9A-Fa-f]"), "")
                             .length < 64
@@ -575,6 +695,9 @@ object OpenVpnConfig {
                     }
                 }
                 "tls-crypt-v2" -> {
+                    tlsModeLines.putIfAbsent(tag, startLine)
+                    tlsBlockCounts[tag] =
+                        (tlsBlockCounts[tag] ?: 0) + 1
                     if (body.isBlank()) {
                         err(startLine, "<tls-crypt-v2> block is empty.")
                     }
@@ -617,6 +740,13 @@ object OpenVpnConfig {
                     inlinePass = content.getOrNull(1).orEmpty()
                 }
                 "connection" -> {
+                    // Per-connection proto applies to THIS
+                    // block's remotes only — leaking it into
+                    // the global proto mislabelled multi-
+                    // connection configs (UDP block first,
+                    // TCP block second read as all-UDP).
+                    var blockProto = ""
+                    val blockRemoteIdx = mutableListOf<Int>()
                     for ((innerNo, innerRaw) in blockLines) {
                         val inner = stripComment(
                             innerRaw.trim(),
@@ -630,6 +760,7 @@ object OpenVpnConfig {
                         val parts = splitDirective(inner, innerNo)
                         val head = directiveHead(parts)
                         when {
+                            head == "setenv" -> noteSetenv(parts)
                             isBlockedDirective(head) -> err(
                                 innerNo,
                                 "\"$head\" is not allowed " +
@@ -656,8 +787,11 @@ object OpenVpnConfig {
                                     )
                                 }
                             }
-                            head == "remote" -> remotes +=
-                                parseRemote(parts, innerNo)
+                            head == "remote" -> {
+                                blockRemoteIdx += remotes.size
+                                remotes +=
+                                    parseRemote(parts, innerNo)
+                            }
                             head == "proto" -> {
                                 val value = parts.getOrNull(1)
                                     ?.lowercase().orEmpty()
@@ -670,7 +804,16 @@ object OpenVpnConfig {
                                             "udp or tcp-client).",
                                     )
                                 }
-                                if (proto.isEmpty()) proto = value
+                                blockProto = value
+                            }
+                        }
+                    }
+                    if (blockProto.isNotEmpty()) {
+                        for (idx in blockRemoteIdx) {
+                            val r = remotes[idx]
+                            if (r.proto.isEmpty()) {
+                                remotes[idx] =
+                                    r.copy(proto = blockProto)
                             }
                         }
                     }
@@ -723,6 +866,7 @@ object OpenVpnConfig {
             val head = directiveHead(parts)
             val arg1 = parts.getOrNull(1).orEmpty()
             when {
+                head == "setenv" -> noteSetenv(parts)
                 isBlockedDirective(head) -> err(
                     lineNo,
                     "\"$head\" is not allowed (scripts/plugins " +
@@ -1375,12 +1519,23 @@ object OpenVpnConfig {
                     "in the config.",
             )
         }
-        val effectiveProto = when {
-            remotes.first().proto.isNotEmpty() ->
-                remotes.first().proto
-            proto.isNotEmpty() -> proto
-            else -> "udp"
-        }.let { if (it.startsWith("tcp")) "tcp" else "udp" }
+        // Effective proto per remote: remote suffix wins,
+        // then its <connection> proto (patched above), then
+        // the global proto directive, else UDP. Normalized
+        // to udp/tcp. BUG fixed: Parsed.proto used to be the
+        // first remote's raw suffix — usually "" for the
+        // common `proto tcp-client` + suffix-less remote
+        // shape — so isTcp was false for TCP configs
+        // (explicit-exit-notify kept on TCP, blank proto in
+        // UI) and proxy-mode checks rejected them outright.
+        val effectiveRemotes = remotes.map { r ->
+            r.copy(
+                proto = normalizeProto(r.proto)
+                    ?: normalizeProto(proto)
+                    ?: "udp",
+            )
+        }
+        val effectiveProto = effectiveRemotes.first().proto
 
         if (mode != OvpnMode.DIRECT && effectiveProto != "tcp") {
             throw ConfigException(
@@ -1391,7 +1546,7 @@ object OpenVpnConfig {
             )
         }
         if (mode != OvpnMode.DIRECT) {
-            if (remotes.none { it.proto == "tcp" }) {
+            if (effectiveRemotes.none { it.proto == "tcp" }) {
                 throw ConfigException(
                     "Proxy / payload / SNI modes need an OpenVPN " +
                         "TCP config (proto tcp-client). This " +
@@ -1400,7 +1555,7 @@ object OpenVpnConfig {
                         "provider.",
                 )
             }
-            if (remotes.any { it.proto != "tcp" }) {
+            if (effectiveRemotes.any { it.proto != "tcp" }) {
                 warn(
                     "UDP remotes are skipped in proxy/payload/" +
                         "SNI mode; only TCP remotes are tried.",
@@ -1414,9 +1569,14 @@ object OpenVpnConfig {
                 )
             }
         }
+        if (setenvStripped.isNotEmpty()) {
+            warnings += "Ignored setenv " +
+                setenvStripped.joinToString(", ") +
+                " (only CLIENT_CERT / UV_* variables are kept)."
+        }
         return Parsed(
-            remotes = remotes,
-            proto = remotes.first().proto,
+            remotes = effectiveRemotes,
+            proto = effectiveProto,
             needsAuthUserPass = needsAuth,
             inlineUsername = inlineUser,
             inlinePassword = inlinePass,
@@ -1441,6 +1601,8 @@ object OpenVpnConfig {
             blockOutsideDns = blockOutsideDns,
             externalFiles = external,
             warnings = warnings,
+            setenvKept = setenvKept,
+            setenvStripped = setenvStripped,
         )
     }
 
@@ -2010,6 +2172,7 @@ object OpenVpnConfig {
         var skipBlock = false
         var blockOpenRaw = ""
         var blockBuffer = mutableListOf<String>()
+        var sawClientCertZero = false
         var sawAuthDirective = false
         var sawInlineAuth = false
         var sawRemoteCertTls = false
@@ -2023,8 +2186,38 @@ object OpenVpnConfig {
             .toSet()
         val hasRemoteCertTls = "remote-cert-tls" in heads
         val hasVerifyX509 = "verify-x509-name" in heads
-        for (raw in profile.ovpnConfig
-            .removePrefix("\uFEFF").lines()) {
+        // Singleton directives: last occurrence wins
+        // (OpenVPN2 semantics; the core's option list does
+        // not guarantee it). A merged config carrying an
+        // early `proto udp` above `proto tcp-client` could
+        // dial UDP at a TCP port and die as a generic
+        // timeout — drop every earlier duplicate.
+        val lastSingletonIdx = mutableMapOf<String, Int>()
+        var scanBlock2: String? = null
+        profile.ovpnConfig.removePrefix("\uFEFF").lines()
+            .forEachIndexed { idx, rawLine ->
+                val t = rawLine.trim()
+                if (scanBlock2 != null) {
+                    if (t.equals("</$scanBlock2>", true)) {
+                        scanBlock2 = null
+                    }
+                    return@forEachIndexed
+                }
+                if (t.startsWith("<") && t.endsWith(">") &&
+                    !t.startsWith("</")
+                ) {
+                    val tag = t.drop(1).dropLast(1).trim()
+                        .lowercase()
+                    if (tag in INLINE_BLOCKS) scanBlock2 = tag
+                    return@forEachIndexed
+                }
+                val h = directiveHead(
+                    splitDirective(stripComment(t).trim()),
+                )
+                if (h in SINGLETONS) lastSingletonIdx[h] = idx
+            }
+        for ((lineIdx, raw) in profile.ovpnConfig
+            .removePrefix("\uFEFF").lines().withIndex()) {
             val line = raw.trim()
             if (inBlock != null) {
                 if (line.equals("</$inBlock>", ignoreCase = true)) {
@@ -2061,6 +2254,24 @@ object OpenVpnConfig {
                                     AUTH_TOKEN_DIRECTIVES
                             ) {
                                 continue
+                            }
+                            if (inBlock == "connection") {
+                                val bp = splitDirective(
+                                    stripComment(
+                                        buffered.trim(),
+                                    ).trim(),
+                                )
+                                if (directiveHead(bp) ==
+                                    "setenv"
+                                ) {
+                                    // Same allowlist as the
+                                    // top level; the rest is
+                                    // stripped, never fatal.
+                                    safeSetenvLine(bp)?.let {
+                                        out.appendLine(it)
+                                    }
+                                    continue
+                                }
                             }
                             out.appendLine(buffered)
                         }
@@ -2112,6 +2323,17 @@ object OpenVpnConfig {
             val head = directiveHead(parts)
             val arg1 = parts.getOrNull(1).orEmpty()
             when {
+                head in SINGLETONS &&
+                    lastSingletonIdx[head] != lineIdx -> Unit
+                head == "setenv" -> {
+                    val kept = safeSetenvLine(parts)
+                    if (kept != null) {
+                        if (kept == "setenv CLIENT_CERT 0") {
+                            sawClientCertZero = true
+                        }
+                        out.appendLine(kept)
+                    }
+                }
                 head in DROP_FOR_CORE -> Unit
                 head == "askpass" -> Unit // via core API
                 relayPort != null && (head == "remote" ||
@@ -2156,9 +2378,17 @@ object OpenVpnConfig {
                     val kept = arg1.split(":")
                         .map { it.trim().uppercase() }
                         .filter { isSupportedCipher(it) }
+                    // Never emit a bare "data-ciphers" line
+                    // (core config error, generic on screen):
+                    // parse() refuses all-legacy lists, this
+                    // is defense if a caller skipped it.
                     out.appendLine(
-                        "data-ciphers " +
-                            kept.joinToString(":"),
+                        "data-ciphers " + kept.ifEmpty {
+                            listOf(
+                                "AES-256-GCM", "AES-128-GCM",
+                                "AES-256-CBC", "AES-128-CBC",
+                            )
+                        }.joinToString(":"),
                     )
                 }
                 head == "data-ciphers-fallback" &&
@@ -2263,7 +2493,9 @@ object OpenVpnConfig {
         // "Missing External PKI alias" (Md device test
         // v0.8.48). A pkcs12 bundle IS a client cert — it
         // must not be disabled here.
-        if (!parsed.hasClientCert && !parsed.hasPkcs12) {
+        if (!parsed.hasClientCert && !parsed.hasPkcs12 &&
+            !sawClientCertZero
+        ) {
             out.appendLine("setenv CLIENT_CERT 0")
         }
         if (profile.ovpnMtu > 0) {

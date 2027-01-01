@@ -1005,14 +1005,63 @@ class MainViewModel(
     }
 
     /** Panel WireGuard server: ONE ephemeral locked slot.
-     *  Connectable only with a per-device provisioned .conf in
-     *  the payload; server-fields-only entries (provisionUrl)
-     *  refuse plainly until provisioning is wired — a shared
-     *  private key is never invented. */
+     *  The panel server's own client config (private key +
+     *  address included) arrives in the encrypted payload and
+     *  stays locked/hidden. A full .conf is used as delivered
+     *  (multi-peer preserved); a fields-only payload assembles
+     *  the canonical .conf. Returns null on success, else the
+     *  plain reason to show — never a secret. */
     fun createDefaultWireGuardProfile(
         wg: com.trigco.nitrogen.data.DefaultWireGuardProfile,
-    ): Boolean {
-        if (wg.config.isBlank()) return false
+    ): String? {
+        val wgCfg = com.trigco.nitrogen.core.WireGuardConfig
+        val fieldsComplete = wg.privateKey.isNotBlank() &&
+            wg.address.isNotBlank() &&
+            wg.serverPublicKey.isNotBlank() &&
+            wg.endpoint.isNotBlank()
+        val assembled = if (fieldsComplete) {
+            wgCfg.assemblePanelConfig(
+                privateKey = wg.privateKey,
+                address = wg.address,
+                dns = wg.dns,
+                mtu = wg.mtu,
+                serverPublicKey = wg.serverPublicKey,
+                presharedKey = wg.presharedKey,
+                endpoint = wg.endpoint,
+                allowedIps = wg.allowedIps,
+                keepalive = wg.keepalive,
+            )
+        } else {
+            ""
+        }
+        // Prefer the delivered .conf when it validates (keeps
+        // extra peers); fall back to the assembled fields when
+        // the .conf is a template missing its client lines.
+        fun valid(text: String): Boolean = text.isNotBlank() &&
+            try {
+                wgCfg.parse(text).peers.all {
+                    it.endpoint.isNotBlank()
+                }
+            } catch (e: IllegalArgumentException) {
+                false
+            }
+        val configText = when {
+            valid(wg.config) -> wg.config.trim()
+            valid(assembled) -> assembled
+            wg.config.isNotBlank() -> wg.config.trim()
+            assembled.isNotBlank() -> assembled
+            else -> return "This WireGuard server is incomplete " +
+                "in the panel — missing " + listOfNotNull(
+                    "private key".takeIf {
+                        wg.privateKey.isBlank()
+                    },
+                    "address".takeIf { wg.address.isBlank() },
+                    "server public key".takeIf {
+                        wg.serverPublicKey.isBlank()
+                    },
+                    "endpoint".takeIf { wg.endpoint.isBlank() },
+                ).joinToString(", ") + "."
+        }
         val next = _profile.value.copy(
             id = "", name = wg.name,
             domain = "", publicKey = "",
@@ -1030,20 +1079,27 @@ class MainViewModel(
             sshPayload = "",
             xrayConfig = "", xrayProxyPassword = "",
             xrayPayload = "",
-            wgConfig = wg.config.trim(),
-            wgDnsOverride = wg.dns.trim(),
+            wgConfig = configText,
+            // Search domains in a .conf DNS line are dropped by
+            // the parser; keep the override IP-literals only or
+            // validate() would refuse an otherwise good config.
+            wgDnsOverride = wg.dns.split(",")
+                .map { it.trim() }
+                .filter {
+                    it.isNotEmpty() && wgCfg.isIpLiteral(it)
+                }
+                .joinToString(", "),
             wgMtu = wg.mtu,
             icon = com.trigco.nitrogen.model.ProfileIcons
                 .sanitize(wg.icon),
         )
-        if (!next.hasUsableCredentials) return false
-        if (com.trigco.nitrogen.core.WireGuardConfig
-                .validate(next) != null
-        ) {
-            return false
+        if (!next.hasUsableCredentials) {
+            return "This WireGuard server config is incomplete."
         }
+        com.trigco.nitrogen.core.WireGuardConfig
+            .validate(next)?.let { return it }
         applyLibrary(_library.value.replaceEphemeral(next))
-        return true
+        return null
     }
 
     /**
@@ -1126,14 +1182,19 @@ class MainViewModel(
         sni: String = "",
         altUsername: String = "",
         altPassword: String = "",
+        icon: String = "",
+        flagCode: String? = null,
+        credSource: String = "",
     ): Boolean {
         if (config.isBlank()) return false
-        // Credential PAIRS are atomic: inline <auth-user-pass>
-        // pair wins only when BOTH halves exist (Surfshark
-        // servers carry their own; the shared pair failed auth,
-        // v0.8.52). Never mix inline user + shared password.
-        // The other complete pair rides along as the one-shot
-        // auth-failure fallback.
+        // Credential PAIRS are atomic: never mix inline user
+        // + shared password. Order follows the panel's cred
+        // source when known: "shared" servers try the shared
+        // pairs first (a stale inline block must not lead),
+        // "inline" servers their own pair first; unknown
+        // keeps the v0.8.52 inline-first behaviour. The next
+        // distinct complete pair is the one-shot auth-
+        // failure fallback.
         val inline = runCatching {
             OpenVpnConfig.parse(config, mode)
         }.getOrNull()
@@ -1153,8 +1214,6 @@ class MainViewModel(
         } else {
             null
         }
-        val primaryPair = inlinePair ?: sharedPair
-            ?: (username to password)
         val secondShared = if (altUsername.isNotBlank() &&
             altPassword.isNotBlank()
         ) {
@@ -1162,8 +1221,20 @@ class MainViewModel(
         } else {
             null
         }
-        val altPair = listOfNotNull(inlinePair, sharedPair, secondShared)
-            .firstOrNull { it != primaryPair }
+        val ordered = when (credSource.lowercase()) {
+            "shared" -> listOfNotNull(
+                sharedPair, secondShared, inlinePair,
+            )
+            "inline" -> listOfNotNull(
+                inlinePair, sharedPair, secondShared,
+            )
+            else -> listOfNotNull(
+                inlinePair, sharedPair, secondShared,
+            )
+        }.distinct()
+        val primaryPair = ordered.firstOrNull()
+            ?: (username to password)
+        val altPair = ordered.getOrNull(1)
         // Fresh whitelist: no stale SSH/DNS fields, icon,
         // note, expiry or HWID from the previous profile.
         val next = resolverWhitelist().copy(
@@ -1181,6 +1252,17 @@ class MainViewModel(
             ovpnPassword = primaryPair.second,
             ovpnAltUsername = altPair?.first ?: "",
             ovpnAltPassword = altPair?.second ?: "",
+            // Panel flag/icon reach the profile disc: explicit
+            // icon wins, shield-flag/blank becomes flag:XX.
+            icon = com.trigco.nitrogen.model.ProfileIcons
+                .sanitize(
+                    icon.takeIf {
+                        it.isNotBlank() &&
+                            !it.equals(
+                                "shield-flag", ignoreCase = true,
+                            )
+                    } ?: flagCode?.let { "flag:$it" } ?: icon,
+                ),
         )
         if (!next.hasUsableCredentials) return false
         applyLibrary(_library.value.replaceEphemeral(next))

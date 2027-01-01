@@ -86,11 +86,13 @@ fun ovpnSummary(profile: TunnelProfile): String {
             profile.ovpnConfig, profile.ovpnMode,
         )
         val primary = parsed.primary
+        val auth = parsed.authBadges().firstOrNull()
+            ?.let { " · $it" }.orEmpty()
         if (primary == null) {
-            base
+            "$base$auth"
         } else {
             "$base · ${primary.host}:${primary.port} " +
-                parsed.proto.uppercase()
+                parsed.proto.uppercase() + auth
         }
     } catch (_: Exception) {
         base
@@ -146,6 +148,86 @@ class OvpnForm(
     var dnsOverride by mutableStateOf(dnsOverride)
     var mtu by mutableStateOf(if (mtu > 0) mtu.toString() else "")
 
+    // Inline <auth-user-pass> values auto-filled into the
+    // fields (tracked so a config edit can replace its own
+    // auto-fill without ever overwriting typed credentials).
+    private var autoUser = ""
+    private var autoPass = ""
+
+    init {
+        applyDetectedAuth()
+    }
+
+    /**
+     * Auth auto-detection on import/paste/edit: inline
+     * credentials prefill BOTH username and password (masked
+     * + eye in the field) — no blank field when the file
+     * carries the values. Only blank or previously
+     * auto-filled fields are touched.
+     */
+    fun applyDetectedAuth() {
+        if (config.isBlank()) return
+        val parsed = try {
+            OpenVpnConfig.parse(
+                config, mode, allowExternalFiles = true,
+            )
+        } catch (_: Exception) {
+            return
+        }
+        if (parsed.inlineUsername.isNotBlank() &&
+            (username.isBlank() || username == autoUser)
+        ) {
+            username = parsed.inlineUsername
+            autoUser = parsed.inlineUsername
+        }
+        if (parsed.inlinePassword.isNotEmpty() &&
+            (password.isEmpty() || password == autoPass)
+        ) {
+            password = parsed.inlinePassword
+            autoPass = parsed.inlinePassword
+        }
+    }
+
+    /** Config edited in the form: re-detect auth at once. */
+    fun onConfigEdited(text: String) {
+        config = text
+        error = null
+        applyDetectedAuth()
+    }
+
+    /** Detected auth chips; empty when config is blank/bad.
+     *  Locked profiles omit the inline-credentials chip. */
+    private var badgesCacheKey = ""
+    private var badgesCache: List<String> = emptyList()
+
+    fun authBadges(locked: Boolean = false): List<String> {
+        if (config.isBlank()) return emptyList()
+        val key = config.length.toString() + ":" +
+            config.hashCode() + ":" + mode
+        if (key != badgesCacheKey) {
+            badgesCacheKey = key
+            badgesCache = try {
+                OpenVpnConfig.parse(
+                    config, mode, allowExternalFiles = true,
+                ).authBadges()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        val badges = badgesCache
+        return if (locked) {
+            badges.filter { it != "Inline credentials" }
+        } else {
+            badges
+        }
+    }
+
+    /** Build error unless the config field already shows the
+     *  identical message as supporting text (the import
+     *  sheet showed every parse error twice). */
+    fun visibleError(): String? =
+        error?.takeIf { it != configInfo() }
+
     /** Files inlined by attachFiles, shown as included rows. */
     var attachedFiles by mutableStateOf<List<String>>(emptyList())
         private set
@@ -187,6 +269,7 @@ class OvpnForm(
             config = resolved.config
             attachedFiles = (attachedFiles + resolved.inlinedFiles)
                 .distinct()
+            applyDetectedAuth()
             true
         } catch (e: OpenVpnConfig.ConfigException) {
             attachError = e.message
@@ -210,31 +293,14 @@ class OvpnForm(
         return try {
             val parsed = OpenVpnConfig.parse(config, mode)
             val primary = parsed.primary
-            val auth = when (parsed.authKind) {
-                OpenVpnConfig.AuthKind.CERT_ONLY ->
-                    " · certificate login"
-                OpenVpnConfig.AuthKind.PKCS12 ->
-                    " · PKCS#12 login"
-                OpenVpnConfig.AuthKind.CERT_AND_USER_PASS ->
-                    " · certificate + username/password"
-                OpenVpnConfig.AuthKind.PKCS12_AND_USER_PASS ->
-                    " · PKCS#12 + username/password"
-                OpenVpnConfig.AuthKind.USER_PASS ->
-                    " · username/password needed"
-                OpenVpnConfig.AuthKind.NONE -> ""
-            } + if (parsed.needsKeyPassword) {
-                " · key password needed"
-            } else {
-                ""
-            }
             val warning = parsed.warnings.firstOrNull()?.let {
                 " · Warning: $it"
             }.orEmpty()
             if (primary == null) {
-                "OpenVPN config$auth$warning"
+                "OpenVPN config$warning"
             } else {
                 "${primary.host}:${primary.port} · " +
-                    "${parsed.proto.uppercase()}$auth$warning"
+                    "${parsed.proto.uppercase()}$warning"
             }
         } catch (e: OpenVpnConfig.ConfigException) {
             e.message ?: "Invalid .ovpn config."
@@ -542,7 +608,7 @@ fun OvpnFormFields(
         if (showConfig && !locked) {
             SecretMultilineField(
                 value = form.config,
-                onValueChange = { form.config = it },
+                onValueChange = { form.onConfigEdited(it) },
                 label = ".ovpn config",
                 secretName = "OpenVPN config",
                 summaryNoun = "Config saved",
@@ -559,6 +625,46 @@ fun OvpnFormFields(
             )
         }
         OvpnExternalFilesCard(form)
+        val badges = form.authBadges(locked)
+        if (badges.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement =
+                    Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                badges.forEach { badge ->
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.secondaryContainer,
+                        contentColor =
+                            colors.onSecondaryContainer,
+                    ) {
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(
+                                horizontal = 12.dp,
+                                vertical = 7.dp,
+                            ),
+                        ) {
+                            Icon(
+                                NitrogenIcons.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                badge,
+                                style = MaterialTheme.typography
+                                    .labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         Text(
             "Connection mode",
             style = MaterialTheme.typography.labelLarge,
@@ -776,7 +882,7 @@ fun OvpnFormFields(
                 modifier = Modifier.weight(1f).height(64.dp),
             )
         }
-        form.error?.let { error ->
+        form.visibleError()?.let { error ->
             Text(
                 error,
                 style = MaterialTheme.typography.bodyMedium,

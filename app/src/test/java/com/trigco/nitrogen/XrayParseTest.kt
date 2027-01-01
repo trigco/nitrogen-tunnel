@@ -402,12 +402,12 @@ class XrayParseTest {
         assertEquals("user", socks.username)
         assertEquals("pass", socks.id)
         assertTrue(XrayConfig.looksLikeLink("socks://x"))
-        // No Go socks outbound yet: plain error, never a
-        // silent 0 B/s connect.
-        assertTrue(
+        // SOCKS5 is a real outbound now (core socks).
+        assertEquals(
+            null,
             XrayConfig.validate(profile(
                 "socks5://user:pass@proxy.example.com:1080#SK",
-            ))!!.contains("SOCKS"),
+            )),
         )
     }
 

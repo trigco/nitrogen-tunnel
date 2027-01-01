@@ -32,6 +32,7 @@ import com.trigco.nitrogen.core.OpenVpnAuthPrompts
 import com.trigco.nitrogen.core.OpenVpnClient
 import com.trigco.nitrogen.core.OpenVpnConfig
 import com.trigco.nitrogen.core.OpenVpnEngineManager
+import com.trigco.nitrogen.core.OpenVpnErrors
 import com.trigco.nitrogen.core.OpenVpnRelay
 import com.trigco.nitrogen.core.Redact
 import com.trigco.nitrogen.core.SshConfig
@@ -890,14 +891,20 @@ class NitrogenVpnService : VpnService() {
                         profile, e, "openvpn start",
                     )
                     Log.e(TAG, "OpenVPN start failed: $safe")
+                    // Named stage even for locked profiles
+                    // (parse/relay/engine start failures were
+                    // the bare generic line, no sheet).
+                    val info = OpenVpnErrors.classify(
+                        e.message, e.javaClass.simpleName,
+                    )
                     _status.value = TunnelStatus(
                         TunnelState.ERROR,
                         message = if (profile.locked) {
-                            "OpenVPN connection failed."
+                            info.statusLine
                         } else {
-                            e.message
-                                ?: "OpenVPN failed to start."
+                            e.message ?: info.statusLine
                         },
+                        ovpnError = info,
                     )
                 }
             } finally {
@@ -907,14 +914,18 @@ class NitrogenVpnService : VpnService() {
                         if (generation == ovpnGeneration &&
                             _status.value.state != TunnelState.CONNECTED
                         ) {
-                            val wasError =
-                                _status.value.state == TunnelState.ERROR
+                            // Preserve the WHOLE error status:
+                            // rebuilding it from message only
+                            // dropped ovpnError, so the named
+                            // stage sheet never showed.
+                            val errorStatus = _status.value
+                                .takeIf {
+                                    it.state ==
+                                        TunnelState.ERROR
+                                }
                             stopTunnel()
-                            if (wasError) {
-                                _status.value = TunnelStatus(
-                                    TunnelState.ERROR,
-                                    message = _status.value.message,
-                                )
+                            if (errorStatus != null) {
+                                _status.value = errorStatus
                             }
                             stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
@@ -1463,19 +1474,21 @@ class NitrogenVpnService : VpnService() {
                         .toIntOrNull() ?: if (ip.contains(":")) 128 else 32
                     builder.addAddress(ip, prefix)
                 }
-                for (peer in cfg.peers) {
-                    for (allowed in peer.allowedIps) {
-                        val ip = allowed.substringBefore("/")
-                        val prefix = allowed.substringAfter("/", "")
-                            .toIntOrNull() ?: if (ip.contains(":")) 128 else 32
-                        builder.addRoute(ip, prefix)
-                    }
+                val routes = WireGuardConfig.routePrefixes(cfg)
+                for (allowed in routes) {
+                    val ip = allowed.substringBefore("/")
+                    val prefix = allowed.substringAfter("/", "")
+                        .toIntOrNull() ?: if (ip.contains(":")) 128 else 32
+                    builder.addRoute(ip, prefix)
                 }
-                val dnsServers = profile.wgDnsOverride
-                    .split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    .ifEmpty { cfg.dns }
-                    .ifEmpty { listOf("1.1.1.1") }
-                dnsServers.forEach { builder.addDnsServer(it) }
+                // Full tunnel in one family only: block the other
+                // family instead of leaking around the TUN.
+                val fullV4 = routes.contains("0.0.0.0/0")
+                val fullV6 = routes.contains("::/0")
+                if (fullV4 && !fullV6) builder.addRoute("::", 0)
+                if (fullV6 && !fullV4) builder.addRoute("0.0.0.0", 0)
+                WireGuardConfig.effectiveDnsServers(profile, cfg)
+                    .forEach { builder.addDnsServer(it) }
                 try {
                     builder.addDisallowedApplication(packageName)
                 } catch (_: PackageManager.NameNotFoundException) {

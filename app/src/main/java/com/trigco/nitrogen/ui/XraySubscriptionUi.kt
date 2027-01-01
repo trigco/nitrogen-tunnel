@@ -2,6 +2,8 @@ package com.trigco.nitrogen.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,8 +51,12 @@ import com.trigco.nitrogen.data.XraySubscriptionStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,21 +79,100 @@ import java.util.Locale
 fun XraySubscriptionSection(
     panelSubscriptions: List<DefaultXraySubscription>,
     onConnect: (server: Server, locked: Boolean) -> Unit,
+    // False while [panelSubscriptions] is the on-device cache
+    // (may predate a publish): stored panel subs are kept and
+    // a loading state shows instead of a 0 count.
+    panelAuthoritative: Boolean = true,
+    panelLoading: Boolean = false,
+    onServerCount: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { XraySubscriptionStore(context) }
     var subscriptions by remember {
-        mutableStateOf(store.syncPanel(panelSubscriptions))
+        mutableStateOf(
+            store.syncPanel(
+                panelSubscriptions,
+                authoritative = panelAuthoritative,
+            ),
+        )
     }
     var showAdd by remember { mutableStateOf(false) }
     var expandedId by remember { mutableStateOf<String?>(null) }
-    var busyId by remember { mutableStateOf<String?>(null) }
+    var busyIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pingingIds by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
     var message by remember { mutableStateOf<String?>(null) }
 
+    // Ping progress flushes arrive off the main thread;
+    // serialise state+store writes against refresh/add.
+    val persistLock = remember { Any() }
     fun persist(next: List<Subscription>) {
-        subscriptions = next
-        store.save(next)
+        synchronized(persistLock) {
+            subscriptions = next
+            store.save(next)
+        }
+    }
+
+    /**
+     * Persist one refreshed subscription against CURRENT
+     * state. Parallel refreshes previously persisted a map
+     * over the snapshot captured at launch, so the second
+     * completion silently overwrote the first one's servers.
+     */
+    fun applyUpdated(updated: Subscription) {
+        synchronized(persistLock) {
+            val next = subscriptions.map {
+                if (it.id == updated.id) updated else it
+            }
+            subscriptions = next
+            store.save(next)
+        }
+    }
+
+    /** Merge streamed ping results into current state. */
+    fun applyPingResults(subId: String, results: Map<String, Int>) {
+        synchronized(persistLock) {
+            val next = subscriptions.map { entry ->
+                if (entry.id != subId) {
+                    entry
+                } else {
+                    entry.copy(
+                        servers = entry.servers.map { server ->
+                            results[server.id]?.let {
+                                server.copy(pingMs = it)
+                            } ?: server
+                        },
+                    )
+                }
+            }
+            subscriptions = next
+            store.save(next)
+        }
+    }
+
+    /**
+     * Ping with live progress: rows fill in as probes land
+     * (last value kept until its replacement arrives), dead
+     * servers settle on — ms, nothing stays on … ms.
+     */
+    fun launchPing(
+        sub: Subscription,
+        after: ((Map<String, Int>) -> Unit)? = null,
+    ) {
+        if (sub.id in pingingIds || sub.servers.isEmpty()) return
+        pingingIds = pingingIds + sub.id
+        scope.launch {
+            try {
+                val results = pingAll(sub) { partial ->
+                    applyPingResults(sub.id, partial)
+                }
+                after?.invoke(results)
+            } finally {
+                pingingIds = pingingIds - sub.id
+            }
+        }
     }
 
     fun refresh(sub: Subscription, thenFastest: Boolean = false) {
@@ -103,8 +188,8 @@ fun XraySubscriptionSection(
             }
             return
         }
-        if (busyId != null) return
-        busyId = sub.id
+        if (sub.id in busyIds) return
+        busyIds = busyIds + sub.id
         message = null
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
@@ -115,28 +200,29 @@ fun XraySubscriptionSection(
                     etag = sub.etag,
                 )
             }
-            busyId = null
+            busyIds = busyIds - sub.id
             when (outcome) {
                 is XraySubscription.FetchOutcome.Failed ->
                     message = outcome.message
                 is XraySubscription.FetchOutcome.Ok -> {
                     val result = outcome.result
+                    val base = subscriptions.firstOrNull {
+                        it.id == sub.id
+                    } ?: sub
                     val updated = if (result.notModified) {
-                        sub.copy(
+                        base.copy(
                             lastRefreshMs =
                                 System.currentTimeMillis(),
                         )
                     } else {
                         XraySubscription.merged(
-                            sub, result,
+                            base, result,
                             System.currentTimeMillis(),
+                        ).copy(
+                            expectedCount = result.servers.size,
                         )
                     }
-                    persist(
-                        subscriptions.map {
-                            if (it.id == sub.id) updated else it
-                        },
-                    )
+                    applyUpdated(updated)
                     message = "${updated.servers.size} servers" +
                         if (updated.skippedCount > 0) {
                             " · ${updated.skippedCount} unsupported"
@@ -144,18 +230,21 @@ fun XraySubscriptionSection(
                             ""
                         }
                     if (thenFastest) {
-                        pingAll(updated, store, subscriptions) {
-                            persist(it)
-                        }
-                        val fresh = store.load()
-                            .firstOrNull { it.id == sub.id }
-                        val fastest = fresh?.let {
-                            XraySubscription.autoFastest(it.servers)
-                        }
-                        if (fastest != null) {
-                            onConnect(fastest, sub.locked)
-                        } else {
-                            message = "No server answered ping."
+                        launchPing(updated) { results ->
+                            val fastest = XraySubscription
+                                .autoFastest(
+                                    updated.servers.map { server ->
+                                        results[server.id]?.let {
+                                            server.copy(pingMs = it)
+                                        } ?: server
+                                    },
+                                )
+                            if (fastest != null) {
+                                onConnect(fastest, sub.locked)
+                            } else {
+                                message =
+                                    "No server answered ping."
+                            }
                         }
                     }
                 }
@@ -164,14 +253,40 @@ fun XraySubscriptionSection(
     }
 
     // Panel list changed under us (fresh fetch): re-sync, then
-    // auto-refresh anything past its interval.
-    LaunchedEffect(panelSubscriptions) {
-        subscriptions = store.syncPanel(panelSubscriptions)
-        subscriptions
-            .filter { it.url.isNotBlank() && it.isDue(
-                System.currentTimeMillis(),
-            ) }
-            .forEach { refresh(it) }
+    // auto-refresh everything due/new IN PARALLEL. A brand-new
+    // panel subscription (never fetched, 0 servers) is always
+    // due, whatever its interval.
+    LaunchedEffect(panelSubscriptions, panelAuthoritative) {
+        subscriptions = store.syncPanel(
+            panelSubscriptions,
+            authoritative = panelAuthoritative,
+        )
+        val now = System.currentTimeMillis()
+        val dueIds = subscriptions.filter {
+            it.url.isNotBlank() &&
+                (it.isDue(now) ||
+                    (it.servers.isEmpty() &&
+                        it.lastRefreshMs == 0L))
+        }.map { it.id }.toSet()
+        if (dueIds.isNotEmpty()) {
+            busyIds = busyIds + dueIds
+            try {
+                val after = withContext(Dispatchers.IO) {
+                    store.refreshDue(
+                        panelSubscriptions,
+                        panelAuthoritative,
+                    )
+                }
+                synchronized(persistLock) {
+                    subscriptions = after
+                }
+            } finally {
+                busyIds = busyIds - dueIds
+            }
+        }
+    }
+    LaunchedEffect(subscriptions) {
+        onServerCount(subscriptions.sumOf { it.servers.size })
     }
 
     Column(
@@ -199,6 +314,7 @@ fun XraySubscriptionSection(
                 onClick = { showAdd = !showAdd },
                 modifier = Modifier.height(40.dp),
                 shape = RoundedCornerShape(20.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
             ) {
                 Icon(
                     if (showAdd) NitrogenIcons.Close
@@ -207,15 +323,18 @@ fun XraySubscriptionSection(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(if (showAdd) "Close" else "Add")
+                Text(
+                    if (showAdd) "Close" else "Add",
+                    maxLines = 1, softWrap = false,
+                )
             }
         }
 
         if (showAdd) {
             AddSubscriptionForm(
-                busy = busyId == ADD_BUSY_ID,
+                busy = ADD_BUSY_ID in busyIds,
                 onAdd = { name, url, userAgent, headers, interval ->
-                    busyId = ADD_BUSY_ID
+                    busyIds = busyIds + ADD_BUSY_ID
                     message = null
                     scope.launch {
                         val outcome = withContext(Dispatchers.IO) {
@@ -223,7 +342,7 @@ fun XraySubscriptionSection(
                                 url, userAgent, headers,
                             )
                         }
-                        busyId = null
+                        busyIds = busyIds - ADD_BUSY_ID
                         when (outcome) {
                             is XraySubscription.FetchOutcome.Failed ->
                                 message = outcome.message
@@ -266,23 +385,53 @@ fun XraySubscriptionSection(
             )
         }
 
+        if (panelLoading &&
+            subscriptions.none {
+                it.source == XraySubscription.Source.PANEL
+            }
+        ) {
+            // Fresh payload still landing: skeleton, not "0".
+            repeat(2) {
+                Surface(
+                    color = MaterialTheme.colorScheme
+                        .surfaceContainerLow,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .height(72.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "Loading subscriptions…",
+                            style = MaterialTheme.typography
+                                .bodyMedium,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
         subscriptions.forEach { sub ->
             SubscriptionCard(
                 sub = sub,
                 expanded = expandedId == sub.id,
-                busy = busyId == sub.id,
+                busy = sub.id in busyIds,
+                pinging = sub.id in pingingIds,
                 onToggleExpand = {
                     expandedId =
                         if (expandedId == sub.id) null else sub.id
                 },
                 onRefresh = { refresh(sub) },
-                onPingAll = {
-                    scope.launch {
-                        pingAll(sub, store, subscriptions) {
-                            persist(it)
-                        }
-                    }
-                },
+                onPingAll = { launchPing(sub) },
                 onAutoFastest = {
                     val fastest =
                         XraySubscription.autoFastest(sub.servers)
@@ -291,16 +440,15 @@ fun XraySubscriptionSection(
                     } else {
                         // Nothing measured: ping, then connect
                         // the real fastest — never guess.
-                        scope.launch {
-                            pingAll(sub, store, subscriptions) {
-                                persist(it)
-                            }
-                            val fresh = store.load()
-                                .firstOrNull { it.id == sub.id }
-                            val best = fresh?.let {
-                                XraySubscription
-                                    .autoFastest(it.servers)
-                            }
+                        launchPing(sub) { results ->
+                            val best = XraySubscription
+                                .autoFastest(
+                                    sub.servers.map { server ->
+                                        results[server.id]?.let {
+                                            server.copy(pingMs = it)
+                                        } ?: server
+                                    },
+                                )
                             if (best != null) {
                                 onConnect(best, sub.locked)
                             } else {
@@ -358,40 +506,59 @@ fun XraySubscriptionSection(
 
 private const val ADD_BUSY_ID = "__add__"
 
-/** Parallel real TCP pings (16 in flight), persisted at end. */
+/**
+ * Parallel real TCP pings with streamed results.
+ *
+ * Md screenshot root cause: results were persisted only
+ * after *every* server finished, in chunks of 16 gated by
+ * the slowest member, and DNS resolution inside pingMs has
+ * no timeout — a few unresolvable hosts left the whole list
+ * on "… ms" indefinitely. Now: one probe per distinct
+ * endpoint (duplicate listings share it), 24 in flight, a
+ * hard 6s bound per probe (the blocking probe runs as a
+ * child whose await times out; a stuck DNS thread is
+ * abandoned, its permit released, the server settles on
+ * -1 = "— ms"), and partial results flush to the UI as
+ * they land (throttled), so fast servers show immediately.
+ */
 private suspend fun pingAll(
     sub: Subscription,
-    store: XraySubscriptionStore,
-    current: List<Subscription>,
-    persist: (List<Subscription>) -> Unit,
-) {
-    if (sub.servers.isEmpty()) return
-    val results = withContext(Dispatchers.IO) {
-        sub.servers.chunked(16).flatMap { chunk ->
-            chunk.map { server ->
-                async {
-                    server.id to XraySubscription.pingMs(server)
+    onProgress: (Map<String, Int>) -> Unit,
+): Map<String, Int> {
+    if (sub.servers.isEmpty()) return emptyMap()
+    val endpoints = sub.servers.groupBy {
+        XraySubscription.pingEndpointKey(it)
+    }.values.toList()
+    val results = HashMap<String, Int>()
+    var flushed = 0
+    var lastFlushMs = 0L
+    val lock = Any()
+    coroutineScope {
+        val semaphore = Semaphore(24)
+        endpoints.map { group ->
+            async {
+                val ms = semaphore.withPermit {
+                    val probe = async(Dispatchers.IO) {
+                        XraySubscription.pingMs(group.first())
+                    }
+                    withTimeoutOrNull(6_000) { probe.await() } ?: -1
                 }
-            }.awaitAll()
-        }.toMap()
-    }
-    val latest = store.load().ifEmpty { current }
-    persist(
-        latest.map { entry ->
-            if (entry.id != sub.id) {
-                entry
-            } else {
-                entry.copy(
-                    servers = entry.servers.map { server ->
-                        server.copy(
-                            pingMs = results[server.id]
-                                ?: server.pingMs,
-                        )
-                    },
-                )
+                synchronized(lock) {
+                    group.forEach { results[it.id] = ms }
+                    val now = System.currentTimeMillis()
+                    if (results.size - flushed >= 8 ||
+                        now - lastFlushMs >= 300
+                    ) {
+                        flushed = results.size
+                        lastFlushMs = now
+                        onProgress(HashMap(results))
+                    }
+                }
             }
-        },
-    )
+        }.awaitAll()
+    }
+    onProgress(HashMap(results))
+    return results
 }
 
 @Composable
@@ -455,6 +622,8 @@ private fun AddSubscriptionForm(
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(24.dp),
+                    contentPadding =
+                        PaddingValues(horizontal = 12.dp),
                 ) {
                     Icon(
                         NitrogenIcons.Copy,
@@ -462,12 +631,14 @@ private fun AddSubscriptionForm(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Paste")
+                    Text("Paste", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = { showAdvanced = !showAdvanced },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(24.dp),
+                    contentPadding =
+                        PaddingValues(horizontal = 12.dp),
                 ) {
                     Icon(
                         NitrogenIcons.Tune,
@@ -475,7 +646,7 @@ private fun AddSubscriptionForm(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Options")
+                    Text("Options", maxLines = 1, softWrap = false)
                 }
             }
             if (showAdvanced) {
@@ -540,31 +711,29 @@ private fun AddSubscriptionForm(
     }
 }
 
-/** Equal-geometry interval selector: same height, equal weight. */
+/**
+ * Auto-refresh interval: equal pills, short whole labels
+ * (Manual/1h/3h/6h/12h/1d/3d). Seven FilterChips in one row
+ * left ~44dp each minus chip padding — labels collapsed to
+ * single letters (Md screenshot). XwPillRows measures the
+ * widest label and wraps to fewer equal columns instead.
+ */
 @Composable
 private fun IntervalChips(
     selected: RefreshInterval,
     onSelect: (RefreshInterval) -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        RefreshInterval.entries.forEach { entry ->
-            FilterChip(
-                selected = entry == selected,
-                onClick = { onSelect(entry) },
-                label = {
-                    Text(
-                        entry.label,
-                        maxLines = 1,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                },
-                modifier = Modifier.weight(1f).height(40.dp),
-                shape = RoundedCornerShape(20.dp),
-            )
-        }
+    XwPillRows(
+        options = RefreshInterval.entries.map {
+            it.hours.toString() to it.shortLabel
+        },
+        selected = selected.hours.toString(),
+        perRow = 4,
+        showCheck = false,
+    ) { hours ->
+        RefreshInterval.entries
+            .firstOrNull { it.hours.toString() == hours }
+            ?.let(onSelect)
     }
 }
 
@@ -573,6 +742,7 @@ private fun SubscriptionCard(
     sub: Subscription,
     expanded: Boolean,
     busy: Boolean,
+    pinging: Boolean,
     onToggleExpand: () -> Unit,
     onRefresh: () -> Unit,
     onPingAll: () -> Unit,
@@ -631,7 +801,29 @@ private fun SubscriptionCard(
                     )
                     Text(
                         buildString {
-                            append("${sub.servers.size} servers")
+                            // Never a fake 0: while the first
+                            // fetch runs (or before it), say so;
+                            // panel metadata count shows at once.
+                            when {
+                                sub.servers.isNotEmpty() ->
+                                    append(
+                                        "${sub.servers.size} " +
+                                            "servers",
+                                    )
+                                busy || sub.lastRefreshMs == 0L ->
+                                    append(
+                                        if (sub.expectedCount > 0) {
+                                            "${sub.expectedCount} " +
+                                                "servers · loading…"
+                                        } else {
+                                            "Loading servers…"
+                                        },
+                                    )
+                                sub.expectedCount > 0 -> append(
+                                    "${sub.expectedCount} servers",
+                                )
+                                else -> append("0 servers")
+                            }
                             if (!sub.locked &&
                                 sub.url.isNotBlank()
                             ) {
@@ -661,61 +853,14 @@ private fun SubscriptionCard(
             TrafficLine(sub)
 
             if (expanded) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onRefresh,
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(24.dp),
-                    ) {
-                        if (busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(
-                                NitrogenIcons.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text("Refresh")
-                    }
-                    OutlinedButton(
-                        onClick = onPingAll,
-                        enabled = sub.servers.isNotEmpty(),
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(24.dp),
-                    ) {
-                        Icon(
-                            NitrogenIcons.Speed,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ping")
-                    }
-                    Button(
-                        onClick = onAutoFastest,
-                        enabled = sub.servers.isNotEmpty(),
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(24.dp),
-                    ) {
-                        Icon(
-                            NitrogenIcons.Bolt,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Fastest")
-                    }
-                }
+                SubscriptionActions(
+                    busy = busy,
+                    pinging = pinging,
+                    hasServers = sub.servers.isNotEmpty(),
+                    onRefresh = onRefresh,
+                    onPingAll = onPingAll,
+                    onAutoFastest = onAutoFastest,
+                )
                 if (!sub.locked) {
                     Column(
                         Modifier.padding(horizontal = 16.dp),
@@ -736,12 +881,26 @@ private fun SubscriptionCard(
                         ServerRow(
                             server = server,
                             locked = sub.locked,
+                            pinging = pinging,
                             panelIcon = sub.icon,
                             onFavourite = { onFavourite(server) },
                             onClick = { onConnect(server) },
                         )
                     }
-                if (sub.servers.isEmpty()) {
+                if (sub.servers.isEmpty() && busy) {
+                    repeat(3) {
+                        Surface(
+                            color = colors.surfaceContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(56.dp),
+                        ) {}
+                        Spacer(Modifier.height(3.dp))
+                    }
+                }
+                if (sub.servers.isEmpty() && !busy) {
                     Text(
                         "No servers yet — tap Refresh.",
                         style = MaterialTheme.typography.bodySmall,
@@ -769,6 +928,129 @@ private fun SubscriptionCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Refresh / Ping / Fastest: three equal buttons when the
+ * measured widest label + icon truly fits, otherwise
+ * Refresh+Ping on one row and Fastest full-width below —
+ * never wrapped fragments ("Ref res"/"Pin a", Md screenshot:
+ * default 24dp button padding left ~32dp for the text).
+ */
+@Composable
+private fun SubscriptionActions(
+    busy: Boolean,
+    pinging: Boolean,
+    hasServers: Boolean,
+    onRefresh: () -> Unit,
+    onPingAll: () -> Unit,
+    onAutoFastest: () -> Unit,
+) {
+    val measurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelLarge
+    val widest = remember(labelStyle) {
+        listOf("Refresh", "Ping", "Fastest", "Pinging")
+            .maxOf { measurer.measure(it, labelStyle).size.width }
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        val density =
+            androidx.compose.ui.platform.LocalDensity.current
+        val neededCell = with(density) { widest.toDp() } + 46.dp
+        val threeFit = maxWidth >= neededCell * 3 + 16.dp
+
+        @Composable
+        fun action(
+            label: String,
+            icon: androidx.compose.ui.graphics.vector.ImageVector,
+            filled: Boolean,
+            enabled: Boolean,
+            spinning: Boolean,
+            modifier: Modifier,
+            onClick: () -> Unit,
+        ) {
+            val content: @Composable () -> Unit = {
+                if (spinning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(label, maxLines = 1, softWrap = false)
+            }
+            if (filled) {
+                Button(
+                    onClick = onClick,
+                    enabled = enabled,
+                    modifier = modifier.height(48.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    contentPadding =
+                        PaddingValues(horizontal = 8.dp),
+                ) { content() }
+            } else {
+                OutlinedButton(
+                    onClick = onClick,
+                    enabled = enabled,
+                    modifier = modifier.height(48.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    contentPadding =
+                        PaddingValues(horizontal = 8.dp),
+                ) { content() }
+            }
+        }
+
+        if (threeFit) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                action(
+                    "Refresh", NitrogenIcons.Refresh, false,
+                    !busy, busy, Modifier.weight(1f), onRefresh,
+                )
+                action(
+                    if (pinging) "Pinging" else "Ping",
+                    NitrogenIcons.Speed, false,
+                    hasServers && !pinging, pinging,
+                    Modifier.weight(1f), onPingAll,
+                )
+                action(
+                    "Fastest", NitrogenIcons.Bolt, true,
+                    hasServers && !pinging, false,
+                    Modifier.weight(1f), onAutoFastest,
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                ) {
+                    action(
+                        "Refresh", NitrogenIcons.Refresh, false,
+                        !busy, busy, Modifier.weight(1f), onRefresh,
+                    )
+                    action(
+                        if (pinging) "Pinging" else "Ping",
+                        NitrogenIcons.Speed, false,
+                        hasServers && !pinging, pinging,
+                        Modifier.weight(1f), onPingAll,
+                    )
+                }
+                action(
+                    "Fastest", NitrogenIcons.Bolt, true,
+                    hasServers && !pinging, false,
+                    Modifier.fillMaxWidth(), onAutoFastest,
+                )
             }
         }
     }
@@ -822,6 +1104,7 @@ private fun TrafficLine(sub: Subscription) {
 private fun ServerRow(
     server: Server,
     locked: Boolean,
+    pinging: Boolean = false,
     panelIcon: String = "",
     onFavourite: () -> Unit,
     onClick: () -> Unit,
@@ -862,7 +1145,27 @@ private fun ServerRow(
             )
         }
         // Fixed ping column: values never shift the star.
-        Text(
+        // While probing, an unmeasured row spins; a measured
+        // row keeps its last value until the new one lands.
+        if (pinging && server.pingMs == null) {
+            Row(
+                Modifier.width(72.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "… ms",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        } else Text(
             when {
                 server.pingMs == null -> "… ms"
                 server.pingMs <= 0 -> "— ms"
@@ -878,6 +1181,8 @@ private fun ServerRow(
                 server.pingMs <= 0 -> colors.error
                 else -> colors.primary
             },
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.width(72.dp),
         )
         IconButton(

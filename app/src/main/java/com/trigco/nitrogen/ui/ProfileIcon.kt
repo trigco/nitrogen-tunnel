@@ -94,6 +94,9 @@ fun ProfileIcon(
     icon: String,
     size: Dp = 48.dp,
     modifier: Modifier = Modifier,
+    /** Panel flag country override for shield/operator badge
+     *  (default badge is Bangladesh). */
+    flagCountryName: String? = null,
 ) {
     val spec = remember(icon) { ProfileIcons.parse(icon) }
     val description = when (spec) {
@@ -123,9 +126,15 @@ fun ProfileIcon(
         // (the image is the whole identity).
         when (spec) {
             is ProfileIconSpec.ShieldFlag ->
-                FlagBadge(spec.countryName, size, Modifier.align(Alignment.BottomEnd))
+                FlagBadge(
+                    flagCountryName ?: spec.countryName,
+                    size, Modifier.align(Alignment.BottomEnd),
+                )
             is ProfileIconSpec.Operator ->
-                FlagBadge("Bangladesh", size, Modifier.align(Alignment.BottomEnd))
+                FlagBadge(
+                    flagCountryName ?: "Bangladesh",
+                    size, Modifier.align(Alignment.BottomEnd),
+                )
             is ProfileIconSpec.Resolver,
             is ProfileIconSpec.Record,
             is ProfileIconSpec.Proto ->

@@ -52,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +69,6 @@ import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.AutoPoolSelector
 import com.trigco.nitrogen.data.AutoPoolStrategy
 import com.trigco.nitrogen.data.DefaultServers
-import com.trigco.nitrogen.model.PROFILE_FLAG_COUNTRIES
 import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.ui.theme.NitrogenFontFamily
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +127,10 @@ private fun matches(server: DefaultServer, rawQuery: String): Boolean {
 @Composable
 fun DefaultServersScreen(
     onBack: () -> Unit,
+    // Latest payload already in app state (launch/foreground
+    // fetch): tabs/counts render from it on the first frame
+    // instead of waiting for this screen's own fetch.
+    initialList: DefaultServerList? = null,
     onConnect: (DefaultServerList, DefaultServer, DefaultConnectOptions) -> Unit,
     onListRefreshed: (DefaultServerList) -> Unit = {},
     onConnectAuto: (
@@ -146,7 +151,17 @@ fun DefaultServersScreen(
     val prefs = remember {
         context.getSharedPreferences("default-servers", Context.MODE_PRIVATE)
     }
-    var list by remember { mutableStateOf(DefaultServers.loadCache(context)) }
+    var list by remember {
+        // Newer of disk cache vs in-memory app state, by
+        // publish identity — first frame, no load wait.
+        val cached = DefaultServers.loadCache(context)
+        val seed = listOfNotNull(cached, initialList).maxWithOrNull(
+            compareBy<DefaultServerList> { it.configVersion }
+                .thenBy { it.updatedAtMs }
+                .thenBy { it.fetchedAtMs },
+        )
+        mutableStateOf(seed)
+    }
     var error by remember { mutableStateOf<String?>(null) }
     // 0 = OpenVPN servers, 1 = DNS profiles (panel dnsProfiles[]).
     var tab by remember { mutableStateOf(0) }
@@ -156,6 +171,12 @@ fun DefaultServersScreen(
         mutableStateOf(list?.isStale() ?: false)
     }
     var refreshing by remember { mutableStateOf(false) }
+    // True once a FRESH payload landed this visit: only then
+    // may panel subscriptions missing from the list be
+    // removed (cache may predate a publish).
+    var listFresh by remember { mutableStateOf(false) }
+    // Live subscription server total from the Xray section.
+    var subServerCount by remember { mutableStateOf(0) }
     var refreshFailed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf<String?>(null) }
@@ -318,18 +339,23 @@ fun DefaultServersScreen(
     }
 
     fun load() {
+        if (refreshing) return
         error = null
+        refreshing = true
         scope.launch {
             try {
                 val fresh = withContext(Dispatchers.IO) {
                     DefaultServers.fetch(context)
                 }
                 list = fresh
+                listFresh = true
+                refreshing = false
                 onListRefreshed(fresh)
                 stale = false
                 refreshFailed = false
                 pingAll(fresh.servers)
             } catch (e: Exception) {
+                refreshing = false
                 if (list == null) {
                     error = e.message ?: "Server list failed to load."
                 } else {
@@ -363,6 +389,7 @@ fun DefaultServersScreen(
                     DefaultServers.fetch(context)
                 }
                 list = fresh
+                listFresh = true
                 stale = false
                 refreshing = false
                 pingAll(fresh.servers)
@@ -373,6 +400,9 @@ fun DefaultServersScreen(
                 refreshFailed = true
             }
         }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (listFresh) load()
     }
     LaunchedEffect(Unit) {
         // Cached list + cached ping show instantly and the
@@ -395,58 +425,20 @@ fun DefaultServersScreen(
         prefs.edit().putStringSet("favorites", favorites).apply()
     }
 
-    // The DNS tab exists only when the panel actually
-    // published DNS profiles: with none (or while the list
-    // is still loading) the segmented control is hidden
-    // entirely and OpenVPN is the only view. If a refresh
-    // removes the last DNS profile while that tab is open,
-    // fall back to OpenVPN instead of stranding the user
-    // on an empty tab with no way back.
-    val hasDnsProfiles = list?.dnsProfiles?.isNotEmpty() == true
-    val hasSshProfiles = list?.sshProfiles?.isNotEmpty() == true
-    // Xray tab always shows: user subscriptions are added
-    // there even with no panel Xray profiles.
-    val hasXrayProfiles = true
-    val hasWgProfiles =
-        list?.wireguardProfiles?.isNotEmpty() == true
-    // 0 = OpenVPN, 1 = DNS, 2 = SSH, 3 = Xray, 4 = WireGuard;
-    // a section with no panel profiles hides its tab and falls
-    // back to OpenVPN.
-    val effectiveTab = when {
-        tab == 1 && hasDnsProfiles -> 1
-        tab == 2 && hasSshProfiles -> 2
-        tab == 3 && hasXrayProfiles -> 3
-        tab == 4 && hasWgProfiles -> 4
-        else -> 0
-    }
-    LaunchedEffect(
-        hasDnsProfiles, hasSshProfiles,
-        hasXrayProfiles, hasWgProfiles,
-    ) {
-        if ((tab == 1 && !hasDnsProfiles) ||
-            (tab == 2 && !hasSshProfiles) ||
-            (tab == 3 && !hasXrayProfiles) ||
-            (tab == 4 && !hasWgProfiles)
-        ) {
-            tab = 0
-            query = ""
-        }
-    }
-    val serverTabs = buildList {
-        add(Triple(0, "OpenVPN", NitrogenIcons.Globe))
-        if (hasDnsProfiles) {
-            add(Triple(1, "DNS", NitrogenIcons.Shield))
-        }
-        if (hasSshProfiles) {
-            add(Triple(2, "SSH", NitrogenIcons.Lock))
-        }
-        if (hasXrayProfiles) {
-            add(Triple(3, "Xray", NitrogenIcons.Bolt))
-        }
-        if (hasWgProfiles) {
-            add(Triple(4, "WireGuard", NitrogenIcons.Shield))
-        }
-    }
+    // Tabs are INSTANT and stable: all five render on the
+    // first frame from cache/state, never pop in after the
+    // server list loads (Md: Xray/WireGuard appeared late
+    // after OpenVPN). A section with nothing published shows
+    // its empty/skeleton state inside the tab instead of
+    // hiding the tab and shifting the segmented control.
+    val effectiveTab = tab
+    val serverTabs = listOf(
+        Triple(0, "OpenVPN", NitrogenIcons.Globe),
+        Triple(1, "DNS", NitrogenIcons.Shield),
+        Triple(2, "SSH", NitrogenIcons.Lock),
+        Triple(3, "Xray", NitrogenIcons.Bolt),
+        Triple(4, "WireGuard", NitrogenIcons.Shield),
+    )
 
     // App font everywhere on this page (v0.8.53): pin the
     // brand family at the root so no text falls back to the
@@ -485,20 +477,62 @@ fun DefaultServersScreen(
                             )
                             Text(
                                 list?.let {
+                                    // Xray total includes
+                                    // subscription servers (live
+                                    // count, else payload metadata)
+                                    // — profiles alone read "0"
+                                    // when only a subscription was
+                                    // published. While a refresh
+                                    // runs, 0 is "Loading…", never
+                                    // a real-looking zero.
+                                    val xrayTotal =
+                                        it.xrayProfiles.size +
+                                            maxOf(
+                                                subServerCount,
+                                                it.counts
+                                                    .xraySubscriptionLinks
+                                                    .coerceAtLeast(0),
+                                            )
+                                    fun label(
+                                        n: Int,
+                                        noun: String,
+                                    ) = if (n == 0 && refreshing) {
+                                        "Loading $noun…"
+                                    } else {
+                                        "$n $noun"
+                                    }
                                     if (effectiveTab == 1) {
-                                        "${it.dnsProfiles.size} DNS servers"
+                                        label(
+                                            it.dnsProfiles.size,
+                                            "DNS servers",
+                                        )
                                     } else if (effectiveTab == 2) {
-                                        "${it.sshProfiles.size} SSH servers"
+                                        label(
+                                            it.sshProfiles.size,
+                                            "SSH servers",
+                                        )
                                     } else if (effectiveTab == 3) {
-                                        "${it.xrayProfiles.size} Xray servers"
+                                        label(
+                                            xrayTotal,
+                                            "Xray servers",
+                                        )
                                     } else if (effectiveTab == 4) {
-                                        "${it.wireguardProfiles.size} " +
-                                            "WireGuard servers"
+                                        label(
+                                            it.wireguardProfiles.size,
+                                            "WireGuard servers",
+                                        )
                                     } else {
                                         "${it.servers.size} servers · " +
                                             "${it.servers.map { s -> s.country }.distinct().size} countries"
                                     }
-                                } ?: "Loading server list…",
+                                } ?: when (effectiveTab) {
+                                    1 -> "Loading DNS servers…"
+                                    2 -> "Loading SSH servers…"
+                                    3 -> "Loading Xray servers…"
+                                    4 ->
+                                        "Loading WireGuard servers…"
+                                    else -> "Loading servers…"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
@@ -530,8 +564,10 @@ fun DefaultServersScreen(
                             icons = serverTabs.map { it.third },
                         )
                     }
+                    // Background refresh of a fresh cache is
+                    // silent; banner only for stale/failed.
                     val showStaleBanner = list != null &&
-                        (stale || refreshing || refreshFailed)
+                        (stale || refreshFailed)
                     if (showStaleBanner) {
                         Spacer(Modifier.height(10.dp))
                         Surface(
@@ -689,6 +725,11 @@ fun DefaultServersScreen(
                             panelSubscriptions =
                                 current.xraySubscriptions,
                             onConnect = onConnectXraySubscription,
+                            panelAuthoritative = listFresh,
+                            panelLoading = refreshing,
+                            onServerCount = {
+                                subServerCount = it
+                            },
                         )
                     }
                     // Xray profiles: icon/name/description/combo
@@ -699,7 +740,18 @@ fun DefaultServersScreen(
                             (it.name + " " + it.description)
                                 .lowercase()
                     }
-                    if (xrayFiltered.isEmpty()) {
+                    if (xrayFiltered.isEmpty() &&
+                        refreshing && query.isBlank()
+                    ) {
+                        items(5, key = { "xray-skel$it" }) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = colors.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                                    .height(68.dp),
+                            ) {}
+                        }
+                    } else if (xrayFiltered.isEmpty()) {
                         item(key = "xray-empty") {
                             LockedServersEmpty(
                                 NitrogenIcons.Bolt,
@@ -743,7 +795,18 @@ fun DefaultServersScreen(
                                 (it.name + " " + it.description)
                                     .lowercase()
                         }
-                    if (wgFiltered.isEmpty()) {
+                    if (wgFiltered.isEmpty() &&
+                        refreshing && query.isBlank()
+                    ) {
+                        items(5, key = { "wg-skel$it" }) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = colors.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                                    .height(68.dp),
+                            ) {}
+                        }
+                    } else if (wgFiltered.isEmpty()) {
                         item(key = "wg-empty") {
                             LockedServersEmpty(
                                 NitrogenIcons.Shield,
@@ -786,7 +849,18 @@ fun DefaultServersScreen(
                             (it.name + " " + it.description)
                                 .lowercase()
                     }
-                    if (sshFiltered.isEmpty()) {
+                    if (sshFiltered.isEmpty() &&
+                        refreshing && query.isBlank()
+                    ) {
+                        items(5, key = { "ssh-skel$it" }) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = colors.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                                    .height(68.dp),
+                            ) {}
+                        }
+                    } else if (sshFiltered.isEmpty()) {
                         item(key = "ssh-empty") {
                             Column(
                                 Modifier.fillMaxWidth()
@@ -844,7 +918,18 @@ fun DefaultServersScreen(
                             (it.name + " " + it.description)
                                 .lowercase()
                     }
-                    if (dnsFiltered.isEmpty()) {
+                    if (dnsFiltered.isEmpty() &&
+                        refreshing && query.isBlank()
+                    ) {
+                        items(5, key = { "dns-skel$it" }) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = colors.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                                    .height(68.dp),
+                            ) {}
+                        }
+                    } else if (dnsFiltered.isEmpty()) {
                         item(key = "dns-empty") {
                             Column(
                                 Modifier.fillMaxWidth()
@@ -918,12 +1003,7 @@ fun DefaultServersScreen(
                                 } else {
                                     null
                                 }
-                            val flagCode = best?.let { b ->
-                                PROFILE_FLAG_COUNTRIES.entries
-                                    .firstOrNull {
-                                        it.value == b.country
-                                    }?.key
-                            }
+                            val flagCode = best?.flagCode
                             // Tonal primary container, calm —
                             // never a saturated block.
                             Surface(
@@ -1108,6 +1188,10 @@ fun DefaultServersScreen(
                                 ) {
                                     CountryHeader(
                                         country = country,
+                                        flagCountry = servers
+                                            .firstNotNullOfOrNull {
+                                                it.flagCountryName
+                                            },
                                         count = servers.size,
                                         // Best city ping; once
                                         // every city is measured
@@ -1192,8 +1276,7 @@ fun DefaultServersScreen(
         val pool = current?.poolServers().orEmpty()
         val best = AutoPoolSelector.ranked(pool, pings).firstOrNull()
         if (current != null && best != null) {
-            val flagCode = PROFILE_FLAG_COUNTRIES.entries
-                .firstOrNull { it.value == best.country }?.key
+            val flagCode = best.flagCode
             ConnectSheet(
                 server = best,
                 ping = AutoPoolSelector.bestPing(pool, pings)
@@ -1303,7 +1386,7 @@ private fun ConnectSheet(
                 if (autoPoolSize > 0) {
                     ProfileIcon(icon = autoIcon, size = 52.dp)
                 } else {
-                    PremiumFlag(country = server.country, size = 52.dp)
+                    ServerFlagDisc(server, 52.dp)
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
@@ -1569,6 +1652,35 @@ private fun PingText(ping: Int?, protocol: String? = null) {
     }
 }
 
+/**
+ * Server disc honouring the panel flag/icon contract: an
+ * explicit non-flag icon (operator/custom/…) renders as the
+ * profile disc with the panel flag as badge; otherwise the
+ * resolved country flag fills the disc.
+ */
+@Composable
+private fun ServerFlagDisc(
+    server: DefaultServer,
+    size: androidx.compose.ui.unit.Dp = 44.dp,
+) {
+    val icon = server.icon.trim()
+    if (icon.isNotEmpty() &&
+        !icon.equals("shield-flag", ignoreCase = true) &&
+        !icon.startsWith("flag:", ignoreCase = true)
+    ) {
+        ProfileIcon(
+            icon = icon,
+            size = size,
+            flagCountryName = server.flagCountryName,
+        )
+    } else {
+        PremiumFlag(
+            country = server.flagCountryName ?: server.country,
+            size = size,
+        )
+    }
+}
+
 @Composable
 private fun ServerRow(
     server: DefaultServer,
@@ -1609,7 +1721,7 @@ private fun ServerRow(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PremiumFlag(country = server.country)
+            ServerFlagDisc(server)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1652,6 +1764,7 @@ private fun ServerRow(
 @Composable
 private fun CountryHeader(
     country: String,
+    flagCountry: String? = null,
     count: Int,
     ping: Int?,
     protocol: String? = null,
@@ -1683,7 +1796,7 @@ private fun CountryHeader(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PremiumFlag(country = country)
+            PremiumFlag(country = flagCountry ?: country)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(

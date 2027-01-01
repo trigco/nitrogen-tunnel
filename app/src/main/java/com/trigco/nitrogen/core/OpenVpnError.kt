@@ -235,52 +235,64 @@ object OpenVpnErrors {
                 "not a server certificate",
             ) -> OpenVpnErrorStage.REMOTE_CERT_TLS
             has(
-                "tls-crypt", "tls-auth", "hmac authentication failed",
-                "packet hmac", "control channel authentication",
-                "static key", "key direction", "tls_crypt",
+                "hmac authentication failed", "packet hmac",
+                "control channel authentication",
+                "tls-crypt unwrap", "tls-crypt error",
+                "tls-auth error", "tls-auth hmac",
+                "static key mismatch", "key-direction mismatch",
+                "key direction mismatch", "authenticate/decrypt",
             ) -> OpenVpnErrorStage.TLS_CRYPT_MISMATCH
             has(
                 "unsupported cipher", "cipher not supported",
-                "cipher not found", "no cipher", "data-ciphers",
-                "unsupported data channel cipher",
-                "negotiated cipher", "cipher is not allowed",
-                "unknown cipher", "bad cipher",
+                "cipher not found", "unsupported data channel cipher",
+                "cipher negotiation failed", "cipher is not allowed",
+                "unknown cipher", "bad cipher", "no shared cipher",
+                "unsupported_feature",
             ) -> OpenVpnErrorStage.CIPHER_UNSUPPORTED
             has(
                 "cannot load certificate", "unable to load certificate",
                 "no certificate", "missing certificate",
                 "certificate file", "ca certificate not found",
                 "missing ca", "cert_missing", "no ca certificate",
-                "cannot open certificate",
+                "cannot open certificate", "missing external pki",
+                "cert_missing", "no client certificate",
             ) -> OpenVpnErrorStage.CERT_MISSING
             has(
                 "verify error", "certificate verify failed",
                 "unable to verify", "self-signed certificate",
                 "certificate has expired", "certificate expired",
                 "verify_x509", "x509 verification",
+                "cert_verify_fail", "no server certificate verification",
             ) -> OpenVpnErrorStage.CERT_VERIFY_FAILED
             has(
                 "auth_failed", "auth failed", "authentication failed",
                 "login failed", "credentials error",
+                "credentials are invalid", "login incorrect",
+                "auth-retry", "invalid username or password",
             ) -> OpenVpnErrorStage.AUTH_REJECTED
             has(
                 "timeout", "timed out", "tls key negotiation failed",
                 "no reply", "inactivity timeout",
+                "connection_timeout", "server poll timeout",
             ) -> OpenVpnErrorStage.TIMEOUT
             has(
                 "network is unreachable", "no route to host",
                 "connection refused", "name or service not known",
                 "cannot resolve", "dns resolution", "host not found",
-                "network unreachable",
+                "network unreachable", "connection reset",
+                "tcp connect error", "transport_error",
+                "network_recv_error", "econnrefused", "econnreset",
             ) -> OpenVpnErrorStage.NETWORK_UNREACHABLE
             has(
                 "handshake failure", "ssl routines", "tls handshake",
                 "ssl_connect", "certificate routines",
                 "wrong version number", "record layer failure",
+                "tls_error", "tls error",
             ) -> OpenVpnErrorStage.TLS_HANDSHAKE
             has(
                 "config error", "options error", "unrecognized option",
-                "parse error", "eval_config",
+                "parse error", "eval_config", "unknown option",
+                "bad option", "option error", "missing option",
             ) -> OpenVpnErrorStage.CONFIG_INVALID
             else -> OpenVpnErrorStage.UNKNOWN
         }

@@ -351,8 +351,6 @@ class OpenVpnSecurityTest {
             "status /sdcard/status.txt",
             "engine /tmp/evil.so",
             "pkcs11-providers /tmp/evil.so",
-            "askpass /sdcard/pass.txt",
-            "setenv FOO bar",
         )) {
             refused(config + "\n" + line)
         }

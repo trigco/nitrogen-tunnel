@@ -249,6 +249,7 @@ import com.trigco.nitrogen.data.Hwid
 import com.trigco.nitrogen.data.ProfileNit
 import com.trigco.nitrogen.model.PresetGrid
 import com.trigco.nitrogen.data.ServerKeyClient
+import com.trigco.nitrogen.data.XraySubscriptionStore
 import android.widget.Toast
 import com.trigco.nitrogen.service.NitrogenTileService
 import com.trigco.nitrogen.service.NitrogenVpnService
@@ -1520,19 +1521,38 @@ fun NitrogenApp(
         }
     }
 
-    // Payload poll while the app is open: a ban/disable issued
-    // mid-session must land without reopening the app or the
-    // Servers tab. Fresh feed -> effect below disconnects any
-    // live tunnel and shows Access blocked. Failures keep the
-    // last known feed (offline never unblocks or blocks).
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000)
+    // Instant panel delivery: fetch on launch, on every
+    // foreground, and every 60s while open — a publish (new
+    // subscription, ban, disable) lands immediately, not
+    // after a minute. DefaultServers.fetch is single-flight,
+    // so overlapping triggers share one request. Each fresh
+    // payload also prefetches due/new subscription lists in
+    // parallel, so Servers -> Xray opens already populated.
+    // Failures keep the last known feed.
+    fun refreshPanelFeed() {
+        appScope.launch {
             val fresh = withContext(Dispatchers.IO) {
                 runCatching { DefaultServers.fetch(context) }
                     .getOrNull()
+            } ?: return@launch
+            announcementFeed = fresh
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    XraySubscriptionStore(context).refreshDue(
+                        fresh.xraySubscriptions,
+                        authoritative = true,
+                    )
+                }
             }
-            if (fresh != null) announcementFeed = fresh
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        refreshPanelFeed()
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000)
+            refreshPanelFeed()
         }
     }
 
@@ -1563,8 +1583,8 @@ fun NitrogenApp(
             tab = 0
         }
     }
-    // UDP default server failed -> auto-fallback to TCP server
-    // in the same country once (v0.8.52).
+    // Default server failed -> auto-fallback to the
+    // opposite-proto sibling (same city first) once.
     var fallbackAction by remember {
         mutableStateOf<(() -> Unit)?>(null)
     }
@@ -1630,6 +1650,8 @@ fun NitrogenApp(
             proxyPassword = options.proxyPassword,
             payload = options.payload,
             sni = options.sni,
+            icon = server.icon, flagCode = server.flagCode,
+            credSource = server.cred,
         )
         if (!ok) return false
         session.current = server
@@ -2266,6 +2288,7 @@ fun NitrogenApp(
     if (showServers) {
         DefaultServersScreen(
             onBack = { showServers = false },
+            initialList = announcementFeed,
             onListRefreshed = { announcementFeed = it },
             onConnectAuto = { serverList, options, knownPings ->
                 announcementFeed = serverList
@@ -2300,33 +2323,54 @@ fun NitrogenApp(
                     proxyPassword = options.proxyPassword,
                     payload = options.payload,
                     sni = options.sni,
+                    icon = server.icon,
+                    flagCode = server.flagCode,
+                    credSource = server.cred,
                 )
                 if (ok) {
                     showServers = false
                     tab = 0
-                    fallbackAction = if (!server.isTcp &&
+                    // Direct failure -> opposite-proto
+                    // sibling once, same city first
+                    // (Denver TCP -> Denver UDP, and the
+                    // old UDP -> TCP direction). Proxy/
+                    // payload/SNI modes stay TCP-only, so
+                    // no proto fallback there.
+                    fallbackAction = if (
                         options.mode == OvpnMode.DIRECT
                     ) {
-                        val tcpAlt = serverList.servers
-                            .firstOrNull {
-                                it.country == server.country &&
-                                    it.isTcp
-                            }
-                        if (tcpAlt == null) {
+                        val sibling = DefaultServers
+                            .fallbackFor(
+                                server, serverList.servers,
+                            )
+                        if (sibling == null) {
                             null
                         } else {
                             {
                                 val ok2 = viewModel
                                     .createDefaultServerProfile(
-                                        name = tcpAlt.displayName,
-                                        config = tcpAlt.config,
+                                        name = sibling.displayName,
+                                        config = sibling.config,
                                         mode = options.mode,
                                         username = serverList.username,
-                    altUsername = serverList.altUsername,
-                    altPassword = serverList.altPassword,
+                                        altUsername = serverList.altUsername,
+                                        altPassword = serverList.altPassword,
                                         password = serverList.password,
+                                        icon = sibling.icon,
+                                        flagCode = sibling.flagCode,
+                                        credSource = sibling.cred,
                                     )
                                 if (ok2) {
+                                    Toast.makeText(
+                                        context,
+                                        "Trying ${sibling.displayName} " +
+                                            if (sibling.isTcp) {
+                                                "TCP…"
+                                            } else {
+                                                "UDP…"
+                                            },
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                     viewModel.connectWhenInactive()
                                 }
                             }
@@ -2459,9 +2503,11 @@ fun NitrogenApp(
                     return@DefaultServersScreen
                 }
                 // Locked ephemeral WireGuard profile; .conf and
-                // keys stay hidden. Server-fields-only entries
-                // refuse until per-device provisioning is wired.
-                if (viewModel.createDefaultWireGuardProfile(wg)) {
+                // keys stay hidden. Null = ready to connect;
+                // otherwise the plain reason (no secrets).
+                val wgError =
+                    viewModel.createDefaultWireGuardProfile(wg)
+                if (wgError == null) {
                     autoSession = null
                     showServers = false
                     tab = 0
@@ -2470,7 +2516,7 @@ fun NitrogenApp(
                 } else {
                     Toast.makeText(
                         context,
-                        "This WireGuard server is not available yet.",
+                        wgError,
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -3575,11 +3621,8 @@ private fun ImportProfileSheet(
         if (companions.isNotEmpty()) {
             form.attachFiles(companions)
         }
-        form.username = try {
-            OpenVpnConfig.parse(form.config).inlineUsername
-        } catch (_: Exception) {
-            form.username
-        }
+        // OvpnForm init already prefilled inline username +
+        // password (masked) from <auth-user-pass>.
         return form
     }
 
@@ -3663,13 +3706,6 @@ private fun ImportProfileSheet(
             }
             when {
                 kind == ProfileImport.Kind.OPENVPN && text != null -> {
-                    val inlineUser = withContext(Dispatchers.Default) {
-                        try {
-                            OpenVpnConfig.parse(text).inlineUsername
-                        } catch (_: Exception) {
-                            ""
-                        }
-                    }
                     if (event.altConfigs.isNotEmpty()) {
                         phase = ImportPhase.OvpnChoice(
                             listOf(
@@ -10252,7 +10288,7 @@ private fun EditProfileSheet(
                             entry.isOpenVpn -> {
                                 val built = ovpnForm.build(entry.name)
                                 if (built == null) {
-                                    error = ovpnForm.error
+                                    error = ovpnForm.visibleError()
                                 }
                                 built
                             }
