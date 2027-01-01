@@ -1534,7 +1534,23 @@ object XrayConfig {
             )
         val o = JSONObject()
         o.put("protocol", link.protocol)
-        o.put("address", link.host)
+        // Pre-resolve hostname in Kotlin (system resolver, app
+        // bypasses TUN): Go/Xray dialer DNS can fail on Android
+        // for plain-proxy hosts, killing every probe leg.
+        // SNI/hostHeader keep the original hostname below.
+        val dialHost = runCatching {
+            val h = link.host.trim().trim('[', ']')
+            if (h.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
+                h.contains(':')
+            ) {
+                h
+            } else {
+                java.net.InetAddress.getAllByName(h)
+                    .firstOrNull { it is java.net.Inet4Address }
+                    ?.hostAddress ?: h
+            }
+        }.getOrDefault(link.host)
+        o.put("address", dialHost)
         o.put("port", link.port)
         when (link.protocol) {
             "vless" -> {
