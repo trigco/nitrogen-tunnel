@@ -8473,7 +8473,18 @@ private fun SettingsScreen(
         if (profile.locked) {
             item {
                 LockedNotice(
-                    if (profile.isVpnEngine) {
+                    if (profile.isXray) {
+                        // Xray editor lives in profile Edit only
+                        // (Profiles tab), never in Settings.
+                        "Locked Xray profile: config, server and " +
+                            "credentials are hidden. For a saved " +
+                            "profile, non-secret options (combo, " +
+                            "proxy, payload, SNI, DNS, MTU) are " +
+                            "editable from Profiles \u2192 Edit. " +
+                            "You can connect, " +
+                            "export it locked again, import " +
+                            "another profile, or remove it below."
+                    } else if (profile.isVpnEngine) {
                         "Locked ${profile.typeLabel} profile: " +
                             "config, server and credentials are " +
                             "hidden. Non-secret options below " +
@@ -8516,16 +8527,9 @@ private fun SettingsScreen(
                     snackbarHostState = snackbarHostState,
                 )
             }
-            // Locked Xray/WireGuard: non-secret overrides stay
+            // Locked WireGuard: non-secret overrides stay
             // editable here (ViewModel whitelist enforces it).
-            if (profile.isXray) {
-                item {
-                    XraySettingsSection(
-                        profile = profile,
-                        viewModel = viewModel,
-                    )
-                }
-            }
+            // Locked Xray overrides edit via Profiles -> Edit.
             if (profile.isWireGuard) {
                 item {
                     WireGuardSettingsSection(
@@ -8589,14 +8593,9 @@ private fun SettingsScreen(
                 }
             }
         }
-        if (profile.isXray) {
-            item {
-                XraySettingsSection(
-                    profile = profile,
-                    viewModel = viewModel,
-                )
-            }
-        } else if (profile.isWireGuard) {
+        // No Xray editor in Settings: the full pro editor is
+        // Profiles -> Xray profile -> Edit (and Add/import).
+        if (profile.isWireGuard) {
             item {
                 WireGuardSettingsSection(
                     profile = profile,
@@ -8617,7 +8616,7 @@ private fun SettingsScreen(
                     viewModel = viewModel,
                 )
             }
-        } else {
+        } else if (!profile.isXray) {
         item { SectionHeader(NitrogenIcons.Globe, "Profile") }
         item {
             SettingsCard {

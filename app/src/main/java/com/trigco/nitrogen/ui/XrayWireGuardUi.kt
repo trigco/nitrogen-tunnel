@@ -1457,30 +1457,6 @@ fun WireGuardFormFields(
     }
 }
 
-/** Settings Xray section: same form as Add, saved through the
- *  ViewModel locked whitelist. */
-@Composable
-fun XraySettingsSection(
-    profile: TunnelProfile,
-    viewModel: MainViewModel,
-) {
-    XwSettingsSection(
-        title = "Xray",
-        summary = xraySummary(profile),
-        icon = NitrogenIcons.Bolt,
-        profile = profile,
-        fields = { XrayFormFields(it, locked = profile.locked) },
-        formOf = { XrayForm(it) },
-        validate = { form ->
-            if (profile.locked) null else form.validationError()
-        },
-        save = { form -> viewModel.updateXrayProfile(form.build()) },
-        nameOf = { it.name },
-        viewModel = viewModel,
-        saveLabel = "Save Xray settings",
-    )
-}
-
 /** Settings WireGuard section: same form as Add. */
 @Composable
 fun WireGuardSettingsSection(

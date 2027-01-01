@@ -864,68 +864,6 @@ class MainViewModel(
         return true
     }
 
-    /** Edit active Xray profile. Locked: link/JSON frozen, only
-     *  the non-secret whitelist (combo/proxy/payload/SNI/WS/
-     *  pin/verify/DNS/MTU) merges — same rule as editProfile. */
-    fun updateXrayProfile(template: TunnelProfile): Boolean {
-        val current = _profile.value
-        if (!current.isXray) return false
-        val next = if (current.locked) {
-            current.copy(
-                xrayCombo = template.xrayCombo,
-                xrayProxyHost = template.xrayProxyHost.trim(),
-                xrayProxyPort =
-                    template.xrayProxyPort.coerceIn(0, 65535),
-                xrayProxyUsername = template.xrayProxyUsername,
-                xrayProxyPassword = template.xrayProxyPassword,
-                xrayProxyTls = template.xrayProxyTls,
-                xrayPayload = template.xrayPayload,
-                xrayExpectStatus = template.xrayExpectStatus,
-                xrayOverDns = template.xrayOverDns,
-                xraySni = template.xraySni.trim(),
-                xrayWsHost = template.xrayWsHost.trim(),
-                xrayWsPath = template.xrayWsPath.trim(),
-                xrayPinnedPeerCertSha256 =
-                    template.xrayPinnedPeerCertSha256.trim(),
-                xrayVerifyPeerCertByName =
-                    template.xrayVerifyPeerCertByName.trim(),
-                xrayDnsOverride = template.xrayDnsOverride.trim(),
-                xrayMtu = template.xrayMtu,
-            )
-        } else {
-            current.copy(
-                name = template.name.trim().ifEmpty { current.name },
-                xrayConfig = template.xrayConfig.trim(),
-                xrayCombo = template.xrayCombo,
-                xrayProxyHost = template.xrayProxyHost.trim(),
-                xrayProxyPort =
-                    template.xrayProxyPort.coerceIn(0, 65535),
-                xrayProxyUsername = template.xrayProxyUsername,
-                xrayProxyPassword = template.xrayProxyPassword,
-                xrayProxyTls = template.xrayProxyTls,
-                xrayPayload = template.xrayPayload,
-                xrayExpectStatus = template.xrayExpectStatus,
-                xrayOverDns = template.xrayOverDns,
-                xraySni = template.xraySni.trim(),
-                xrayWsHost = template.xrayWsHost.trim(),
-                xrayWsPath = template.xrayWsPath.trim(),
-                xrayPinnedPeerCertSha256 =
-                    template.xrayPinnedPeerCertSha256.trim(),
-                xrayVerifyPeerCertByName =
-                    template.xrayVerifyPeerCertByName.trim(),
-                xrayDnsOverride = template.xrayDnsOverride.trim(),
-                xrayMtu = template.xrayMtu,
-                profileCustomized = true,
-            )
-        }
-        val checked = next.copy(
-            profileSet = next.hasUsableCredentials,
-        )
-        _profile.value = checked
-        if (loaded) persist(checked) else editedBeforeLoad = true
-        return checked.hasUsableCredentials
-    }
-
     /** Edit active WireGuard profile. Locked: .conf/keys frozen,
      *  only DNS override + MTU merge. */
     fun updateWireGuardProfile(template: TunnelProfile): Boolean {
