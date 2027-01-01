@@ -263,6 +263,9 @@ object OpenVpnErrors {
                 "timeout", "timed out", "tls key negotiation failed",
                 "no reply", "inactivity timeout",
                 "connection_timeout", "server poll timeout",
+                // Director crash on the timeout callback
+                // (pre-v0.8.84): the server never replied.
+                "pause_on_connection_timeout", "pure virtual",
             ) -> OpenVpnErrorStage.TIMEOUT
             has(
                 "network is unreachable", "no route to host",

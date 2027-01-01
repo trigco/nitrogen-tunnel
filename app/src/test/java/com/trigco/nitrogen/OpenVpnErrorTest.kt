@@ -107,6 +107,19 @@ class OpenVpnErrorTest {
     }
 
     @Test
+    fun pureVirtualPauseCrashIsTimeout() {
+        // Edermen v0.8.83: missing pause_on_connection_timeout
+        // override threw this raw text onto Home.
+        val info = OpenVpnErrors.classify(
+            "Attempted to invoke pure virtual method " +
+                "openvpn::ClientAPI::OpenVPNClient::" +
+                "pause_on_connection_timeout()",
+        )
+        assertEquals(OpenVpnErrorStage.TIMEOUT, info.stage)
+        assertFalse(info.statusLine.contains("pure virtual"))
+    }
+
+    @Test
     fun everyStageHasBanglaAndEnglish() {
         for (s in OpenVpnErrorStage.entries) {
             assertTrue(s.code, s.titleBn.any { it in '\u0980'..'\u09FF' })

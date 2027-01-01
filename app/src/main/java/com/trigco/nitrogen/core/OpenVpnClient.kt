@@ -8,9 +8,12 @@ import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.model.TunnelProfile
 import net.openvpn.ovpn3.ClientAPI_Config
 import net.openvpn.ovpn3.ClientAPI_Event
+import net.openvpn.ovpn3.ClientAPI_ExternalPKICertRequest
+import net.openvpn.ovpn3.ClientAPI_ExternalPKISignRequest
 import net.openvpn.ovpn3.ClientAPI_LogInfo
 import net.openvpn.ovpn3.ClientAPI_OpenVPNClient
 import net.openvpn.ovpn3.ClientAPI_ProvideCreds
+import net.openvpn.ovpn3.ClientAPI_RemoteOverride
 import net.openvpn.ovpn3.ClientAPI_SessionToken
 
 /**
@@ -382,7 +385,16 @@ class OpenVpnClient(
                     // logged (it can carry host/credential).
                     emitError(
                         t.message, t.javaClass.simpleName,
-                        messageOverride = if (profile.locked) {
+                        // Raw core text only when it is a
+                        // readable reason; a director crash
+                        // ("pure virtual method …") is named
+                        // by its stage instead, never shown.
+                        messageOverride = if (
+                            profile.locked ||
+                            t.message?.contains(
+                                "pure virtual", true,
+                            ) == true
+                        ) {
                             null
                         } else {
                             t.message
@@ -823,6 +835,50 @@ class OpenVpnClient(
             )
         }
         return true
+    }
+
+    /**
+     * Pure-virtual in the core: with connTimeout set, a server
+     * that never replies makes the core call this before giving
+     * up. Without the override the SWIG director throws
+     * "pure virtual method pause_on_connection_timeout" and
+     * that raw crash text reached Home (Edermen, v0.8.83).
+     * False = disconnect with CONNECTION_TIMEOUT, which the
+     * error sheet already names as "Server did not reply".
+     * True would park the client in PAUSE with no resume path
+     * in this app, so never return true.
+     */
+    override fun pause_on_connection_timeout(): Boolean = false
+
+    // Remaining pure-virtual director callbacks: safe defaults
+    // so none of them can throw the same pure-virtual crash.
+    // External PKI (keystore alias signing) is not offered;
+    // configs carry inline cert/key or username/password.
+    override fun external_pki_cert_request(
+        request: ClientAPI_ExternalPKICertRequest,
+    ) {
+        request.error = true
+        request.errorText = "External PKI is not supported"
+    }
+
+    override fun external_pki_sign_request(
+        request: ClientAPI_ExternalPKISignRequest,
+    ) {
+        request.error = true
+        request.errorText = "External PKI is not supported"
+    }
+
+    override fun remote_override_enabled(): Boolean = false
+
+    override fun remote_override(
+        override: ClientAPI_RemoteOverride,
+    ) {
+        override.error = "Remote override is not supported"
+    }
+
+    override fun clock_tick() {
+        // No periodic work; the core may call this on its
+        // own thread while connect() runs.
     }
 
     override fun socket_protect(
