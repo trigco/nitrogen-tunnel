@@ -85,6 +85,8 @@ object OpenVpnConfig {
         /** Inline or [inline]-referenced client cert+key. */
         val hasClientCert: Boolean = false,
         val hasPkcs12: Boolean = false,
+        /** cert present, no key: dropped, user/pass auth. */
+        val certWithoutKey: Boolean = false,
         /** Encrypted private key, or an askpass directive:
          *  a key passphrase must be supplied to the core. */
         val needsKeyPassword: Boolean = false,
@@ -1482,11 +1484,18 @@ object OpenVpnConfig {
             )
         }
         if (certPresent && !keyPresent && !pkcs12Present) {
-            throw ConfigException(
-                "Config has a client certificate (cert) but " +
-                    "no private key (key) — add the matching " +
-                    "<key>…</key> block or key file.",
-            )
+            if (needsAuth) {
+                warnings += "Client certificate without a " +
+                    "private key was dropped; connecting " +
+                    "with username/password only."
+            } else {
+                throw ConfigException(
+                    "Config has a client certificate (cert) " +
+                        "but no private key (key) and no " +
+                        "auth-user-pass — add the matching " +
+                        "<key>…</key> block or username/password.",
+                )
+            }
         }
         if (keyPresent && !certPresent && !pkcs12Present) {
             throw ConfigException(
@@ -1586,6 +1595,8 @@ object OpenVpnConfig {
             hasInlineAuth = hasInlineAuth,
             hasClientCert = certPresent && keyPresent,
             hasPkcs12 = pkcs12Present,
+            certWithoutKey = certPresent && !keyPresent &&
+                !pkcs12Present,
             needsKeyPassword = keyEncrypted || hasAskpass,
             askpassFile = askpassFile,
             hasAskpass = hasAskpass,
@@ -2313,7 +2324,8 @@ object OpenVpnConfig {
                     }
                     skipBlock = relayPort != null &&
                         tag == "connection" ||
-                        tag == "auth-user-pass"
+                        tag == "auth-user-pass" ||
+                        (parsed.certWithoutKey && tag == "cert")
                     continue
                 }
             }
@@ -2340,6 +2352,7 @@ object OpenVpnConfig {
                     }
                 }
                 head in DROP_FOR_CORE -> Unit
+                parsed.certWithoutKey && head == "cert" -> Unit
                 head == "askpass" -> Unit // via core API
                 relayPort != null && (head == "remote" ||
                     head == "proto" || head == "remote-random" ||
