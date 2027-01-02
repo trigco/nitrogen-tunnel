@@ -160,7 +160,9 @@ class OpenVpnRelay(
                 Log.w(TAG, "relay connection failed: ${e.message}")
                 // Always log (locked too): message carries mode +
                 // proxy error only, never host/credential/config.
-                lastError = e.message
+                lastError = SafeError.userMessage(
+                e, "Relay connection failed.",
+            )
                 AppLog.add(
                     "openvpn",
                     "Proxy failed (${profile.ovpnMode.name}): " +

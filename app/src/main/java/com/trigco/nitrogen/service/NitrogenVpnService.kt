@@ -2589,7 +2589,9 @@ class NitrogenVpnService : VpnService() {
             status.state == TunnelState.CONNECTED && speedText.isNotEmpty() ->
                 "$details  ·  $speedText"
             status.state == TunnelState.ERROR &&
-                status.message.isNotBlank() && !locked -> status.message
+                status.message.isNotBlank() && !locked ->
+                    com.trigco.nitrogen.core.SafeError
+                        .sanitize(status.message)
             else -> details
         }
 

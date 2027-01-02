@@ -2068,7 +2068,8 @@ fun NitrogenApp(
                     profile = profile,
                     state = status.state,
                     activeType = status.activeRecordType,
-                    message = status.message,
+                    message = com.trigco.nitrogen.core.SafeError
+                        .sanitize(status.message),
                     onToggle = ::toggleConnection,
                     onOpenRecords = { tab = 1 },
                     onOpenResolvers = { tab = 2 },

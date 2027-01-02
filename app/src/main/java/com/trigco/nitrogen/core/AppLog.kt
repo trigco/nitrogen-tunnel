@@ -27,7 +27,9 @@ object AppLog {
     @Synchronized
     fun add(tag: String, message: String) {
         val stamp = synchronized(timeFormat) { timeFormat.format(Date()) }
-        val line = "$stamp  [$tag] $message"
+        // Hostnames/URLs never reach the Logs tab or a shared
+        // bug report, whoever logged them.
+        val line = "$stamp  [$tag] ${SafeError.sanitize(message)}"
         val next = _lines.value + line
         _lines.value =
             if (next.size > MAX_LINES) next.takeLast(MAX_LINES) else next

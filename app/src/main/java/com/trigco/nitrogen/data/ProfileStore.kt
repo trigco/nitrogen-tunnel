@@ -353,6 +353,7 @@ class ProfileStore(context: Context) {
             .put("xrayExpectStatus", profile.xrayExpectStatus)
             .put("xrayOverDns", profile.xrayOverDns)
             .put("xrayDnsEngine", profile.xrayDnsEngine)
+            .put("xrayDnsUpstream", profile.xrayDnsUpstream)
             .put(
                 "xrayDnsDomain",
                 CredentialCipher.encrypt(profile.xrayDnsDomain),
@@ -540,7 +541,8 @@ class ProfileStore(context: Context) {
             xrayPayload = CredentialCipher.decrypt(obj.optString("xrayPayload")),
             xrayExpectStatus = obj.optInt("xrayExpectStatus", 0),
             xrayOverDns = obj.optBoolean("xrayOverDns", false),
-            xrayDnsEngine = obj.optString("xrayDnsEngine")
+            xrayDnsEngine = obj.optString("xrayDnsEngine"),
+            xrayDnsUpstream = obj.optString("xrayDnsUpstream")
                 .trim().lowercase().ifEmpty { "nitrogen" },
             xrayDnsDomain = CredentialCipher.decrypt(
                 obj.optString("xrayDnsDomain"),

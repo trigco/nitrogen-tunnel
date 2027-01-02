@@ -390,7 +390,9 @@ fun DefaultServersScreen(
             } catch (e: Exception) {
                 refreshing = false
                 if (list == null) {
-                    error = e.message ?: "Server list failed to load."
+                    error = com.trigco.nitrogen.core.SafeError.userMessage(
+                        e, "Server list failed to load. Retry.",
+                    )
                 } else {
                     // Cached list stays visible but is marked
                     // stale; connect will refetch before dialing.

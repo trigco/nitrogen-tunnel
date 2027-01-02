@@ -123,9 +123,16 @@ class XrayWireGuardTest {
         assertTrue(
             json.contains("\"address\":\"cdn.example.com\""),
         )
-        assertTrue(json.contains("\"mode\":\"socks5\""))
+        // DNSTT upstream is raw (provider Xray listener):
+        // no SOCKS greeting may be spoken into it.
+        assertTrue(json.contains("\"mode\":\"raw\""))
         assertTrue(json.contains("\"proxyPort\":1081"))
         assertTrue(json.contains("\"comboVia\":\"predialer\""))
+        // Explicit SOCKS5 upstream (own server -> microsocks).
+        val socksJson = XrayConfig.structuredProfileJson(
+            profile.copy(xrayDnsUpstream = "socks5"),
+        )
+        assertTrue(socksJson.contains("\"mode\":\"socks5\""))
         // Summary names the engine, never the NS domain/key.
         val summary = XrayConfig.summary(profile)
         assertTrue(summary.contains("DNSTT"))

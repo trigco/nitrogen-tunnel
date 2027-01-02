@@ -1877,8 +1877,19 @@ object XrayConfig {
      */
     fun comboObject(profile: TunnelProfile): JSONObject? {
         if (profile.xrayOverDns) {
+            // DNSTT is a raw fixed-upstream forwarder: the
+            // stream lands on the provider's Xray listener,
+            // so no SOCKS greeting may be spoken into it
+            // (that was why Xray over SlowDNS never worked).
+            // Only an explicit socks5 upstream (own server
+            // -> microsocks) and the Nitrogen engine (its
+            // balancer re-speaks SOCKS) use socks5 mode.
+            val mode = if (
+                profile.xrayDnsEngineNorm == "dnstt" &&
+                profile.xrayDnsUpstreamNorm != "socks5"
+            ) "raw" else "socks5"
             return JSONObject()
-                .put("mode", "socks5")
+                .put("mode", mode)
                 .put("proxyHost", "127.0.0.1")
                 .put("proxyPort", DNS_TRANSPORT_SOCKS_PORT)
         }

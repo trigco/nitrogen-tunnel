@@ -296,6 +296,11 @@ data class TunnelProfile(
      *  record name ("txt", "null", "cname", "caa", "https",
      *  "tlsa", …). DNSTT always forces TXT. */
     val xrayDnsRecord: String = "auto",
+    /** DNSTT upstream type: "raw" (provider fixed upstream is
+     *  the Xray listener itself — the normal SlowDNS account)
+     *  or "socks5" (own dnstt-server -> microsocks). Blank =
+     *  raw for DNSTT. Nitrogen engine always speaks SOCKS. */
+    val xrayDnsUpstream: String = "",
     /** Non-secret locked overrides (editable when locked). */
     val xraySni: String = "",
     val xrayWsHost: String = "",
@@ -424,6 +429,9 @@ data class TunnelProfile(
     val xrayDnsTransportNorm: String
         get() = xrayDnsTransport.trim().lowercase()
             .ifEmpty { "udp" }
+    val xrayDnsUpstreamNorm: String
+        get() = xrayDnsUpstream.trim().lowercase()
+            .ifEmpty { "raw" }
     val xrayDnsRecordNorm: String
         get() = xrayDnsRecord.trim().lowercase()
             .ifEmpty { "auto" }

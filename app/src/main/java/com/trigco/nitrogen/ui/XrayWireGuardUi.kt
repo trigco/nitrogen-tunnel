@@ -204,6 +204,9 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
     var dnsRecord by mutableStateOf(
         profile.xrayDnsRecord.ifBlank { "auto" },
     )
+    var dnsUpstream by mutableStateOf(
+        profile.xrayDnsUpstream.ifBlank { "raw" },
+    )
     var sni by mutableStateOf(profile.xraySni)
     var wsHost by mutableStateOf(profile.xrayWsHost)
     var wsPath by mutableStateOf(profile.xrayWsPath)
@@ -512,6 +515,7 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
             },
             xrayDnsTransport = dnsTransport,
             xrayDnsRecord = dnsRecord,
+            xrayDnsUpstream = dnsUpstream,
             xraySni = sni.trim(),
             xrayWsHost = wsHost.trim(),
             xrayWsPath = wsPath.trim(),
@@ -1084,18 +1088,91 @@ private fun XwSectionLabel(text: String) {
     )
 }
 
+/**
+ * Grouped M3 section card: tonal icon disc + title + live
+ * summary header, fields inside one surfaceContainer card.
+ * The editor was one flat column of bare labels + plain
+ * fields ("still not modern", Md 2027-01-02); every section
+ * now reads as a grouped card like Settings/panel.
+ */
+@Composable
+internal fun XwGroup(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    summary: String = "",
+    content: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = colors.surfaceContainer,
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    color = colors.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = colors.onSecondaryContainer,
+                        modifier = Modifier.padding(9.dp).size(20.dp),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    NitrogenText(
+                        title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                    )
+                    if (summary.isNotBlank()) {
+                        NitrogenText(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            content()
+        }
+    }
+}
+
 @Composable
 private fun XwSwitchRow(
     label: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(48.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        onClick = { onChange(!checked) },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().height(56.dp),
     ) {
-        NitrogenText(label, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Row(
+            Modifier.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NitrogenText(
+                label,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
     }
 }
 
@@ -1247,7 +1324,11 @@ internal fun XwPillRows(
     }
 }
 
-/** Panel-like popup selector: tap row -> M3 bottom sheet list. */
+/**
+ * Panel-like popup selector: tap row -> M3 bottom sheet with
+ * grouped segmented option rows. Every editor choice uses
+ * this (Md: popup sheet, not pills — panel-like, less space).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun XwSheetSelect(
@@ -1263,44 +1344,115 @@ internal fun XwSheetSelect(
         onClick = { open = true },
         shape = RoundedCornerShape(16.dp),
         color = colors.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth().height(56.dp),
+        modifier = Modifier.fillMaxWidth().height(60.dp),
     ) {
         Row(
-            Modifier.padding(horizontal = 16.dp),
+            Modifier.padding(start = 16.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                NitrogenText(title, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                NitrogenText(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                NitrogenText(
+                    title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                NitrogenText(
+                    label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            NitrogenText("\u25BE", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
+            Surface(
+                color = colors.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(
+                    NitrogenIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = colors.onSecondaryContainer,
+                    modifier = Modifier.padding(6.dp).size(20.dp),
+                )
+            }
         }
     }
     if (open) {
-        ModalBottomSheet(onDismissRequest = { open = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { open = false },
+            containerColor = colors.surfaceContainerLow,
+        ) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp).padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                NitrogenText(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(vertical = 8.dp))
-                options.forEach { (value, optLabel) ->
+                NitrogenText(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(
+                        start = 4.dp, top = 4.dp, bottom = 10.dp,
+                    ),
+                )
+                options.forEachIndexed { index, (value, optLabel) ->
                     val isSel = value == selected
+                    val shape = when {
+                        options.size == 1 ->
+                            RoundedCornerShape(20.dp)
+                        index == 0 -> RoundedCornerShape(
+                            topStart = 20.dp, topEnd = 20.dp,
+                            bottomStart = 6.dp, bottomEnd = 6.dp,
+                        )
+                        index == options.lastIndex ->
+                            RoundedCornerShape(
+                                topStart = 6.dp, topEnd = 6.dp,
+                                bottomStart = 20.dp,
+                                bottomEnd = 20.dp,
+                            )
+                        else -> RoundedCornerShape(6.dp)
+                    }
                     Surface(
                         onClick = { onPick(value); open = false },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSel) colors.secondaryContainer else colors.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                        shape = shape,
+                        color = if (isSel) {
+                            colors.secondaryContainer
+                        } else {
+                            colors.surfaceContainer
+                        },
+                        contentColor = if (isSel) {
+                            colors.onSecondaryContainer
+                        } else {
+                            colors.onSurface
+                        },
+                        modifier = Modifier.fillMaxWidth().height(54.dp)
                             .semantics { this.selected = isSel },
                     ) {
                         Row(
                             Modifier.padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment =
+                                Alignment.CenterVertically,
                         ) {
-                            NitrogenText(optLabel, modifier = Modifier.weight(1f),
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium)
-                            if (isSel) Icon(NitrogenIcons.Check, null, Modifier.size(20.dp))
+                            NitrogenText(
+                                optLabel,
+                                modifier = Modifier.weight(1f),
+                                fontWeight = if (isSel) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Medium
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isSel) {
+                                Icon(
+                                    NitrogenIcons.Check, null,
+                                    Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1369,6 +1521,7 @@ fun XrayFormFields(
         if (!locked) {
             XrayManualFields(form)
         }
+        XwGroup("Combination & proxy", NitrogenIcons.Split) {
         XwSheetSelect("Combination", XRAY_COMBO_PRESETS, form.combo) {
             form.combo = it
         }
@@ -1414,6 +1567,7 @@ fun XrayFormFields(
                     "101/200 accepted.",
             )
         }
+        }
         // DNS underlay popup (panel style, not pills/switch):
         // direct = no DNS tunnel; nitrogen/dnstt turn the
         // tunnel on with that engine. Locked profiles keep
@@ -1424,6 +1578,7 @@ fun XrayFormFields(
         } else {
             form.dnsEngine.ifBlank { "nitrogen" }
         }
+        XwGroup("DNS underlay", NitrogenIcons.Router) {
         XwSheetSelect("DNS underlay", XRAY_DNS_UNDERLAYS, underlay) {
             if (it == "direct") {
                 form.overDns = false
@@ -1463,6 +1618,16 @@ fun XrayFormFields(
                 placeholder = "Auto",
                 supporting = "Blank = auto resolver",
             )
+            if (underlay == "dnstt") {
+                XwSheetSelect(
+                    "SlowDNS upstream",
+                    listOf(
+                        "raw" to "Xray server (provider account)",
+                        "socks5" to "SOCKS5 (own server)",
+                    ),
+                    form.dnsUpstream,
+                ) { form.dnsUpstream = it }
+            }
             XwSheetSelect(
                 "Resolver transport",
                 XRAY_DNS_TRANSPORTS,
@@ -1508,15 +1673,17 @@ fun XrayFormFields(
                 ) { form.dnsRecord = it }
             }
         }
+        }
         // SNI/Host/Path live in the manual form above (one
         // state); locked profiles keep them editable here.
-        XwSectionLabel(
+        XwGroup(
             if (locked) {
                 "Overrides (optional)"
             } else {
                 "Certificate & network (optional)"
             },
-        )
+            NitrogenIcons.Shield,
+        ) {
         if (locked) {
             XwField(form.sni, { form.sni = it }, "SNI")
             XwField(
@@ -1564,6 +1731,7 @@ fun XrayFormFields(
                 "MTU", Modifier.weight(1f),
                 KeyboardType.Number,
             )
+        }
         }
     }
 }
@@ -1856,6 +2024,12 @@ private fun XrayManualFields(form: XrayForm) {
         block(); form.onManualChange()
     }
     val errors = form.fieldErrors()
+    XwGroup(
+        "Protocol", NitrogenIcons.Bolt,
+        XRAY_PROTOCOLS.firstOrNull {
+            it.first == form.protocol
+        }?.second ?: form.protocol,
+    ) {
     XwSheetSelect(
         "Pro editor — preset",
         listOf("" to "Preset…") + XRAY_PRESETS,
@@ -1866,7 +2040,8 @@ private fun XrayManualFields(form: XrayForm) {
     XwSheetSelect("Protocol", XRAY_PROTOCOLS, form.protocol) {
         form.onProtocolChange(it)
     }
-    XwSectionLabel("Server")
+    }
+    XwGroup("Server", NitrogenIcons.Globe) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         XwField(
             form.address, { v -> edit { form.address = v } },
@@ -1885,7 +2060,8 @@ private fun XrayManualFields(form: XrayForm) {
             error = errors["port"],
         )
     }
-    XwSectionLabel("Credential")
+    }
+    XwGroup("Credential", NitrogenIcons.Lock) {
     if (XrayConfig.isProxyProtocol(form.protocol)) {
         XwField(
             form.username, { v -> edit { form.username = v } },
@@ -1913,19 +2089,21 @@ private fun XrayManualFields(form: XrayForm) {
     }
     when (form.protocol) {
         "shadowsocks" -> {
-            XwSectionLabel("Method")
-            XwPillRows(
-                SS_METHODS, form.method, 2,
-            ) { v -> edit { form.method = v } }
-            XwField(
-                form.method, { v -> edit { form.method = v } },
-                "Method (custom)",
-            )
+            XwSheetSelect("Method", SS_METHODS, form.method) { v ->
+                edit { form.method = v }
+            }
+            if (SS_METHODS.none { it.first == form.method }) {
+                XwField(
+                    form.method, { v -> edit { form.method = v } },
+                    "Method (custom)",
+                )
+            }
         }
         "vmess" -> {
-            XwSectionLabel("Cipher")
-            XwPillRows(
-                VMESS_CIPHERS.map { it to it }, form.method, 3,
+            XwSheetSelect(
+                "Cipher",
+                VMESS_CIPHERS.map { it to it },
+                form.method,
             ) { v -> edit { form.method = v } }
         }
         "vless" -> {
@@ -1935,25 +2113,23 @@ private fun XrayManualFields(form: XrayForm) {
                 "Encryption", placeholder = "none",
             )
             if (form.transport == "tcp") {
-                XwSectionLabel("Flow")
-                XwPillRows(XRAY_FLOWS, form.flow, 3) { v ->
+                XwSheetSelect("Flow", XRAY_FLOWS, form.flow) { v ->
                     edit { form.flow = v }
                 }
             }
         }
         "trojan" -> {
             if (form.transport == "tcp") {
-                XwSectionLabel("Flow")
-                XwPillRows(XRAY_FLOWS, form.flow, 3) { v ->
+                XwSheetSelect("Flow", XRAY_FLOWS, form.flow) { v ->
                     edit { form.flow = v }
                 }
             }
         }
         "hysteria" -> {
-            XwSectionLabel("Obfs")
-            XwPillRows(
+            XwSheetSelect(
+                "Obfs",
                 listOf("" to "None", "salamander" to "Salamander"),
-                form.obfs, 2,
+                form.obfs,
             ) { v -> edit { form.obfs = v } }
             if (form.obfs == "salamander") {
                 SecretTextField(
@@ -1972,8 +2148,8 @@ private fun XrayManualFields(form: XrayForm) {
     if (XrayConfig.isProxyProtocol(form.protocol) &&
         form.protocol != "socks4"
     ) {
-        XwSectionLabel("Proxy TLS")
-        XwPillRows(
+        XwSheetSelect(
+            "Proxy TLS",
             listOf(
                 "none" to "None",
                 "tls" to if (form.protocol == "http") {
@@ -1982,9 +2158,15 @@ private fun XrayManualFields(form: XrayForm) {
                     "TLS"
                 },
             ),
-            form.security, 2,
+            form.security,
         ) { v -> edit { form.security = v } }
     }
+    }
+    XwGroup(
+        "Transport & security", NitrogenIcons.Swap,
+        listOf(form.transport, form.security)
+            .filter { it.isNotBlank() }.joinToString(" · "),
+    ) {
     if (form.protocol != "hysteria" &&
         !XrayConfig.isProxyProtocol(form.protocol)
     ) {
@@ -2015,14 +2197,14 @@ private fun XrayManualFields(form: XrayForm) {
                         "{\"xmux\": {\"maxConcurrency\": 4}}",
                         "Optional raw extra object.",
                     )
-                    XwSectionLabel("XHTTP mode")
-                    XwPillRows(
+                    XwSheetSelect(
+                        "XHTTP mode",
                         listOf(
                             "" to "Auto", "packet-up" to "Packet-up",
                             "stream-up" to "Stream-up",
                             "stream-one" to "Stream-one",
                         ),
-                        form.mode, 2,
+                        form.mode,
                     ) { v -> edit { form.mode = v } }
                 }
             }
@@ -2036,17 +2218,17 @@ private fun XrayManualFields(form: XrayForm) {
                     form.wsHost, { v -> edit { form.wsHost = v } },
                     "Authority (host)",
                 )
-                XwSectionLabel("gRPC mode")
-                XwPillRows(
+                XwSheetSelect(
+                    "gRPC mode",
                     listOf("" to "Gun", "multi" to "Multi"),
-                    form.mode, 2,
+                    form.mode,
                 ) { v -> edit { form.mode = v } }
             }
             "tcp" -> {
-                XwSectionLabel("TCP header")
-                XwPillRows(
+                XwSheetSelect(
+                    "TCP header",
                     listOf("" to "None", "http" to "HTTP"),
-                    form.headerType, 2,
+                    form.headerType,
                 ) { v -> edit { form.headerType = v } }
                 if (form.headerType == "http") {
                     XwField(
@@ -2062,8 +2244,8 @@ private fun XrayManualFields(form: XrayForm) {
                 }
             }
             "kcp" -> {
-                XwSectionLabel("mKCP header")
-                XwPillRows(
+                XwSheetSelect(
+                    "mKCP header",
                     listOf(
                         "" to "None", "srtp" to "SRTP",
                         "utp" to "uTP",
@@ -2071,7 +2253,7 @@ private fun XrayManualFields(form: XrayForm) {
                         "dtls" to "DTLS",
                         "wireguard" to "WireGuard",
                     ),
-                    form.headerType, 3,
+                    form.headerType,
                 ) { v -> edit { form.headerType = v } }
                 XwField(
                     form.seed, { v -> edit { form.seed = v } },
@@ -2093,10 +2275,9 @@ private fun XrayManualFields(form: XrayForm) {
             form.alpn, { v -> edit { form.alpn = v } },
             "ALPN", placeholder = "h2,http/1.1",
         )
-        XwSectionLabel("Fingerprint")
-        XwPillRows(XRAY_FINGERPRINTS, form.fingerprint, 3) { v ->
-            edit { form.fingerprint = v }
-        }
+        XwSheetSelect(
+            "Fingerprint", XRAY_FINGERPRINTS, form.fingerprint,
+        ) { v -> edit { form.fingerprint = v } }
         if (form.security == "tls" ||
             form.protocol == "hysteria"
         ) {
@@ -2109,7 +2290,6 @@ private fun XrayManualFields(form: XrayForm) {
         }
     }
     if (form.security == "reality") {
-        XwSectionLabel("Reality")
         XwField(
             form.publicKey, { v -> edit { form.publicKey = v } },
             "Public key", error = errors["publicKey"],
@@ -2127,8 +2307,9 @@ private fun XrayManualFields(form: XrayForm) {
             )
         }
     }
+    }
     if (form.protocol != "socks4") {
-    XwSectionLabel("Advanced")
+    XwGroup("Advanced", NitrogenIcons.Tune) {
     if (form.transport in setOf(
             "tcp", "ws", "xhttp", "httpupgrade",
         )
@@ -2159,6 +2340,7 @@ private fun XrayManualFields(form: XrayForm) {
             "Mux concurrency (blank = 8)",
             keyboard = KeyboardType.Number,
         )
+    }
     }
     }
     var showJson by remember { mutableStateOf(false) }
