@@ -827,17 +827,35 @@ object DefaultServers {
     private val fetchLock = Any()
     @Volatile private var lastFetchAtMs = 0L
     @Volatile private var lastFetchResult: DefaultServerList? = null
+    @Volatile private var lastFetchFailAtMs = 0L
+    @Volatile private var lastFetchError: Exception? = null
 
     fun fetch(context: Context): DefaultServerList =
         synchronized(fetchLock) {
             val now = System.currentTimeMillis()
             val recent = lastFetchResult
-            if (recent != null && now - lastFetchAtMs < 3_000) {
+            if (recent != null && now - lastFetchAtMs < 30_000) {
                 recent
+            } else if (lastFetchError != null &&
+                now - lastFetchFailAtMs < 10_000
+            ) {
+                // Coalesce queued callers after a failure:
+                // one dead network must not stack serial
+                // full-timeout attempts.
+                throw lastFetchError!!
             } else {
-                fetchLocked(context).also {
-                    lastFetchResult = it
-                    lastFetchAtMs = System.currentTimeMillis()
+                try {
+                    fetchLocked(context).also {
+                        lastFetchResult = it
+                        lastFetchAtMs =
+                            System.currentTimeMillis()
+                        lastFetchError = null
+                    }
+                } catch (e: Exception) {
+                    lastFetchError = e
+                    lastFetchFailAtMs =
+                        System.currentTimeMillis()
+                    throw e
                 }
             }
         }
@@ -854,8 +872,8 @@ object DefaultServers {
         val sig = hmacHex(hwid, ts)
         val conn = URL(MANIFEST_URL).openConnection()
             as HttpURLConnection
-        conn.connectTimeout = 12_000
-        conn.readTimeout = 20_000
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 15_000
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("User-Agent", "NitrogenTunnel")
@@ -2429,6 +2447,34 @@ object DefaultServers {
      * fully silent host instead of the old 3x2.5s, median of
      * up to 3 samples so the shown value is stable.
      */
+    /**
+     * WireGuard host ping: WG silently drops non-handshake
+     * UDP, so like the silent-UDP OpenVPN fallback this is a
+     * TCP/443 host-RTT probe (refusal counts). Endpoint is
+     * probed internally, never shown or logged.
+     */
+    fun pingWireGuardMs(
+        profile: DefaultWireGuardProfile,
+    ): Int {
+        val ep = profile.endpoint.trim()
+        val host = when {
+            ep.startsWith("[") ->
+                ep.substringAfter("[").substringBefore("]")
+            else -> ep.substringBeforeLast(":")
+        }.trim()
+        if (host.isBlank()) return -1
+        val address = try {
+            val all = InetAddress.getAllByName(host)
+            all.firstOrNull { it is Inet4Address }
+                ?: all.firstOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: return -1
+        return median(
+            tcpSamples(address, 443, countRefusal = true),
+        )
+    }
+
     fun pingMs(server: DefaultServer): Int {
         val address = try {
             val all = InetAddress.getAllByName(server.host)

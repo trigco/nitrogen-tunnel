@@ -214,6 +214,64 @@ fun DefaultServersScreen(
     }
 
     var pingJob by remember { mutableStateOf<Job?>(null) }
+    val wgPings = remember {
+        mutableStateMapOf<String, Int>().apply {
+            prefs.getString("wgPings", "")!!.split(",")
+                .forEach { kv ->
+                    val parts = kv.split(":")
+                    if (parts.size == 2) {
+                        parts[1].toIntOrNull()?.let {
+                            put(parts[0], it)
+                        }
+                    }
+                }
+        }
+    }
+    var wgPingJob by remember { mutableStateOf<Job?>(null) }
+    var lastWgSweepAt by remember { mutableStateOf(0L) }
+    fun pingWireGuard(
+        profiles: List<com.trigco.nitrogen.data
+            .DefaultWireGuardProfile>,
+        force: Boolean = false,
+    ) {
+        if (profiles.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        if (!force && nowMs - lastWgSweepAt < 90_000) return
+        lastWgSweepAt = nowMs
+        wgPingJob?.cancel()
+        val groups = profiles.groupBy {
+            "${it.country}|${it.city}"
+        }.values.sortedBy { group ->
+            if (group.any { wgPings[it.id] == null }) 0 else 1
+        }
+        wgPingJob = scope.launch {
+            val gate = Semaphore(40)
+            coroutineScope {
+                groups.map { group ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            val ms = DefaultServers
+                                .pingWireGuardMs(group.first())
+                            withContext(Dispatchers.Main) {
+                                group.forEach { wg ->
+                                    val old = wgPings[wg.id]
+                                    if (ms > 0 || old == null) {
+                                        wgPings[wg.id] = ms
+                                    }
+                                }
+                                prefs.edit().putString(
+                                    "wgPings",
+                                    wgPings.entries.joinToString(",") {
+                                        "${it.key}:${it.value}"
+                                    },
+                                ).apply()
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
     // Last sweep identity: the cached-list sweep, the fresh
     // list landing seconds later, and a connect-time refetch
     // must not each cancel and restart the sweep from the
@@ -541,7 +599,12 @@ fun DefaultServersScreen(
                                         )
                                     } else {
                                         "${it.servers.size} servers · " +
-                                            "${it.servers.map { s -> s.country }.distinct().size} countries"
+                                            "${it.servers.map { s -> s.country }.distinct().size} countries" +
+                                            if (refreshing) {
+                                                " · Updating…"
+                                            } else {
+                                                ""
+                                            }
                                     }
                                 } ?: when (effectiveTab) {
                                     1 -> "Loading DNS servers…"
@@ -559,6 +622,10 @@ fun DefaultServersScreen(
                             onClick = {
                                 list?.let {
                                     pingAll(it.servers, force = true)
+                                    pingWireGuard(
+                                        it.wireguardProfiles,
+                                        force = true,
+                                    )
                                 }
                             },
                         ) {
@@ -578,6 +645,13 @@ fun DefaultServersScreen(
                                 }.coerceAtLeast(0),
                             onSelect = {
                                 tab = serverTabs[it].first
+                                if (tab == 4) {
+                                    list?.let { l ->
+                                        pingWireGuard(
+                                            l.wireguardProfiles,
+                                        )
+                                    }
+                                }
                             },
                             icons = serverTabs.map { it.third },
                         )
@@ -863,13 +937,29 @@ fun DefaultServersScreen(
                                             cities = servers
                                                 .map { it.city }
                                                 .distinct().size,
-                                            ping = null,
+                                            ping = servers
+                                                .mapNotNull {
+                                                    wgPings[it.id]
+                                                }
+                                                .filter { it > 0 }
+                                                .minOrNull()
+                                                ?: if (servers.all {
+                                                    wgPings[it.id] !=
+                                                        null
+                                                }) -1 else null,
                                             protocol = "UDP",
                                             expanded = isOpen,
                                             single =
                                                 servers.size == 1,
                                             onClick = {
-                                                val wg = servers[0]
+                                                val wg = servers
+                                                    .minByOrNull {
+                                                        wgPings[it.id]
+                                                            ?.takeIf {
+                                                                p -> p > 0
+                                                            }
+                                                            ?: Int.MAX_VALUE
+                                                    } ?: servers[0]
                                                 ensureFreshThen { fresh ->
                                                     fresh
                                                         .wireguardProfiles
@@ -937,6 +1027,9 @@ fun DefaultServersScreen(
                                                         subtitle =
                                                             wg.description,
                                                         protocol = "UDP",
+                                                        ping =
+                                                            wgPings[wg.id],
+                                                        showPing = true,
                                                         first = false,
                                                         last = idx ==
                                                             shown.lastIndex &&
@@ -2113,7 +2206,11 @@ private fun ServerRow(
             Column(Modifier.weight(1f)) {
                 NitrogenText(
                     if (cityOnly && server.city.isNotBlank()) {
-                        server.city
+                        if (server.city.all { it.isDigit() }) {
+                            "Free " + server.city
+                        } else {
+                            server.city
+                        }
                     } else {
                         server.displayName
                     },
@@ -2208,6 +2305,9 @@ private fun CountryHeader(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     PingText(ping, protocol)
                 }
@@ -2432,6 +2532,8 @@ private fun LockedProfileRow(
     name: String,
     subtitle: String,
     protocol: String? = null,
+    ping: Int? = null,
+    showPing: Boolean = false,
     first: Boolean,
     last: Boolean,
     onClick: () -> Unit,
@@ -2472,18 +2574,25 @@ private fun LockedProfileRow(
                     horizontalArrangement =
                         Arrangement.spacedBy(8.dp),
                 ) {
-                    if (subtitle.isNotBlank()) {
-                        NitrogenText(
-                            subtitle,
-                            style = MaterialTheme
-                                .typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (!protocol.isNullOrBlank()) {
-                        ProtoTag(protocol)
+                    if (showPing) {
+                        PingText(ping, protocol)
+                    } else {
+                        if (subtitle.isNotBlank()) {
+                            NitrogenText(
+                                subtitle,
+                                style = MaterialTheme
+                                    .typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(
+                                    1f, fill = false,
+                                ),
+                            )
+                        }
+                        if (!protocol.isNullOrBlank()) {
+                            ProtoTag(protocol)
+                        }
                     }
                 }
             }
