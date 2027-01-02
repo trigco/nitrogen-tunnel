@@ -1635,7 +1635,7 @@ fun NitrogenApp(
         val options = session.options
         val ok = viewModel.createDefaultServerProfile(
             name = "Auto · ${server.displayName}",
-            config = server.config,
+            config = server.effectiveConfig,
             mode = options.mode,
             username = session.serverList.username,
             altUsername = session.serverList.altUsername,
@@ -2311,7 +2311,7 @@ fun NitrogenApp(
                 autoSession = null
                 val ok = viewModel.createDefaultServerProfile(
                     name = server.displayName,
-                    config = server.config,
+                    config = server.effectiveConfig,
                     mode = options.mode,
                     username = serverList.username,
                     altUsername = serverList.altUsername,
@@ -2352,7 +2352,7 @@ fun NitrogenApp(
                                 val ok2 = viewModel
                                     .createDefaultServerProfile(
                                         name = sibling.displayName,
-                                        config = sibling.config,
+                                        config = sibling.effectiveConfig,
                                         mode = options.mode,
                                         username = serverList.username,
                                         altUsername = serverList.altUsername,
@@ -4879,13 +4879,21 @@ private fun HomeScreen(
                                         profile = profile,
                                         size = 40.dp,
                                     )
-                                } else if (profile.serverProfileId ==
-                                    "default-ovpn"
+                                } else if (profile
+                                        .isDefaultEphemeral
                                 ) {
-                                    // Legacy cache without a
-                                    // stored flag icon.
+                                    // Every default engine
+                                    // (OpenVPN/WireGuard/SSH/
+                                    // Xray/DNS): flag fills
+                                    // the disc, resolved from
+                                    // the profile name country
+                                    // when no flag icon was
+                                    // stored (Md 2027-01-02:
+                                    // flag in list, shield on
+                                    // disc).
                                     PremiumFlag(
                                         country = profile.name
+                                            .removePrefix("Auto · ")
                                             .substringBefore(" ·"),
                                         size = 40.dp,
                                     )
@@ -4955,28 +4963,27 @@ private fun HomeScreen(
                                         if (profile.serverProfileId ==
                                             "default-ovpn"
                                         ) {
-                                            "Default server · tap to change"
+                                            "OpenVPN · tap to change"
                                         } else if (
                                             profile.serverProfileId ==
                                             "default-dns"
                                         ) {
-                                            "Default DNS · tap to change"
+                                            "DNS · tap to change"
                                         } else if (
                                             profile.serverProfileId ==
                                             "default-ssh"
                                         ) {
-                                            "Default SSH · tap to change"
+                                            "SSH · tap to change"
                                         } else if (
                                             profile.serverProfileId ==
                                             "default-xray"
                                         ) {
-                                            "Default Xray · tap to change"
+                                            "Xray · tap to change"
                                         } else if (
                                             profile.serverProfileId ==
                                             "default-wireguard"
                                         ) {
-                                            "Default WireGuard · " +
-                                                "tap to change"
+                                            "WireGuard · tap to change"
                                         } else if (profile.isVpnEngine) {
                                             "My ${profile.typeLabel} " +
                                                 "profile · tap to change"

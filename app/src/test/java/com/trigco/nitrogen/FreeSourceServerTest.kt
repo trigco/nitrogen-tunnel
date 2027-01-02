@@ -4,7 +4,6 @@ import com.trigco.nitrogen.data.AutoPoolConfig
 import com.trigco.nitrogen.data.DefaultServer
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.DefaultServers
-import com.trigco.nitrogen.ui.ServerSourceFilter
 import com.trigco.nitrogen.ui.matches
 import org.json.JSONArray
 import org.json.JSONObject
@@ -122,15 +121,12 @@ class FreeSourceServerTest {
         assertTrue(byId.getValue("vb-ca-1").isVpnBook)
         assertTrue(byId.getValue("vb-ca-1").isFreeSource)
         assertFalse(byId.getValue("vb-ca-1").isVpnGate)
+        // Source names/codes never reach app-visible labels.
+        assertEquals("1", byId.getValue("vg-jp-1").city)
         assertEquals(
-            "VPN Gate · Free",
-            byId.getValue("vg-jp-1").freeSourceBadge,
+            "free public server · operator logs kept 2 weeks",
+            byId.getValue("vg-jp-1").description,
         )
-        assertEquals(
-            "VPNBook · Free",
-            byId.getValue("vb-ca-1").freeSourceBadge,
-        )
-        assertEquals(null, byId.getValue("panel-jp").freeSourceBadge)
         assertEquals(2, list.counts.vpnGate)
         assertEquals(1, list.counts.vpnBook)
         assertEquals(5, list.counts.servers)
@@ -158,7 +154,7 @@ class FreeSourceServerTest {
         assertFalse(byId.getValue("panel-jp").isVpnGate)
         assertFalse(byId.getValue("panel-de").isVpnGate)
         assertEquals(
-            "VPN Gate free public server · " +
+            "free public server · " +
                 "operator logs kept 2 weeks",
             byId.getValue("vg-jp-1").description,
         )
@@ -167,58 +163,64 @@ class FreeSourceServerTest {
     }
 
     @Test
-    fun searchMatchesSourceTermsOnlyForVpnGate() {
+    fun searchMatchesCountryCityOnly() {
         val list = DefaultServers.parseRoot(payload())
         val byId = list.servers.associateBy { it.id }
         val vg = byId.getValue("vg-jp-1")
         val panel = byId.getValue("panel-jp")
+        assertTrue(matches(vg, "japan"))
+        assertTrue(matches(panel, "japan"))
+        assertTrue(matches(panel, "tokyo"))
         for (q in listOf(
-            "vpn gate", "vpngate", "free", "japan free",
-            "vpn gate japan", "Japan",
+            "vpn gate", "vpngate", "vpnbook", "proton",
+            "free",
         )) {
-            assertTrue("vg should match '$q'", matches(vg, q))
-        }
-        for (q in listOf("vpn gate", "vpngate", "free")) {
+            assertFalse("vg must not match '$q'", matches(vg, q))
             assertFalse(
                 "panel must not match '$q'",
                 matches(panel, q),
             )
         }
-        assertTrue(matches(panel, "japan"))
-        assertTrue(matches(panel, "tokyo"))
-        val vb = byId.getValue("vb-ca-1")
-        for (q in listOf(
-            "vpnbook", "vpn book", "free", "canada free",
-        )) {
-            assertTrue("vb should match '$q'", matches(vb, q))
-        }
-        assertFalse(matches(vb, "vpngate"))
-        assertFalse(matches(vg, "vpnbook"))
-        assertFalse(matches(panel, "vpnbook"))
     }
 
     @Test
-    fun sourceFilterAccepts() {
-        val list = DefaultServers.parseRoot(payload())
-        val byId = list.servers.associateBy { it.id }
-        val vg = byId.getValue("vg-jp-1")
-        val panel = byId.getValue("panel-jp")
-        assertTrue(ServerSourceFilter.ALL.accepts(vg))
-        assertTrue(ServerSourceFilter.ALL.accepts(panel))
-        assertTrue(ServerSourceFilter.DEFAULT.accepts(panel))
-        assertFalse(ServerSourceFilter.DEFAULT.accepts(vg))
-        assertTrue(ServerSourceFilter.VPN_GATE.accepts(vg))
-        assertFalse(ServerSourceFilter.VPN_GATE.accepts(panel))
-        val vb = byId.getValue("vb-ca-1")
-        assertTrue(ServerSourceFilter.ALL.accepts(vb))
-        assertFalse(ServerSourceFilter.DEFAULT.accepts(vb))
-        assertTrue(ServerSourceFilter.VPN_BOOK.accepts(vb))
-        assertFalse(ServerSourceFilter.VPN_BOOK.accepts(vg))
-        assertFalse(ServerSourceFilter.VPN_GATE.accepts(vb))
-        assertTrue(ServerSourceFilter.VPN_BOOK.isFreeSourceView)
-        assertTrue(ServerSourceFilter.VPN_GATE.isFreeSourceView)
-        assertFalse(ServerSourceFilter.ALL.isFreeSourceView)
-        assertFalse(ServerSourceFilter.DEFAULT.isFreeSourceView)
+    fun templateRowSynthesisesConfig() {
+        val root = JSONObject().put(
+            "servers",
+            JSONArray().put(
+                JSONObject()
+                    .put("id", "p-au-1")
+                    .put("country", "Australia")
+                    .put("city", "Adelaide · Proton AU#109")
+                    .put("proto", "udp")
+                    .put("host", "au-109.example.test")
+                    .put("port", 1194)
+                    .put("config", "")
+                    .put("template", "proton")
+                    .put("source", "proton")
+                    .put("cred", "none"),
+            ),
+        )
+        val server = DefaultServers.parseRoot(root)
+            .servers.single()
+        assertEquals("Adelaide", server.city)
+        assertEquals(
+            "Australia · Adelaide", server.displayName,
+        )
+        assertTrue(
+            server.effectiveConfig
+                .contains("remote au-109.example.test 1194"),
+        )
+        assertTrue(
+            server.effectiveConfig.contains("<tls-crypt>"),
+        )
+        val restored = DefaultServers.parseRoot(
+            DefaultServers.cacheJson(
+                DefaultServers.parseRoot(root),
+            ),
+        ).servers.single()
+        assertEquals("proton", restored.template)
+        assertTrue(restored.effectiveConfig.isNotBlank())
     }
 
     private fun server(

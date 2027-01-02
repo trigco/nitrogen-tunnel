@@ -72,7 +72,17 @@ data class DefaultServer(
      *  Auto pool). Absent on older payloads/caches reads as
      *  "panel". */
     val source: String = "panel",
+    /** Config template ("proton"): config is synthesised
+     *  from [host] at connect, so 1,007 Plus rows stay a
+     *  small payload instead of 3 MB of repeated CA/key. */
+    val template: String = "",
 ) {
+    val effectiveConfig: String
+        get() = if (config.isNotBlank()) config
+            else if (template == "proton" && host.isNotBlank())
+                ProtonTemplate.ovpnConfig(host, proto)
+            else config
+
     val isVpnGate: Boolean
         get() = source.equals("vpngate", ignoreCase = true)
 
@@ -83,16 +93,9 @@ data class DefaultServer(
     val isFreeSource: Boolean
         get() = isVpnGate || isVpnBook
 
-    /** Row badge for free sources; null for panel rows. */
-    val freeSourceBadge: String?
-        get() = when {
-            isVpnGate -> "VPN Gate · Free"
-            isVpnBook -> "VPNBook · Free"
-            else -> null
-        }
-
     val displayName: String
-        get() = if (city.isBlank()) country else "$country · $city"
+        get() = if (city.isBlank() || city == country) country
+            else "$country · $city"
     val isTcp: Boolean get() = proto.equals("tcp", true)
 
     /** Resolved flag code: panel flag > icon flag:XX >
@@ -990,6 +993,7 @@ object DefaultServers {
                 .put("sni", s.sni).put("payload", s.payload)
                 .put("flag", s.flag).put("icon", s.icon)
                 .put("cred", s.cred)
+                .put("template", s.template)
                 .put("source", s.source)
                 .put("username", s.username)
                 .put("password", s.password)
@@ -1195,6 +1199,39 @@ object DefaultServers {
         return root
     }
 
+    /**
+     * App-visible label scrub (Md 2027-01-02): source names
+     * and provider server codes never show in the app, even
+     * from an older cached payload. Country + city only.
+     */
+    internal fun cleanServerLabel(raw: String): String = raw
+        .replace(
+            Regex(
+                "\\s*·\\s*Proton\\s+[A-Z]{2}[A-Z0-9-]*#\\d+",
+                RegexOption.IGNORE_CASE,
+            ), "",
+        )
+        .replace(
+            Regex("\\bProton VPN\\b\\s*·?\\s*",
+                RegexOption.IGNORE_CASE), "",
+        )
+        .replace(
+            Regex("\\bVPN ?Gate\\b\\s*",
+                RegexOption.IGNORE_CASE), "",
+        )
+        .replace(
+            Regex("\\bVPNBook\\b\\s*",
+                RegexOption.IGNORE_CASE), "",
+        )
+        .replace(
+            Regex(
+                "^Free\\s+(\\d+)(\\s*·\\s*(TCP|UDP)\\s*\\d+)?$",
+                RegexOption.IGNORE_CASE,
+            ), "$1",
+        )
+        .replace(Regex("\\s{2,}"), " ").trim()
+        .trimEnd('·', '-', ' ')
+
     internal fun parseRoot(root: JSONObject): DefaultServerList {
         val arr = root.optJSONArray("servers") ?: JSONArray()
         val servers = ArrayList<DefaultServer>(arr.length())
@@ -1204,13 +1241,19 @@ object DefaultServers {
             val s = arr.optJSONObject(i) ?: continue
             val config = s.optString("config")
             val id = s.optString("id")
-            if (config.isBlank() || id.isBlank()) continue
+            val template = s.optString("template")
+                .trim().lowercase()
+            val hostLabel = s.optString("host")
+            if (id.isBlank() || (config.isBlank() &&
+                    !(template == "proton" &&
+                        hostLabel.isNotBlank()))) continue
             // Config is the dial truth: panel proto/host/port
             // are labels that can drift from the .ovpn (a
             // "tcp" label on a UDP config, or vice versa).
-            val parsedConfig = runCatching {
-                OpenVpnConfig.parse(config)
-            }.getOrNull()
+            val parsedConfig = if (config.isBlank()) null
+                else runCatching {
+                    OpenVpnConfig.parse(config)
+                }.getOrNull()
             val proto = parsedConfig?.proto
                 ?: normalizeProtoLabel(s.optString("proto"))
                     .ifEmpty { "udp" }
@@ -1219,7 +1262,7 @@ object DefaultServers {
                 country = s.optString("country")
                     .ifBlank { s.optString("city") }
                     .ifBlank { "Unknown" },
-                city = s.optString("city"),
+                city = cleanServerLabel(s.optString("city")),
                 proto = proto,
                 host = s.optString("host").ifBlank {
                     parsedConfig?.primary?.host.orEmpty()
@@ -1228,7 +1271,9 @@ object DefaultServers {
                     ?: parsedConfig?.primary?.port ?: 1194,
                 config = config,
                 autoPool = s.optBoolean("autoPool"),
-                description = s.optString("description"),
+                description = cleanServerLabel(
+                    s.optString("description"),
+                ),
                 sni = s.optString("sni"),
                 payload = s.optString("payload"),
                 proxyHost = s.optJSONObject("proxy")
@@ -1260,6 +1305,7 @@ object DefaultServers {
                 username = s.optString("username"),
                 source = s.optString("source", "panel")
                     .trim().lowercase().ifBlank { "panel" },
+                template = template,
                 password = s.optString("password"),
             )
         }
@@ -2326,8 +2372,12 @@ object DefaultServers {
             ) continue
             out += DefaultWireGuardProfile(
                 id = first("id").ifEmpty { "wg-$i" },
-                name = first("name", "title").ifEmpty { "WireGuard server" },
-                description = first("description", "desc", "subtitle"),
+                name = cleanServerLabel(
+                    first("name", "title"),
+                ).ifEmpty { "WireGuard server" },
+                description = cleanServerLabel(
+                    first("description", "desc", "subtitle"),
+                ),
                 icon = first("icon"),
                 config = config,
                 privateKey = privateKey,

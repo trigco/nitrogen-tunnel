@@ -214,6 +214,90 @@ val PROFILE_FLAG_COUNTRIES: Map<String, String> = mapOf(
     "UK" to "United Kingdom", "US" to "United States",
     "UY" to "Uruguay", "UZ" to "Uzbekistan", "VE" to "Venezuela",
     "VN" to "Vietnam",
+    "AO" to "Angola",
+    "AG" to "Antigua and Barbuda",
+    "BH" to "Bahrain",
+    "BB" to "Barbados",
+    "BJ" to "Benin",
+    "BW" to "Botswana",
+    "BF" to "Burkina Faso",
+    "BI" to "Burundi",
+    "CV" to "Cabo Verde",
+    "CM" to "Cameroon",
+    "CF" to "Central African Republic",
+    "TD" to "Chad",
+    "KM" to "Comoros",
+    "CG" to "Congo",
+    "CI" to "Cote d'Ivoire",
+    "CU" to "Cuba",
+    "CD" to "Democratic Republic of the Congo",
+    "DJ" to "Djibouti",
+    "DM" to "Dominica",
+    "DO" to "Dominican Republic",
+    "SV" to "El Salvador",
+    "GQ" to "Equatorial Guinea",
+    "ER" to "Eritrea",
+    "SZ" to "Eswatini",
+    "ET" to "Ethiopia",
+    "GA" to "Gabon",
+    "GM" to "Gambia",
+    "GD" to "Grenada",
+    "GN" to "Guinea",
+    "GW" to "Guinea-Bissau",
+    "GY" to "Guyana",
+    "HT" to "Haiti",
+    "HN" to "Honduras",
+    "JM" to "Jamaica",
+    "JO" to "Jordan",
+    "KE" to "Kenya",
+    "KI" to "Kiribati",
+    "XK" to "Kosovo",
+    "KW" to "Kuwait",
+    "KG" to "Kyrgyzstan",
+    "LB" to "Lebanon",
+    "LS" to "Lesotho",
+    "LR" to "Liberia",
+    "LY" to "Libya",
+    "MG" to "Madagascar",
+    "MW" to "Malawi",
+    "ML" to "Mali",
+    "MR" to "Mauritania",
+    "MU" to "Mauritius",
+    "MZ" to "Mozambique",
+    "NA" to "Namibia",
+    "NI" to "Nicaragua",
+    "NE" to "Niger",
+    "KP" to "North Korea",
+    "OM" to "Oman",
+    "PS" to "Palestine",
+    "PG" to "Papua New Guinea",
+    "RW" to "Rwanda",
+    "KN" to "Saint Kitts and Nevis",
+    "LC" to "Saint Lucia",
+    "VC" to "Saint Vincent and the Grenadines",
+    "WS" to "Samoa",
+    "ST" to "Sao Tome and Principe",
+    "SN" to "Senegal",
+    "SC" to "Seychelles",
+    "SL" to "Sierra Leone",
+    "SB" to "Solomon Islands",
+    "SO" to "Somalia",
+    "SS" to "South Sudan",
+    "SD" to "Sudan",
+    "SR" to "Suriname",
+    "SY" to "Syria",
+    "TJ" to "Tajikistan",
+    "TZ" to "Tanzania",
+    "TG" to "Togo",
+    "TO" to "Tonga",
+    "TT" to "Trinidad and Tobago",
+    "TN" to "Tunisia",
+    "TM" to "Turkmenistan",
+    "UG" to "Uganda",
+    "VU" to "Vanuatu",
+    "YE" to "Yemen",
+    "ZM" to "Zambia",
+    "ZW" to "Zimbabwe",
 )
 
 object ProfileIcons {
@@ -307,14 +391,14 @@ object ProfileIcons {
      * persisted is always a value [parse] understands.
      */
     fun sanitize(raw: String?): String = when (val spec = parse(raw)) {
-        is ProfileIconSpec.ShieldFlag ->
-            if (spec.countryName == "Bangladesh") {
-                PROFILE_ICON_DEFAULT
-            } else {
-                val code = PROFILE_FLAG_COUNTRIES.entries
-                    .firstOrNull { it.value == spec.countryName }?.key
-                if (code == null) PROFILE_ICON_DEFAULT else "flag:$code"
-            }
+        is ProfileIconSpec.ShieldFlag -> {
+            // Every country keeps flag:XX, Bangladesh too:
+            // collapsing BD to the default made the home disc
+            // show a shield instead of the flag (2027-01-02).
+            val code = PROFILE_FLAG_COUNTRIES.entries
+                .firstOrNull { it.value == spec.countryName }?.key
+            if (code == null) PROFILE_ICON_DEFAULT else "flag:$code"
+        }
         is ProfileIconSpec.Operator -> "operator:${spec.operator.id}"
         is ProfileIconSpec.Resolver -> "resolver:${spec.resolver.id}"
         is ProfileIconSpec.Record -> "record:${spec.record.type}"

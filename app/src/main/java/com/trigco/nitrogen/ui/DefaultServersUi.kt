@@ -111,35 +111,12 @@ internal fun matches(server: DefaultServer, rawQuery: String): Boolean {
     val q = rawQuery.trim().lowercase().replace("-", " ")
     if (q.isBlank()) return true
     val expanded = SEARCH_ALIASES[q] ?: SEARCH_ALIASES[q.replace(" ", "")] ?: q
-    // Free public servers also answer to their source name,
-    // so "vpn gate" / "vpngate" / "vpnbook" / "free" (and
-    // combos like "japan free") find them; panel rows never
-    // match those terms.
-    val sourceTerms = when {
-        server.isVpnGate -> " vpn gate vpngate free"
-        server.isVpnBook -> " vpn book vpnbook free"
-        else -> ""
-    }
-    val hay = (server.country + " " + server.city + sourceTerms)
-        .lowercase()
+    // Search is country + city only: source names are not
+    // shown in the app and do not match either (Md
+    // 2027-01-02).
+    val hay = (server.country + " " + server.city).lowercase()
     return expanded.split(" ").all { it in hay } ||
         q.replace(" ", "") in hay.replace(" ", "")
-}
-
-/** OpenVPN catalogue source filter (chips above the list). */
-internal enum class ServerSourceFilter {
-    ALL, DEFAULT, VPN_GATE, VPN_BOOK;
-
-    fun accepts(server: DefaultServer): Boolean = when (this) {
-        ALL -> true
-        DEFAULT -> !server.isFreeSource
-        VPN_GATE -> server.isVpnGate
-        VPN_BOOK -> server.isVpnBook
-    }
-
-    /** True for a single free-source view (Auto hidden). */
-    val isFreeSourceView: Boolean
-        get() = this == VPN_GATE || this == VPN_BOOK
 }
 
 /**
@@ -206,12 +183,12 @@ fun DefaultServersScreen(
     var subServerCount by remember { mutableStateOf(0) }
     var refreshFailed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    // OpenVPN source chips: All / Default / one per free
-    // source present (VPN Gate, VPNBook). Only shown once a
-    // free-source server is actually published.
-    var sourceFilter by remember {
-        mutableStateOf(ServerSourceFilter.ALL)
+    // Countries whose full server list is shown (default:
+    // first 40 rows, a country can hold hundreds).
+    var showAllCountries by remember {
+        mutableStateOf<Set<String>>(emptySet())
     }
+    var expandedWg by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf<String?>(null) }
     var sheetServer by remember { mutableStateOf<DefaultServer?>(null) }
     var showAutoSheet by remember { mutableStateOf(false) }
@@ -261,8 +238,14 @@ fun DefaultServersScreen(
         // One probe per endpoint (cities can share a host);
         // unmeasured/dead endpoints first so rows still on
         // "… ms" fill in before cached values refresh.
+        // One probe per city+proto, shared by its servers:
+        // all-Plus scope is 1,007 rows and probing every
+        // hostname would hammer the carrier; the city ping
+        // is the honest best-server signal for the header.
         val groups = servers
-            .groupBy { "${it.host}|${it.port}|${it.proto.lowercase()}" }
+            .groupBy {
+                "${it.country}|${it.city}|${it.proto.lowercase()}"
+            }
             .values
             .sortedBy { group ->
                 when {
@@ -829,8 +812,8 @@ fun DefaultServersScreen(
                         current.wireguardProfiles.filter {
                             query.isBlank() ||
                                 query.trim().lowercase() in
-                                (it.name + " " + it.description)
-                                    .lowercase()
+                                (it.country + " " + it.city +
+                                    " " + it.name).lowercase()
                         }
                     if (wgFiltered.isEmpty() &&
                         refreshing && query.isBlank()
@@ -851,31 +834,179 @@ fun DefaultServersScreen(
                             )
                         }
                     } else {
-                        items(
-                            wgFiltered,
-                            key = { "wg-" + it.id },
-                        ) { wg ->
-                            LockedProfileRow(
-                                icon = wg.icon,
-                                flagCountryName =
-                                    wg.flagCountryName,
-                                fallbackIcon = NitrogenIcons.Shield,
-                                name = wg.name,
-                                subtitle = listOf(
-                                    wg.description,
-                                    "WireGuard · UDP",
-                                ).filter { it.isNotBlank() }
-                                    .joinToString(" · "),
-                                first = wg == wgFiltered.first(),
-                                last = wg == wgFiltered.last(),
-                            ) {
-                                ensureFreshThen { fresh ->
-                                    fresh.wireguardProfiles
-                                        .firstOrNull { it.id == wg.id }
-                                        ?.let(onConnectWireGuard)
+                        // Grouped by country like OpenVPN:
+                        // country tap connects its first
+                        // (best-listed) server, chevron
+                        // expands for manual city pick.
+                        wgFiltered.groupBy {
+                            it.country.ifBlank {
+                                it.name.substringBefore(" ·")
+                            }
+                        }.toSortedMap()
+                            .forEach { (country, servers) ->
+                                item(key = "wg-c-" + country) {
+                                    val isOpen =
+                                        expandedWg == country ||
+                                            query.isNotBlank()
+                                    Column(
+                                        Modifier.animateItem(),
+                                        verticalArrangement =
+                                            Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        CountryHeader(
+                                            country = country,
+                                            flagCountry = servers
+                                                .firstNotNullOfOrNull {
+                                                    it.flagCountryName
+                                                },
+                                            count = servers.size,
+                                            cities = servers
+                                                .map { it.city }
+                                                .distinct().size,
+                                            ping = null,
+                                            protocol = "UDP",
+                                            expanded = isOpen,
+                                            single =
+                                                servers.size == 1,
+                                            onClick = {
+                                                val wg = servers[0]
+                                                ensureFreshThen { fresh ->
+                                                    fresh
+                                                        .wireguardProfiles
+                                                        .firstOrNull {
+                                                            it.id == wg.id
+                                                        }
+                                                        ?.let(
+                                                            onConnectWireGuard,
+                                                        )
+                                                }
+                                            },
+                                            onToggle = {
+                                                expandedWg =
+                                                    if (expandedWg ==
+                                                        country
+                                                    ) {
+                                                        null
+                                                    } else {
+                                                        country
+                                                    }
+                                            },
+                                        )
+                                        AnimatedVisibility(
+                                            visible = isOpen &&
+                                                servers.size > 1,
+                                            enter = expandVertically(
+                                                spring(
+                                                    dampingRatio = 0.85f,
+                                                    stiffness = 380f,
+                                                ),
+                                            ) + fadeIn(),
+                                            exit = shrinkVertically(
+                                                spring(
+                                                    dampingRatio = 0.9f,
+                                                    stiffness = 420f,
+                                                ),
+                                            ) + fadeOut(),
+                                        ) {
+                                            Column(
+                                                verticalArrangement =
+                                                    Arrangement
+                                                        .spacedBy(3.dp),
+                                            ) {
+                                                val shown = if (
+                                                    country in
+                                                        showAllCountries ||
+                                                    query.isNotBlank()
+                                                ) {
+                                                    servers
+                                                } else {
+                                                    servers.take(40)
+                                                }
+                                                shown.forEachIndexed { idx, wg ->
+                                                    LockedProfileRow(
+                                                        icon = wg.icon,
+                                                        flagCountryName =
+                                                            wg.flagCountryName,
+                                                        fallbackIcon =
+                                                            NitrogenIcons
+                                                                .Shield,
+                                                        name = wg.city
+                                                            .ifBlank {
+                                                                wg.name
+                                                            },
+                                                        subtitle =
+                                                            wg.description,
+                                                        protocol = "UDP",
+                                                        first = false,
+                                                        last = idx ==
+                                                            shown.lastIndex &&
+                                                            shown.size ==
+                                                            servers.size,
+                                                    ) {
+                                                        ensureFreshThen { fresh ->
+                                                            fresh
+                                                                .wireguardProfiles
+                                                                .firstOrNull {
+                                                                    it.id ==
+                                                                        wg.id
+                                                                }
+                                                                ?.let(
+                                                                    onConnectWireGuard,
+                                                                )
+                                                        }
+                                                    }
+                                                }
+                                                if (shown.size <
+                                                    servers.size
+                                                ) {
+                                                    Surface(
+                                                        onClick = {
+                                                            showAllCountries =
+                                                                showAllCountries +
+                                                                country
+                                                        },
+                                                        shape =
+                                                            RoundedCornerShape(
+                                                                topStart = 6.dp,
+                                                                topEnd = 6.dp,
+                                                                bottomStart = 20.dp,
+                                                                bottomEnd = 20.dp,
+                                                            ),
+                                                        color = colors
+                                                            .surfaceContainerLow,
+                                                        modifier =
+                                                            Modifier
+                                                                .fillMaxWidth(),
+                                                    ) {
+                                                        NitrogenText(
+                                                            "Show all " +
+                                                                "${servers.size} servers",
+                                                            style =
+                                                                MaterialTheme
+                                                                    .typography
+                                                                    .labelLarge,
+                                                            fontWeight =
+                                                                FontWeight
+                                                                    .Bold,
+                                                            color =
+                                                                colors.primary,
+                                                            modifier =
+                                                                Modifier
+                                                                    .padding(
+                                                                        horizontal = 14.dp,
+                                                                        vertical = 12.dp,
+                                                                    ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Spacer(
+                                            Modifier.height(9.dp),
+                                        )
+                                    }
                                 }
                             }
-                        }
                     }
                 }
                 effectiveTab == 2 -> {
@@ -1021,156 +1152,19 @@ fun DefaultServersScreen(
                     }
                 }
                 else -> {
-                    val vpnGateCount = current.servers
-                        .count { it.isVpnGate }
-                    val vpnBookCount = current.servers
-                        .count { it.isVpnBook }
-                    val freeCount = vpnGateCount + vpnBookCount
-                    // A refresh can unpublish a free source
-                    // while its chip is selected: fall back
-                    // to All instead of an empty catalogue.
-                    val activeFilter = when {
-                        freeCount == 0 ->
-                            ServerSourceFilter.ALL
-                        sourceFilter ==
-                            ServerSourceFilter.VPN_GATE &&
-                            vpnGateCount == 0 ->
-                            ServerSourceFilter.ALL
-                        sourceFilter ==
-                            ServerSourceFilter.VPN_BOOK &&
-                            vpnBookCount == 0 ->
-                            ServerSourceFilter.ALL
-                        else -> sourceFilter
-                    }
                     val filtered = current.servers.filter {
-                        activeFilter.accepts(it) &&
-                            matches(it, query)
+                        matches(it, query)
                     }
                     val byId = current.servers.associateBy { it.id }
                     val pool = current.poolServers()
                     val q = query.trim().lowercase()
-                    if (freeCount > 0) {
-                        item(key = "source-filter") {
-                            // Tonal M3 filter chips, one accent,
-                            // equal 40dp height, natural width
-                            // (counts never truncate; the row
-                            // scrolls on narrow screens).
-                            // Selected = primaryContainer fill
-                            // + check + bold, never tint alone.
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .horizontalScroll(
-                                        rememberScrollState(),
-                                    )
-                                    .padding(bottom = 10.dp),
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(8.dp),
-                            ) {
-                                // Dynamic: one chip per free
-                                // source actually present.
-                                buildList {
-                                    add(
-                                        ServerSourceFilter.ALL to
-                                            "All · " +
-                                            "${current.servers.size}",
-                                    )
-                                    add(
-                                        ServerSourceFilter.DEFAULT to
-                                            "Default · " +
-                                            "${current.servers.size - freeCount}",
-                                    )
-                                    if (vpnGateCount > 0) {
-                                        add(
-                                            ServerSourceFilter
-                                                .VPN_GATE to
-                                                "VPN Gate · " +
-                                                "$vpnGateCount",
-                                        )
-                                    }
-                                    if (vpnBookCount > 0) {
-                                        add(
-                                            ServerSourceFilter
-                                                .VPN_BOOK to
-                                                "VPNBook · " +
-                                                "$vpnBookCount",
-                                        )
-                                    }
-                                }.forEach { (filter, label) ->
-                                    val selected =
-                                        activeFilter == filter
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = {
-                                            sourceFilter = filter
-                                        },
-                                        colors = FilterChipDefaults
-                                            .filterChipColors(
-                                                containerColor = colors
-                                                    .surfaceContainerLow,
-                                                labelColor = colors
-                                                    .onSurfaceVariant,
-                                                selectedContainerColor =
-                                                    colors
-                                                        .primaryContainer,
-                                                selectedLabelColor =
-                                                    colors
-                                                        .onPrimaryContainer,
-                                                selectedLeadingIconColor =
-                                                    colors
-                                                        .onPrimaryContainer,
-                                            ),
-                                        border = FilterChipDefaults
-                                            .filterChipBorder(
-                                                enabled = true,
-                                                selected = selected,
-                                                borderColor = colors
-                                                    .outlineVariant,
-                                                selectedBorderColor =
-                                                    colors.primary,
-                                            ),
-                                        leadingIcon = if (selected) {
-                                            {
-                                                Icon(
-                                                    NitrogenIcons.Check,
-                                                    contentDescription =
-                                                        null,
-                                                    modifier = Modifier
-                                                        .size(16.dp),
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        label = {
-                                            NitrogenText(
-                                                label,
-                                                style = MaterialTheme
-                                                    .typography
-                                                    .labelLarge,
-                                                fontWeight = if (selected) {
-                                                    FontWeight.ExtraBold
-                                                } else {
-                                                    FontWeight.Bold
-                                                },
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .height(40.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
                     // Auto is the panel pool: hidden in a
                     // free-source view, where it would never
                     // dial a server from the list browsed.
                     if (pool.isNotEmpty() &&
-                        !activeFilter.isFreeSourceView &&
                         (q.isBlank() || "auto".startsWith(q))
                     ) {
-                        item(key = "auto-${activeFilter.name}") {
+                        item(key = "auto") {
                             val best = AutoPoolSelector
                                 .ranked(pool, pings).firstOrNull()
                             val bestPing = AutoPoolSelector
@@ -1274,17 +1268,13 @@ fun DefaultServersScreen(
                             .minByOrNull { it.value }
                             ?.let { byId[it.key] }
                         val favs = favorites.mapNotNull { byId[it] }
-                            .filter { activeFilter.accepts(it) }
                         val recentServers =
                             recents.mapNotNull { byId[it] }
-                                .filter {
-                                    activeFilter.accepts(it)
-                                }
                         if (fastest != null || favs.isNotEmpty() ||
                             recentServers.isNotEmpty()
                         ) {
                             item(
-                                key = "quick-${activeFilter.name}",
+                                key = "quick",
                             ) {
                                 // Calm tonal container (v0.8.53),
                                 // never a saturated block.
@@ -1361,20 +1351,9 @@ fun DefaultServersScreen(
                                 Spacer(Modifier.height(12.dp))
                             }
                         }
-                        item(
-                            key = "all-label-${activeFilter.name}",
-                        ) {
+                        item(key = "all-label") {
                             NitrogenText(
-                                when (activeFilter) {
-                                    ServerSourceFilter.ALL ->
-                                        "All countries"
-                                    ServerSourceFilter.DEFAULT ->
-                                        "Default countries"
-                                    ServerSourceFilter.VPN_GATE ->
-                                        "VPN Gate countries"
-                                    ServerSourceFilter.VPN_BOOK ->
-                                        "VPNBook countries"
-                                },
+                                "All countries",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = colors.onSurfaceVariant,
@@ -1386,7 +1365,7 @@ fun DefaultServersScreen(
                     }
                     if (filtered.isEmpty()) {
                         item(
-                            key = "ovpn-empty-${activeFilter.name}",
+                            key = "ovpn-empty",
                         ) {
                             Column(
                                 Modifier.fillMaxWidth()
@@ -1409,8 +1388,7 @@ fun DefaultServersScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                 )
                                 NitrogenText(
-                                    "Try a different search or " +
-                                        "source filter.",
+                                    "Try a different search.",
                                     style = MaterialTheme
                                         .typography.bodySmall,
                                     color = colors.onSurfaceVariant,
@@ -1427,8 +1405,7 @@ fun DefaultServersScreen(
                     filtered.groupBy { it.country }.toSortedMap()
                         .forEach { (country, servers) ->
                             item(
-                                key = "c-${activeFilter.name}-" +
-                                    country,
+                                key = "c-" + country,
                             ) {
                                 val isOpen = expanded == country ||
                                     query.isNotBlank()
@@ -1444,6 +1421,9 @@ fun DefaultServersScreen(
                                                 it.flagCountryName
                                             },
                                         count = servers.size,
+                                        cities = servers
+                                            .map { it.city }
+                                            .distinct().size,
                                         // Best city ping; once
                                         // every city is measured
                                         // dead the header settles
@@ -1473,29 +1453,27 @@ fun DefaultServersScreen(
                                         // a group mixing both
                                         // free sources reads
                                         // plain "Free".
-                                        freeBadge = when {
-                                            servers.all {
-                                                it.isVpnGate
-                                            } -> "VPN Gate · Free"
-                                            servers.all {
-                                                it.isVpnBook
-                                            } -> "VPNBook · Free"
-                                            servers.all {
-                                                it.isFreeSource
-                                            } -> "Free"
-                                            else -> null
-                                        },
+                                        // Country tap connects
+                                        // its best (lowest-ping)
+                                        // server; the chevron
+                                        // expands for manual
+                                        // city/server pick.
                                         onClick = {
-                                            if (servers.size == 1) {
-                                                sheetServer = servers[0]
-                                            } else {
-                                                expanded =
-                                                    if (expanded == country) {
-                                                        null
-                                                    } else {
-                                                        country
-                                                    }
-                                            }
+                                            sheetServer = servers
+                                                .minByOrNull {
+                                                    pings[it.id]
+                                                        ?.takeIf { ms ->
+                                                            ms > 0
+                                                        } ?: Int.MAX_VALUE
+                                                } ?: servers[0]
+                                        },
+                                        onToggle = {
+                                            expanded =
+                                                if (expanded == country) {
+                                                    null
+                                                } else {
+                                                    country
+                                                }
                                         },
                                     )
                                     AnimatedVisibility(
@@ -1518,19 +1496,68 @@ fun DefaultServersScreen(
                                             verticalArrangement =
                                                 Arrangement.spacedBy(3.dp),
                                         ) {
-                                            servers.forEachIndexed { idx, server ->
+                                            val shown = if (
+                                                country in
+                                                    showAllCountries ||
+                                                query.isNotBlank()
+                                            ) {
+                                                servers
+                                            } else {
+                                                servers.take(40)
+                                            }
+                                            shown.forEachIndexed { idx, server ->
                                                 ServerRow(
                                                     server,
                                                     pings[server.id],
                                                     server.id in favorites,
                                                     grouped = true,
                                                     last = idx ==
-                                                        servers.lastIndex,
+                                                        shown.lastIndex &&
+                                                        shown.size ==
+                                                        servers.size,
                                                     cityOnly = true,
                                                     onFavorite = {
                                                         toggleFavorite(server)
                                                     },
                                                 ) { sheetServer = server }
+                                            }
+                                            if (shown.size <
+                                                servers.size
+                                            ) {
+                                                Surface(
+                                                    onClick = {
+                                                        showAllCountries =
+                                                            showAllCountries +
+                                                            country
+                                                    },
+                                                    shape =
+                                                        RoundedCornerShape(
+                                                            topStart = 6.dp,
+                                                            topEnd = 6.dp,
+                                                            bottomStart = 20.dp,
+                                                            bottomEnd = 20.dp,
+                                                        ),
+                                                    color = colors
+                                                        .surfaceContainerLow,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(),
+                                                ) {
+                                                    NitrogenText(
+                                                        "Show all " +
+                                                            "${servers.size} servers",
+                                                        style = MaterialTheme
+                                                            .typography
+                                                            .labelLarge,
+                                                        fontWeight =
+                                                            FontWeight.Bold,
+                                                        color = colors.primary,
+                                                        modifier = Modifier
+                                                            .padding(
+                                                                horizontal = 14.dp,
+                                                                vertical = 12.dp,
+                                                            ),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1907,6 +1934,36 @@ private fun SectionLabel(text: String) {
     )
 }
 
+/**
+ * UDP/TCP tag as its own tonal pill (Md 2027-01-02: the
+ * plain text blended into the name/ping line). UDP =
+ * primary container, TCP = secondary container, so the
+ * transport reads at a glance in both themes.
+ */
+@Composable
+private fun ProtoTag(protocol: String) {
+    val colors = MaterialTheme.colorScheme
+    val tcp = protocol.equals("tcp", ignoreCase = true)
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (tcp) colors.secondaryContainer
+            else colors.primaryContainer,
+        contentColor = if (tcp) colors.onSecondaryContainer
+            else colors.onPrimaryContainer,
+    ) {
+        NitrogenText(
+            protocol.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(
+                horizontal = 7.dp, vertical = 2.dp,
+            ),
+        )
+    }
+}
+
 @Composable
 private fun PingText(ping: Int?, protocol: String? = null) {
     val colors = MaterialTheme.colorScheme
@@ -1946,12 +2003,7 @@ private fun PingText(ping: Int?, protocol: String? = null) {
         )
         if (!protocol.isNullOrBlank()) {
             Spacer(Modifier.width(7.dp))
-            NitrogenText(
-                protocol,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurfaceVariant.copy(alpha = 0.75f),
-            )
+            ProtoTag(protocol)
         }
     }
 }
@@ -2016,35 +2068,6 @@ private fun ServerFlagDisc(
     size = size,
 )
 
-/**
- * Free-source tonal badge ("VPN Gate · Free" / "VPNBook ·
- * Free"): primaryContainer fill (the one accent, pastel in
- * both themes), never a saturated block. Sits on the
- * subtitle line beside the ping so the title keeps full
- * width and row height matches panel rows.
- */
-@Composable
-private fun FreeSourceBadge(text: String) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = colors.primaryContainer,
-        contentColor = colors.onPrimaryContainer,
-    ) {
-        NitrogenText(
-            text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(
-                horizontal = 8.dp,
-                vertical = 3.dp,
-            ),
-        )
-    }
-}
-
 @Composable
 private fun ServerRow(
     server: DefaultServer,
@@ -2099,20 +2122,7 @@ private fun ServerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val badge = server.freeSourceBadge
-                if (badge != null) {
-                    Row(
-                        verticalAlignment =
-                            Alignment.CenterVertically,
-                        horizontalArrangement =
-                            Arrangement.spacedBy(8.dp),
-                    ) {
-                        PingText(ping)
-                        FreeSourceBadge(badge)
-                    }
-                } else {
-                    PingText(ping, server.proto.uppercase())
-                }
+                PingText(ping, server.proto.uppercase())
             }
             IconButton(onClick = onFavorite) {
                 Icon(
@@ -2147,8 +2157,9 @@ private fun CountryHeader(
     protocol: String? = null,
     expanded: Boolean,
     single: Boolean,
-    freeBadge: String? = null,
+    cities: Int = count,
     onClick: () -> Unit,
+    onToggle: () -> Unit = onClick,
 ) {
     val colors = MaterialTheme.colorScheme
     val rotation by animateFloatAsState(
@@ -2189,34 +2200,37 @@ private fun CountryHeader(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NitrogenText(
-                        if (single) "1 server" else "$count cities",
+                        when {
+                            single -> "1 server"
+                            cities > 1 ->
+                                "$count servers · $cities cities"
+                            else -> "$count servers"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
-                    if (freeBadge != null) {
-                        // Badge takes the protocol label's
-                        // space; proto is in the sheet.
-                        PingText(ping)
-                        FreeSourceBadge(freeBadge)
-                    } else {
-                        PingText(ping, protocol)
-                    }
+                    PingText(ping, protocol)
                 }
             }
-            if (single) {
-                Icon(
-                    NitrogenIcons.Power,
-                    contentDescription = "Connect",
-                    tint = colors.primary,
-                )
-            } else {
-                Icon(
-                    NitrogenIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(24.dp)
-                        .rotate(rotation),
-                )
+            Icon(
+                NitrogenIcons.Power,
+                contentDescription = "Connect best",
+                tint = colors.primary,
+            )
+            if (!single) {
+                IconButton(onClick = onToggle) {
+                    Icon(
+                        NitrogenIcons.ChevronRight,
+                        contentDescription = if (expanded) {
+                            "Hide servers"
+                        } else {
+                            "Show servers"
+                        },
+                        tint = colors.primary,
+                        modifier = Modifier.size(24.dp)
+                            .rotate(rotation),
+                    )
+                }
             }
         }
     }
@@ -2417,6 +2431,7 @@ private fun LockedProfileRow(
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
     name: String,
     subtitle: String,
+    protocol: String? = null,
     first: Boolean,
     last: Boolean,
     onClick: () -> Unit,
@@ -2451,13 +2466,26 @@ private fun LockedProfileRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                NitrogenText(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment =
+                        Alignment.CenterVertically,
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                ) {
+                    if (subtitle.isNotBlank()) {
+                        NitrogenText(
+                            subtitle,
+                            style = MaterialTheme
+                                .typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!protocol.isNullOrBlank()) {
+                        ProtoTag(protocol)
+                    }
+                }
             }
             Icon(
                 NitrogenIcons.Lock,
