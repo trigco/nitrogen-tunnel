@@ -22,14 +22,17 @@ internal object ProtonTemplate {
         return buildList {
             add("client"); add("dev tun"); add("proto $proto")
             ports.forEach { add("remote $host $it") }
+            // Exact manual-download shape (Md 2027-01-02:
+            // manual .ovpn connects, locked must match it):
+            // server-poll-timeout, no pull/fast-io/verb.
+            add("server-poll-timeout 20")
             add("remote-random"); add("resolv-retry infinite")
             add("nobind"); add("cipher AES-256-GCM")
-            add("setenv CLIENT_CERT 0"); add("verb 3")
+            add("setenv CLIENT_CERT 0")
             add("tun-mtu 1500"); add("mssfix 0")
             add("persist-key"); add("persist-tun")
             add("reneg-sec 0"); add("remote-cert-tls server")
-            add("auth-user-pass"); add("pull")
-            if (proto == "udp") add("fast-io")
+            add("auth-user-pass")
             add("<ca>"); add("-----BEGIN CERTIFICATE-----")
             add(ca); add("-----END CERTIFICATE-----"); add("</ca>")
             add("<tls-crypt>")

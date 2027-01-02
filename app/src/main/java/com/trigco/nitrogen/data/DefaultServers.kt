@@ -739,7 +739,7 @@ object DefaultServers {
         val wantTcp = !server.isTcp
         val candidates = servers.filter {
             it.id != server.id && it.isTcp == wantTcp &&
-                it.config.isNotBlank() &&
+                it.effectiveConfig.isNotBlank() &&
                 it.country.equals(server.country, true)
         }
         if (server.city.isNotBlank()) {
