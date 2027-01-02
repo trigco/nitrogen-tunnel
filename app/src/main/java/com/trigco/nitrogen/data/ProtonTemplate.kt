@@ -14,19 +14,25 @@ internal object ProtonTemplate {
     fun ovpnConfig(host: String, proto: String = "udp"): String {
         val ca = CA_B64.chunked(64).joinToString("\n")
         val tls = TLS_HEX.chunked(32).joinToString("\n")
+        // Two ordered ports only (v0.8.91): remote-random
+        // over 5 UDP ports with a 20s server poll meant a
+        // dead first pick burned ~20s before the next try.
+        // 1194/443 first (the ports carriers let through),
+        // one fallback each, tried in order.
         val ports = if (proto == "tcp") {
-            listOf(443, 7770, 8443)
+            listOf(443, 8443)
         } else {
-            listOf(1194, 51820, 5060, 4569, 80)
+            listOf(1194, 51820)
         }
         return buildList {
             add("client"); add("dev tun"); add("proto $proto")
             ports.forEach { add("remote $host $it") }
-            // Exact manual-download shape (Md 2027-01-02:
-            // manual .ovpn connects, locked must match it):
-            // server-poll-timeout, no pull/fast-io/verb.
-            add("server-poll-timeout 20")
-            add("remote-random"); add("resolv-retry infinite")
+            // Manual-download shape (Md 2027-01-02), with
+            // the poll cut 20 -> 5 so a silent port fails
+            // over to the second remote in seconds, and no
+            // remote-random shuffling the proven port away.
+            add("server-poll-timeout 5")
+            add("resolv-retry infinite")
             add("nobind"); add("cipher AES-256-GCM")
             add("setenv CLIENT_CERT 0")
             add("tun-mtu 1500"); add("mssfix 0")

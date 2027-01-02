@@ -290,7 +290,7 @@ class PanelWireGuardTest {
             WireGuardStages.attemptTimeoutSeconds(1),
         )
         assertEquals(
-            10L,
+            6L,
             WireGuardStages.attemptTimeoutSeconds(3),
         )
     }

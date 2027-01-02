@@ -10,10 +10,10 @@ const BASE = "https://apk.nitrogen.bond/";
 // them. The mirror now stamps the current notes on sync AND
 // on serve, so the in-app What's New can never regress.
 const WHATS_NEW = [
-  { icon: "bug", title: "SlowDNS fixed (real dnstt)",
-    body: "Provider SlowDNS now speaks the real dnstt protocol: TXT only, provider NS domain + public key, UDP/DoH/DoT resolver. SSH connects through it." },
-  { icon: "logs", title: "Clearer SlowDNS logs",
-    body: "Logs show each SlowDNS stage and NXDOMAIN counts, so a wrong NS domain or blocked resolver is obvious." },
+  { icon: "speed", title: "Ping shows up fast",
+    body: "Server ping no longer sits on a dash: saved values show instantly, visible countries measure first, and a silent host no longer dashes its whole city." },
+  { icon: "shield", title: "Faster connect",
+    body: "Dead ports fail over in seconds, taps during a list refresh are never dropped, and WireGuard tries fewer dead addresses before connecting." },
 ];
 
 async function sha256hex(buf) {

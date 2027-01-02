@@ -42,15 +42,17 @@ object WireGuardStages {
 
     /** Max A-record attempts per connect (each is a full
      *  handshake wait; more would hang the UI for minutes). */
-    const val MAX_ATTEMPTS = 8
+    const val MAX_ATTEMPTS = 4
 
     /** Handshake wait for one attempt: the historical 20 s for
-     *  a single candidate; 10 s when several A records will be
-     *  tried, so the whole retry set stays bounded. WireGuard
-     *  retransmits the initiation every ~5 s, so 10 s still
-     *  gives a live endpoint two chances. */
+     *  a single candidate; 6 s when several A records will be
+     *  tried (v0.8.91: 10 s x up to 8 attempts read as a hang
+     *  on 1,600-server catalogues; cap is now 4 attempts).
+     *  WireGuard retransmits the initiation every ~5 s, so a
+     *  live endpoint still gets its retransmit inside 6 s,
+     *  and the handshake+data probe still gates Connected. */
     fun attemptTimeoutSeconds(attempts: Int): Long =
-        if (attempts <= 1) 20L else 10L
+        if (attempts <= 1) 20L else 6L
 
     /** Attempts for per-peer candidate counts: the widest peer
      *  drives the loop, clamped to [MAX_ATTEMPTS]. */

@@ -82,6 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Connect options chosen in the server sheet (v0.8.52). */
 data class DefaultConnectOptions(
@@ -118,6 +119,25 @@ internal fun matches(server: DefaultServer, rawQuery: String): Boolean {
     return expanded.split(" ").all { it in hay } ||
         q.replace(" ", "") in hay.replace(" ", "")
 }
+
+// Ping cache group keys (v0.8.91): a city's ping is cached
+// under its group as well as per server id, so a publish
+// that churns ids inherits the measured value instead of
+// restarting every row on "… ms". "~" and the prefs
+// separators , : are stripped from names.
+private fun pingKeyPart(raw: String): String =
+    raw.lowercase().replace(Regex("[,:~]"), " ").trim()
+
+private fun ovpnPingGroupKey(server: DefaultServer): String =
+    "g~" + pingKeyPart(server.country) + "~" +
+        pingKeyPart(server.city) + "~" +
+        pingKeyPart(server.proto)
+
+private fun wgPingGroupKey(
+    profile: DefaultWireGuardProfile,
+): String =
+    "w~" + pingKeyPart(profile.country) + "~" +
+        pingKeyPart(profile.city)
 
 /**
  * Default server browser (v0.8.52 redesign): clean grouped M3
@@ -158,7 +178,13 @@ fun DefaultServersScreen(
     var list by remember {
         // Newer of disk cache vs in-memory app state, by
         // publish identity — first frame, no load wait.
-        val cached = DefaultServers.loadCache(context)
+        // App state already holds a list: skip the sync
+        // disk-cache decrypt+parse on Main (3,500 rows).
+        val cached = if (initialList != null) {
+            null
+        } else {
+            DefaultServers.loadCache(context)
+        }
         val seed = listOfNotNull(cached, initialList).maxWithOrNull(
             compareBy<DefaultServerList> { it.configVersion }
                 .thenBy { it.updatedAtMs }
@@ -197,9 +223,14 @@ fun DefaultServersScreen(
             prefs.getString("pings", "")!!.split(",")
                 .forEach { pair ->
                     val kv = pair.split(":")
-                    if (kv.size == 2) kv[1].toIntOrNull()?.let {
-                        put(kv[0], it)
-                    }
+                    // Cached dead (-1) is NOT restored: it
+                    // used to dash rows forever with no TTL.
+                    // Unmeasured ("… ms") + re-probe instead;
+                    // dash only after an in-session failure.
+                    if (kv.size == 2) kv[1].toIntOrNull()
+                        ?.takeIf { it > 0 }?.let {
+                            put(kv[0], it)
+                        }
                 }
         }
     }
@@ -214,61 +245,186 @@ fun DefaultServersScreen(
     }
 
     var pingJob by remember { mutableStateOf<Job?>(null) }
+    // Connect tap queued while a refresh is in flight —
+    // never dropped (v0.8.91: tapping during refresh used
+    // to do nothing at all).
+    var pendingConnect by remember {
+        mutableStateOf<((DefaultServerList) -> Unit)?>(null)
+    }
+
     val wgPings = remember {
         mutableStateMapOf<String, Int>().apply {
             prefs.getString("wgPings", "")!!.split(",")
                 .forEach { kv ->
                     val parts = kv.split(":")
                     if (parts.size == 2) {
-                        parts[1].toIntOrNull()?.let {
-                            put(parts[0], it)
-                        }
+                        parts[1].toIntOrNull()
+                            ?.takeIf { it > 0 }?.let {
+                                put(parts[0], it)
+                            }
                     }
                 }
         }
     }
     var wgPingJob by remember { mutableStateOf<Job?>(null) }
     var lastWgSweepAt by remember { mutableStateOf(0L) }
+    var lastWgSweepIds by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    // One shared probe budget for OpenVPN + WireGuard
+    // sweeps (was 40+40 in flight, contending on the
+    // carrier and each other's timeouts).
+    val pingGate = remember { Semaphore(24) }
     fun pingWireGuard(
         profiles: List<com.trigco.nitrogen.data
             .DefaultWireGuardProfile>,
         force: Boolean = false,
     ) {
         if (profiles.isEmpty()) return
+        // Seed from the group cache first: new ids in a
+        // measured city show its ping instantly.
+        val grouped = profiles.groupBy { wgPingGroupKey(it) }
+        grouped.forEach { (key, group) ->
+            val best = (listOfNotNull(wgPings[key]) +
+                group.mapNotNull { wgPings[it.id] })
+                .filter { it > 0 }.minOrNull()
+            if (best != null) {
+                wgPings[key] = best
+                group.forEach {
+                    if (wgPings[it.id] == null) {
+                        wgPings[it.id] = best
+                    }
+                }
+            }
+        }
+        val ids = profiles.map { it.id }.toSet()
         val nowMs = System.currentTimeMillis()
-        if (!force && nowMs - lastWgSweepAt < 90_000) return
+        if (!force && ids == lastWgSweepIds &&
+            nowMs - lastWgSweepAt < 90_000
+        ) {
+            return
+        }
+        lastWgSweepIds = ids
         lastWgSweepAt = nowMs
         wgPingJob?.cancel()
-        val groups = profiles.groupBy {
-            "${it.country}|${it.city}"
-        }.values.sortedBy { group ->
-            if (group.any { wgPings[it.id] == null }) 0 else 1
+        // Visible first (expanded/search), then unmeasured,
+        // alphabetical inside each tier — the order rows
+        // actually appear in, not payload order.
+        fun tier(
+            group: List<DefaultWireGuardProfile>,
+        ): Int {
+            val first = group.first()
+            val q = query.trim().lowercase()
+            return when {
+                expandedWg == first.country ||
+                    (q.isNotBlank() && group.any {
+                        q in (it.country + " " + it.city +
+                            " " + it.name).lowercase()
+                    }) -> 0
+                group.any { wgPings[it.id] == null } -> 1
+                group.any { (wgPings[it.id] ?: 0) <= 0 } -> 2
+                else -> 3
+            }
         }
+        val groups = grouped.entries
+            .sortedWith(
+                compareBy(
+                    { tier(it.value) },
+                    { it.value.first().country.lowercase() },
+                    { it.value.first().city.lowercase() },
+                ),
+            )
         wgPingJob = scope.launch {
-            val gate = Semaphore(40)
-            coroutineScope {
-                groups.map { group ->
-                    async(Dispatchers.IO) {
-                        gate.withPermit {
-                            val ms = DefaultServers
-                                .pingWireGuardMs(group.first())
-                            withContext(Dispatchers.Main) {
-                                group.forEach { wg ->
-                                    val old = wgPings[wg.id]
-                                    if (ms > 0 || old == null) {
-                                        wgPings[wg.id] = ms
-                                    }
-                                }
-                                prefs.edit().putString(
-                                    "wgPings",
-                                    wgPings.entries.joinToString(",") {
-                                        "${it.key}:${it.value}"
-                                    },
-                                ).apply()
-                            }
+            // Batched flush/persist like OpenVPN (was: a
+            // full prefs rewrite per result on Main).
+            val pending =
+                ArrayDeque<Triple<List<String>, String, Int>>()
+            var lastFlushAt = 0L
+            var lastPersistAt = 0L
+            fun persist() {
+                lastPersistAt = System.currentTimeMillis()
+                prefs.edit().putString(
+                    "wgPings",
+                    wgPings.entries
+                        .filter {
+                            it.value > 0 &&
+                                (it.key in ids ||
+                                    it.key.startsWith("w~"))
+                        }
+                        .joinToString(",") {
+                            "${it.key}:${it.value}"
+                        },
+                ).apply()
+            }
+            fun flush(forcePersist: Boolean = false) {
+                if (pending.isEmpty()) {
+                    if (forcePersist) persist()
+                    return
+                }
+                lastFlushAt = System.currentTimeMillis()
+                while (pending.isNotEmpty()) {
+                    val (groupIds, key, ms) =
+                        pending.removeFirst()
+                    if (ms > 0) wgPings[key] = ms
+                    groupIds.forEach { id ->
+                        val old = wgPings[id]
+                        if (ms > 0 || old == null) {
+                            wgPings[id] = ms
                         }
                     }
-                }.awaitAll()
+                }
+                if (forcePersist ||
+                    System.currentTimeMillis() -
+                    lastPersistAt >= 1_000
+                ) {
+                    persist()
+                }
+            }
+            try {
+                val results =
+                    Channel<Triple<List<String>, String, Int>>(
+                        Channel.UNLIMITED,
+                    )
+                val producer = launch {
+                    try {
+                        coroutineScope {
+                            groups.map { (key, group) ->
+                                async(Dispatchers.IO) {
+                                    pingGate.withPermit {
+                                        val ms = DefaultServers
+                                            .pingWireGuardGroupMs(
+                                                group,
+                                            )
+                                        results.trySend(
+                                            Triple(
+                                                group.map {
+                                                    it.id
+                                                },
+                                                key,
+                                                ms,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    } finally {
+                        results.close()
+                    }
+                }
+                for (result in results) {
+                    pending.addLast(result)
+                    if (pending.size >= 10 ||
+                        System.currentTimeMillis() -
+                        lastFlushAt >= 150
+                    ) {
+                        flush()
+                    }
+                }
+                producer.join()
+                flush(forcePersist = true)
+            } finally {
+                flush(forcePersist = true)
             }
         }
     }
@@ -283,6 +439,26 @@ fun DefaultServersScreen(
     var lastSweepAt by remember { mutableStateOf(0L) }
     fun pingAll(servers: List<DefaultServer>, force: Boolean = false) {
         if (servers.isEmpty()) return
+        // One probe per city+proto, shared by its servers:
+        // all-Plus scope is ~1,900 rows and probing every
+        // hostname would hammer the carrier; the city ping
+        // is the honest best-server signal for the header.
+        // Seed from the group cache first so churned ids
+        // inherit a measured city ping instantly.
+        val grouped = servers.groupBy { ovpnPingGroupKey(it) }
+        grouped.forEach { (key, group) ->
+            val best = (listOfNotNull(pings[key]) +
+                group.mapNotNull { pings[it.id] })
+                .filter { it > 0 }.minOrNull()
+            if (best != null) {
+                pings[key] = best
+                group.forEach {
+                    if (pings[it.id] == null) {
+                        pings[it.id] = best
+                    }
+                }
+            }
+        }
         val ids = servers.map { it.id }.toSet()
         val nowMs = System.currentTimeMillis()
         if (!force && ids == lastSweepIds &&
@@ -293,39 +469,54 @@ fun DefaultServersScreen(
         lastSweepIds = ids
         lastSweepAt = nowMs
         pingJob?.cancel()
-        // One probe per endpoint (cities can share a host);
-        // unmeasured/dead endpoints first so rows still on
-        // "… ms" fill in before cached values refresh.
-        // One probe per city+proto, shared by its servers:
-        // all-Plus scope is 1,007 rows and probing every
-        // hostname would hammer the carrier; the city ping
-        // is the honest best-server signal for the header.
-        val groups = servers
-            .groupBy {
-                "${it.country}|${it.city}|${it.proto.lowercase()}"
+        // Visible first (favorites/recents/expanded/search),
+        // then unmeasured, then in-session dead, then
+        // measured refresh — alphabetical (UI order) inside
+        // each tier, not payload order.
+        fun tier(group: List<DefaultServer>): Int {
+            val first = group.first()
+            return when {
+                group.any {
+                    it.id in favorites || it.id in recents
+                } || expanded == first.country ||
+                    (query.isNotBlank() &&
+                        group.any { matches(it, query) }) -> 0
+                group.any { pings[it.id] == null } -> 1
+                group.any { (pings[it.id] ?: 0) <= 0 } -> 2
+                else -> 3
             }
-            .values
-            .sortedBy { group ->
-                when {
-                    group.any { pings[it.id] == null } -> 0
-                    group.any { (pings[it.id] ?: 0) <= 0 } -> 1
-                    else -> 2
-                }
-            }
+        }
+        val groups = grouped.entries.sortedWith(
+            compareBy(
+                { tier(it.value) },
+                { it.value.first().country.lowercase() },
+                { it.value.first().city.lowercase() },
+                { it.value.first().proto.lowercase() },
+            ),
+        )
         pingJob = scope.launch {
-            // 40 probes in flight, no chunk barrier: one silent
-            // host no longer stalls the next 15 servers, and
-            // results apply on Main in throttled batches
-            // (10 results or 150ms) so the list never stutters.
-            val pending = ArrayDeque<Pair<List<String>, Int>>()
+            // Shared 24-probe budget with WireGuard, no
+            // chunk barrier: one silent host no longer
+            // stalls the next servers, and results apply on
+            // Main in throttled batches (10 results or
+            // 150ms) so the list never stutters.
+            val pending =
+                ArrayDeque<Triple<List<String>, String, Int>>()
             var lastFlushAt = 0L
             var lastPersistAt = 0L
             fun persist() {
                 lastPersistAt = System.currentTimeMillis()
+                // Positives only: a persisted -1 dashed rows
+                // forever on the next open (no TTL). Dead is
+                // an in-session fact; next visit re-probes.
                 prefs.edit().putString(
                     "pings",
                     pings.entries
-                        .filter { it.key in ids }
+                        .filter {
+                            it.value > 0 &&
+                                (it.key in ids ||
+                                    it.key.startsWith("g~"))
+                        }
                         .joinToString(",") { "${it.key}:${it.value}" },
                 ).apply()
             }
@@ -336,14 +527,16 @@ fun DefaultServersScreen(
                 }
                 lastFlushAt = System.currentTimeMillis()
                 while (pending.isNotEmpty()) {
-                    val (groupIds, ms) = pending.removeFirst()
+                    val (groupIds, key, ms) =
+                        pending.removeFirst()
+                    if (ms > 0) pings[key] = ms
                     groupIds.forEach { id ->
                         val old = pings[id]
                         when {
                             ms > 0 -> {
                                 // Keep the shown value stable:
                                 // ignore small jitter around
-                                // the cached median.
+                                // the cached value.
                                 if (old == null || old <= 0 ||
                                     kotlin.math.abs(ms - old) >
                                     maxOf(12, old / 6)
@@ -351,11 +544,11 @@ fun DefaultServersScreen(
                                     pings[id] = ms
                                 }
                             }
-                            // Measured dead: record it so the
-                            // row settles on "— ms" instead of
-                            // "… ms" forever. A previous real
-                            // value stays (last measured, the
-                            // next sweep re-checks it).
+                            // Measured dead this session
+                            // (second host tried too): dash.
+                            // A previous real value stays
+                            // (last measured, next sweep
+                            // re-checks it).
                             old == null -> pings[id] = -1
                         }
                     }
@@ -371,20 +564,24 @@ fun DefaultServersScreen(
                 }
             }
             try {
-                val results = Channel<Pair<List<String>, Int>>(
-                    Channel.UNLIMITED,
-                )
+                val results =
+                    Channel<Triple<List<String>, String, Int>>(
+                        Channel.UNLIMITED,
+                    )
                 val producer = launch {
                     try {
                         coroutineScope {
-                            val gate = Semaphore(40)
-                            groups.map { group ->
+                            groups.map { (key, group) ->
                                 async(Dispatchers.IO) {
-                                    gate.withPermit {
+                                    pingGate.withPermit {
                                         val ms = DefaultServers
-                                            .pingMs(group.first())
+                                            .pingGroupMs(group)
                                         results.trySend(
-                                            group.map { it.id } to ms,
+                                            Triple(
+                                                group.map { it.id },
+                                                key,
+                                                ms,
+                                            ),
                                         )
                                     }
                                 }
@@ -428,6 +625,11 @@ fun DefaultServersScreen(
                 stale = false
                 refreshFailed = false
                 pingAll(fresh.servers)
+                pingWireGuard(fresh.wireguardProfiles)
+                pendingConnect?.let { queued ->
+                    pendingConnect = null
+                    queued(fresh)
+                }
             } catch (e: Exception) {
                 refreshing = false
                 if (list == null) {
@@ -440,40 +642,71 @@ fun DefaultServersScreen(
                     stale = true
                     refreshFailed = true
                 }
+                // A tap queued during the refresh still
+                // connects, on the saved list.
+                pendingConnect?.let { queued ->
+                    pendingConnect = null
+                    list?.let(queued)
+                }
             }
         }
     }
 
     /**
-     * Connect gate: a stale cached payload is refetched first
-     * and the FRESH entry connects; if the refetch fails the
-     * connect does not proceed on stale config/credentials.
+     * Connect gate (v0.8.91): a cache under 24h connects
+     * immediately (refresh continues in background) instead
+     * of waiting out a full catalogue fetch; an older/unknown
+     * cache waits at most ~3s for the fresh payload, then
+     * connects on the saved list rather than hanging. A tap
+     * during any refresh is queued, never dropped.
      */
     fun ensureFreshThen(action: (DefaultServerList) -> Unit) {
         val current = list
         if (current == null) return
-        if (!stale && !current.isStale()) {
+        val ageMs = if (current.fetchedAtMs > 0) {
+            System.currentTimeMillis() - current.fetchedAtMs
+        } else {
+            Long.MAX_VALUE
+        }
+        if (ageMs < 24L * 60 * 60 * 1000) {
+            if (stale || current.isStale()) load()
             action(current)
             return
         }
-        if (refreshing) return
+        if (refreshing) {
+            pendingConnect = action
+            return
+        }
         refreshing = true
         refreshFailed = false
         scope.launch {
-            try {
-                val fresh = withContext(Dispatchers.IO) {
-                    DefaultServers.fetch(context)
+            val fresh = try {
+                withTimeoutOrNull(3_000) {
+                    withContext(Dispatchers.IO) {
+                        DefaultServers.fetch(context)
+                    }
                 }
+            } catch (_: Exception) {
+                null
+            }
+            refreshing = false
+            if (fresh != null) {
                 list = fresh
                 listFresh = true
                 stale = false
-                refreshing = false
                 pingAll(fresh.servers)
+                pingWireGuard(fresh.wireguardProfiles)
                 action(fresh)
-            } catch (_: Exception) {
-                refreshing = false
+            } else {
+                // Fetch slow/failed: dial the saved list
+                // now; the banner already says it is saved.
                 stale = true
                 refreshFailed = true
+                action(current)
+            }
+            pendingConnect?.let { queued ->
+                pendingConnect = null
+                queued(list ?: current)
             }
         }
     }
@@ -488,7 +721,13 @@ fun DefaultServersScreen(
         // server set starts a sweep with the new, still
         // unmeasured servers first.
         val cached = list
-        if (cached != null) pingAll(cached.servers)
+        if (cached != null) {
+            pingAll(cached.servers)
+            // WireGuard sweep starts in the background on
+            // open too (was: only on tab tap, so the WG tab
+            // opened on all "… ms").
+            pingWireGuard(cached.wireguardProfiles)
+        }
         load()
     }
 
@@ -515,6 +754,42 @@ fun DefaultServersScreen(
         Triple(3, "Xray", NitrogenIcons.Bolt),
         Triple(4, "WireGuard", NitrogenIcons.Shield),
     )
+
+    // Heavy list derivations remembered (v0.8.91): with
+    // ~3,500 rows these filter/group/sort passes ran inside
+    // the LazyColumn builder on every ping-flush
+    // recomposition. Keyed on list+query only — ping
+    // updates no longer redo them.
+    val ovpnFiltered = remember(list, query) {
+        list?.servers?.filter { matches(it, query) }.orEmpty()
+    }
+    val ovpnById = remember(list) {
+        list?.servers?.associateBy { it.id }.orEmpty()
+    }
+    val ovpnPool = remember(list) {
+        list?.poolServers().orEmpty()
+    }
+    val ovpnByCountry = remember(ovpnFiltered) {
+        ovpnFiltered.groupBy { it.country }.toSortedMap()
+    }
+    val wgFilteredAll = remember(list, query) {
+        list?.wireguardProfiles?.filter {
+            query.isBlank() ||
+                query.trim().lowercase() in
+                (it.country + " " + it.city +
+                    " " + it.name).lowercase()
+        }.orEmpty()
+    }
+    val wgByCountry = remember(wgFilteredAll) {
+        wgFilteredAll.groupBy {
+            it.country.ifBlank {
+                it.name.substringBefore(" ·")
+            }
+        }.toSortedMap()
+    }
+    val countryCount = remember(list) {
+        list?.servers?.map { it.country }?.distinct()?.size ?: 0
+    }
 
     // App font everywhere on this page (v0.8.53): pin the
     // brand family at the root so no text falls back to the
@@ -599,7 +874,7 @@ fun DefaultServersScreen(
                                         )
                                     } else {
                                         "${it.servers.size} servers · " +
-                                            "${it.servers.map { s -> s.country }.distinct().size} countries" +
+                                            "$countryCount countries" +
                                             if (refreshing) {
                                                 " · Updating…"
                                             } else {
@@ -689,7 +964,7 @@ fun DefaultServersScreen(
                                         refreshFailed ->
                                             "Showing saved list — " +
                                                 "refresh failed. " +
-                                                "Connect retries first."
+                                                "Connect uses the saved list."
                                         else ->
                                             "Showing saved list — " +
                                                 "refreshing in background."
@@ -882,13 +1157,7 @@ fun DefaultServersScreen(
                 effectiveTab == 4 -> {
                     // WireGuard profiles: icon/name/description
                     // only — .conf/keys/endpoint stay hidden.
-                    val wgFiltered =
-                        current.wireguardProfiles.filter {
-                            query.isBlank() ||
-                                query.trim().lowercase() in
-                                (it.country + " " + it.city +
-                                    " " + it.name).lowercase()
-                        }
+                    val wgFiltered = wgFilteredAll
                     if (wgFiltered.isEmpty() &&
                         refreshing && query.isBlank()
                     ) {
@@ -912,11 +1181,7 @@ fun DefaultServersScreen(
                         // country tap connects its first
                         // (best-listed) server, chevron
                         // expands for manual city pick.
-                        wgFiltered.groupBy {
-                            it.country.ifBlank {
-                                it.name.substringBefore(" ·")
-                            }
-                        }.toSortedMap()
+                        wgByCountry
                             .forEach { (country, servers) ->
                                 item(key = "wg-c-" + country) {
                                     val isOpen =
@@ -1245,11 +1510,9 @@ fun DefaultServersScreen(
                     }
                 }
                 else -> {
-                    val filtered = current.servers.filter {
-                        matches(it, query)
-                    }
-                    val byId = current.servers.associateBy { it.id }
-                    val pool = current.poolServers()
+                    val filtered = ovpnFiltered
+                    val byId = ovpnById
+                    val pool = ovpnPool
                     val q = query.trim().lowercase()
                     // Auto is the panel pool: hidden in a
                     // free-source view, where it would never
@@ -1495,7 +1758,7 @@ fun DefaultServersScreen(
                     // Keys carry the source filter so switching
                     // chips never reuses a group item (expanded
                     // state/animation) from the other source.
-                    filtered.groupBy { it.country }.toSortedMap()
+                    ovpnByCountry
                         .forEach { (country, servers) ->
                             item(
                                 key = "c-" + country,

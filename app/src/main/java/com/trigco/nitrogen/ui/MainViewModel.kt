@@ -1272,10 +1272,16 @@ class MainViewModel(
         }
         val ordered = when {
             certOnly -> listOfNotNull(perServerPair)
-            noShared -> listOfNotNull(inlinePair, perServerPair)
+            // A panel per-server pair is authoritative for
+            // that row (template rows included): trying the
+            // shared pairs after it only burns a full auth
+            // round-trip per wrong pair on a late connect.
+            // Rows without one keep the shared chain, so
+            // default shared servers are unchanged.
+            perServerPair != null -> listOf(perServerPair)
+            noShared -> listOfNotNull(inlinePair)
             else -> listOfNotNull(
-                inlinePair, perServerPair,
-                sharedPair, secondShared,
+                inlinePair, sharedPair, secondShared,
             )
         }.distinct()
         val primaryPair = ordered.firstOrNull()

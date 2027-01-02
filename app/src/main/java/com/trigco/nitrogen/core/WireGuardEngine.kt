@@ -244,8 +244,12 @@ object WireGuardEngine {
         } catch (e: Exception) {
             return emptyList()
         }
-        val ordered = all.filter { it is Inet4Address } +
-            all.filter { it !is Inet4Address }
+        // AAAA dropped when any A exists (v0.8.91): on
+        // carriers without a working IPv6 route each AAAA
+        // candidate burned a full handshake timeout after
+        // the A records. AAAA-only hosts keep theirs.
+        val v4 = all.filter { it is Inet4Address }
+        val ordered = v4.ifEmpty { all }
         return ordered.mapNotNull { addr ->
             val ip = addr.hostAddress ?: return@mapNotNull null
             if (ip.contains(":")) "[$ip]:$port" else "$ip:$port"

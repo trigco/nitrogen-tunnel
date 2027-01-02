@@ -1585,11 +1585,23 @@ fun NitrogenApp(
     var fallbackAction by remember {
         mutableStateOf<(() -> Unit)?>(null)
     }
-    LaunchedEffect(status.state) {
+    LaunchedEffect(status.state, status.ovpnError?.stage) {
         if (status.state == TunnelState.ERROR) {
             val action = fallbackAction
             fallbackAction = null
-            action?.invoke()
+            // Opposite-proto fallback only when the server
+            // never answered (timeout / unreachable): an
+            // auth or config error fails identically on the
+            // sibling and the retry just doubles the wait
+            // before the real error shows.
+            val stage = status.ovpnError?.stage
+            if (stage ==
+                com.trigco.nitrogen.core.OpenVpnErrorStage.TIMEOUT ||
+                stage == com.trigco.nitrogen.core
+                    .OpenVpnErrorStage.NETWORK_UNREACHABLE
+            ) {
+                action?.invoke()
+            }
         }
         if (status.state == TunnelState.CONNECTED) {
             fallbackAction = null
@@ -1615,7 +1627,7 @@ fun NitrogenApp(
     suspend fun measureAutoPings(
         pool: List<DefaultServer>,
     ): Map<String, Int> = withContext(Dispatchers.IO) {
-        val gate = Semaphore(40)
+        val gate = Semaphore(24)
         pool.map { server ->
             async {
                 gate.withPermit {

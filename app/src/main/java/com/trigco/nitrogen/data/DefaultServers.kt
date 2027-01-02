@@ -737,10 +737,22 @@ object DefaultServers {
         servers: List<DefaultServer>,
     ): DefaultServer? {
         val wantTcp = !server.isTcp
+        // Never effectiveConfig here: it synthesises the
+        // full template config (CA + tls-crypt) per row, so
+        // scanning 1,900 rows built 1,900 configs to pick
+        // one sibling. Blank config + template host is the
+        // same "dialable" fact, free.
         val candidates = servers.filter {
             it.id != server.id && it.isTcp == wantTcp &&
-                it.effectiveConfig.isNotBlank() &&
+                (it.config.isNotBlank() ||
+                    (it.template.isNotBlank() &&
+                        it.host.isNotBlank())) &&
                 it.country.equals(server.country, true)
+        }
+        if (server.host.isNotBlank()) {
+            candidates.firstOrNull {
+                it.host.equals(server.host, true)
+            }?.let { return it }
         }
         if (server.city.isNotBlank()) {
             candidates.firstOrNull {
@@ -930,7 +942,15 @@ object DefaultServers {
         )
         return decode(body, sessionKey)
             .copy(fetchedAtMs = System.currentTimeMillis())
-            .also { saveCache(context, it) }
+            .also { fresh ->
+                // Cache write (encrypt + file IO for the
+                // whole catalogue) off the fetch path: a
+                // connect waiting on this fetch must not
+                // also wait for the disk.
+                Thread({ saveCache(context, fresh) },
+                    "default-servers-cache")
+                    .apply { isDaemon = true }.start()
+            }
     }
 
     fun decode(
@@ -2441,11 +2461,12 @@ object DefaultServers {
      * A TCP server is probed on its own port, refusal there
      * means the service is down, so it reads dead (-1).
      *
-     * Bounded: resolve once (IPv4 preferred — carriers here
-     * often have no working IPv6 route, and a v6-first answer
-     * used to burn the whole timeout), at most ~4.5s for a
-     * fully silent host instead of the old 3x2.5s, median of
-     * up to 3 samples so the shown value is stable.
+     * Bounded (v0.8.91): DNS capped ~1.5s (IPv4 preferred —
+     * carriers here often have no working IPv6 route), one
+     * sample publishes, UDP waits 900+700ms then a 1.2s TCP
+     * fallback — a fully silent host costs ~2.8s + DNS
+     * instead of ~4.2s + unbounded DNS, and group probes
+     * try a second host before reading dead.
      */
     /**
      * WireGuard host ping: WG silently drops non-handshake
@@ -2456,103 +2477,141 @@ object DefaultServers {
     fun pingWireGuardMs(
         profile: DefaultWireGuardProfile,
     ): Int {
-        val ep = profile.endpoint.trim()
+        val host = wgEndpointHost(profile.endpoint)
+            ?: return -1
+        val address = resolveCapped(host) ?: return -1
+        return tcpSample(address, 443, countRefusal = true)
+    }
+
+    /** Group ping: first host, and only when it stays
+     *  silent a second distinct host in the same group
+     *  before the group reads dead (v0.8.91 — one dead
+     *  hostname used to dash a whole city). */
+    fun pingWireGuardGroupMs(
+        group: List<DefaultWireGuardProfile>,
+    ): Int {
+        val seen = HashSet<String>()
+        var tried = 0
+        for (profile in group) {
+            val host = wgEndpointHost(profile.endpoint)
+                ?: continue
+            if (!seen.add(host.lowercase())) continue
+            tried++
+            val ms = pingWireGuardMs(profile)
+            if (ms > 0 || tried >= 2) return ms
+        }
+        return -1
+    }
+
+    private fun wgEndpointHost(endpoint: String): String? {
+        val ep = endpoint.trim()
         val host = when {
             ep.startsWith("[") ->
                 ep.substringAfter("[").substringBefore("]")
             else -> ep.substringBeforeLast(":")
         }.trim()
-        if (host.isBlank()) return -1
-        val address = try {
-            val all = InetAddress.getAllByName(host)
-            all.firstOrNull { it is Inet4Address }
-                ?: all.firstOrNull()
-        } catch (_: Exception) {
-            null
-        } ?: return -1
-        return median(
-            tcpSamples(address, 443, countRefusal = true),
-        )
+        return host.ifBlank { null }
     }
 
     fun pingMs(server: DefaultServer): Int {
-        val address = try {
-            val all = InetAddress.getAllByName(server.host)
-            all.firstOrNull { it is Inet4Address }
-                ?: all.firstOrNull()
-        } catch (_: Exception) {
-            null
-        } ?: return -1
+        val address = resolveCapped(server.host)
+            ?: return -1
         return if (server.isTcp) {
-            median(
-                tcpSamples(address, server.port, countRefusal = false),
-            )
+            tcpSample(address, server.port, countRefusal = false)
         } else {
-            val udp = udpOpenVpnSamples(address, server.port)
-            if (udp.isNotEmpty()) {
-                median(udp)
+            val udp = udpOpenVpnSample(address, server.port)
+            if (udp > 0) {
+                udp
             } else {
-                median(
-                    tcpSamples(address, 443, countRefusal = true),
-                )
+                tcpSample(address, 443, countRefusal = true)
             }
         }
     }
 
-    private fun median(samples: List<Int>): Int =
-        if (samples.isEmpty()) {
-            -1
-        } else {
-            samples.sorted()[samples.size / 2]
+    /** Group ping with second-host rescue, as above. */
+    fun pingGroupMs(group: List<DefaultServer>): Int {
+        val seen = HashSet<String>()
+        var tried = 0
+        for (server in group) {
+            if (!seen.add(server.host.lowercase())) continue
+            tried++
+            val ms = pingMs(server)
+            if (ms > 0 || tried >= 2) return ms
+        }
+        return -1
+    }
+
+    // DNS has no timeout of its own: one stuck resolver
+    // lookup used to hold a sweep permit indefinitely.
+    // Resolve on a shared daemon pool, cap the wait at
+    // ~1.5s; a late answer is discarded (the lookup thread
+    // itself may linger in the resolver, bounded by the
+    // sweep's own concurrency).
+    private val dnsPool =
+        java.util.concurrent.Executors.newCachedThreadPool {
+            Thread(it, "ping-dns").apply { isDaemon = true }
         }
 
+    private fun resolveCapped(host: String): InetAddress? {
+        if (host.isBlank()) return null
+        val future = dnsPool.submit<InetAddress?> {
+            try {
+                val all = InetAddress.getAllByName(host)
+                all.firstOrNull { it is Inet4Address }
+                    ?: all.firstOrNull()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return try {
+            future.get(
+                1_500, java.util.concurrent.TimeUnit.MILLISECONDS,
+            )
+        } catch (_: Exception) {
+            future.cancel(true)
+            null
+        }
+    }
+
     /**
-     * Up to 3 TCP connect RTTs. First sample gets the long
-     * timeout; a silent first sample ends the probe (retrying
-     * a dropped SYN three times is what made the old sweep
-     * take over a minute to reach the last countries).
+     * One TCP connect RTT (v0.8.91: first sample publishes;
+     * the old median-of-3 tripled every group's sweep time
+     * for a stability the jitter guard in the UI already
+     * provides). 1.2s cap; refusal counts only where the
+     * caller says a RST is a measured host RTT.
      */
-    private fun tcpSamples(
+    private fun tcpSample(
         address: InetAddress,
         port: Int,
         countRefusal: Boolean,
-    ): List<Int> {
-        val samples = ArrayList<Int>()
-        repeat(3) { attempt ->
-            val started = System.nanoTime()
-            try {
-                Socket().use {
-                    it.connect(
-                        InetSocketAddress(address, port),
-                        if (attempt == 0) 1_800 else 1_200,
-                    )
-                }
-                samples += elapsedMs(started)
-            } catch (e: ConnectException) {
-                // RST: host answered, port closed.
-                if (countRefusal) samples += elapsedMs(started)
-                else if (samples.isEmpty()) return samples
-            } catch (_: SocketTimeoutException) {
-                if (samples.isEmpty()) return samples
-            } catch (_: Exception) {
-                if (samples.isEmpty()) return samples
+    ): Int {
+        val started = System.nanoTime()
+        return try {
+            Socket().use {
+                it.connect(
+                    InetSocketAddress(address, port), 1_200,
+                )
             }
+            elapsedMs(started)
+        } catch (_: ConnectException) {
+            if (countRefusal) elapsedMs(started) else -1
+        } catch (_: Exception) {
+            -1
         }
-        return samples
     }
 
     /**
-     * OpenVPN hard-reset probe RTTs. Sends
+     * OpenVPN hard-reset probe RTT. Sends
      * P_CONTROL_HARD_RESET_CLIENT_V2 (opcode 7) and times the
      * server's reply (hard-reset-server/ACK/control, opcodes
-     * 4-8). One retry on silence covers a lost packet; a
-     * reply earns two more probes for a stable median.
+     * 4-8). One retry on silence covers a lost packet;
+     * waits are 900ms then 700ms (was 1400 + 1000, plus two
+     * median samples after a reply).
      */
-    private fun udpOpenVpnSamples(
+    private fun udpOpenVpnSample(
         address: InetAddress,
         port: Int,
-    ): List<Int> {
-        val samples = ArrayList<Int>()
+    ): Int {
         try {
             DatagramSocket().use { socket ->
                 socket.connect(address, port)
@@ -2564,9 +2623,7 @@ object DefaultServers {
                 probe[0] = (7 shl 3).toByte()
                 session.copyInto(probe, 1)
                 var packetId = 0
-                var waitMs = 1_400
-                var silent = 0
-                while (samples.size < 3 && silent < 2) {
+                for (waitMs in intArrayOf(900, 700)) {
                     probe[10] = 0
                     probe[11] = (packetId ushr 16).toByte()
                     probe[12] = (packetId ushr 8).toByte()
@@ -2589,27 +2646,23 @@ object DefaultServers {
                             -1
                         }
                         if (opcode in 4..8) {
-                            val rtt = elapsedMs(started)
-                            samples += rtt
-                            waitMs = (rtt * 3).coerceIn(500, 1_200)
-                        } else {
-                            silent++
+                            return elapsedMs(started)
                         }
                     } catch (_: PortUnreachableException) {
                         // ICMP unreachable: UDP port closed,
                         // no point waiting out more timeouts.
-                        return samples
+                        return -1
                     } catch (_: SocketTimeoutException) {
-                        silent++
-                        waitMs = 1_000
+                        // Silent: one shorter retry, then the
+                        // caller's TCP fallback.
                     } catch (_: Exception) {
-                        return samples
+                        return -1
                     }
                 }
             }
         } catch (_: Exception) {
         }
-        return samples
+        return -1
     }
 
     private fun elapsedMs(startedNanos: Long): Int =
