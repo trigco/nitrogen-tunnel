@@ -27,6 +27,8 @@ import com.trigco.nitrogen.R
 import com.trigco.nitrogen.core.AppActions
 import com.trigco.nitrogen.core.CrashLog
 import com.trigco.nitrogen.core.AppShortcuts
+import com.trigco.nitrogen.core.ConnectLog
+import com.trigco.nitrogen.core.UnderlayProbe
 import com.trigco.nitrogen.core.EngineDiagnostics
 import com.trigco.nitrogen.core.OpenVpnAuthPrompts
 import com.trigco.nitrogen.core.OpenVpnClient
@@ -150,6 +152,42 @@ class NitrogenVpnService : VpnService() {
 
     @Volatile
     private var xrayDetailsLabel: String = "Xray"
+
+    /** SSH-upstream phase engine (Xray over DNSTT-SSH). */
+    @Volatile
+    private var xraySshEngine: SshEngine? = null
+
+    // Xray-over-DNS underlay watchdog: after the latch, a Go
+    // core error (or SSH-upstream transport death) restarts
+    // the underlay with backoff instead of leaving a zombie
+    // Connected whose streams all die. Exhaustion errors out.
+    @Volatile
+    private var xrayUnderlayEstablished = false
+
+    /** Watchdog arms only after real Connected (probe+TUN):
+     *  a death during connect is the probe's classified
+     *  failure, never a watchdog "Connected" shortcut. */
+    @Volatile
+    private var xrayUnderlayConnected = false
+
+    @Volatile
+    private var xrayUnderlayProfile: TunnelProfile? = null
+
+    @Volatile
+    private var xrayUnderlayJson: String? = null
+
+    @Volatile
+    private var xrayUnderlayCallback: Callback? = null
+
+    @Volatile
+    private var xrayUnderlayRestartAttempts = 0
+
+    @Volatile
+    private var xrayUnderlayStableSinceMs = 0L
+
+    private val xrayUnderlayRestartInFlight =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    private var pendingXrayUnderlayRestart: Runnable? = null
 
     @Volatile
     private var wgProfile: TunnelProfile? = null
@@ -426,6 +464,11 @@ class NitrogenVpnService : VpnService() {
                     }
                     sessionEstablished = true
                     restartAttempts = 0
+                    ConnectLog.mark(
+                        "dns", "first-packet",
+                        "record=" + (type?.lowercase() ?: "dns"),
+                    )
+                    ConnectLog.connected("dns")
                     _status.value = TunnelStatus(
                         TunnelState.CONNECTED,
                         activeRecordType = type,
@@ -437,6 +480,10 @@ class NitrogenVpnService : VpnService() {
                 }
                 Mobile.StateError -> {
                     sessionEstablished = false
+                    ConnectLog.mark(
+                        "dns", "engine-error",
+                        "restartAttempt=$restartAttempts",
+                    )
                     if (!userStopped && running) {
                         // Watchdog: keep the TUN up and restart the
                         // core instead of leaving a dead VPN.
@@ -751,6 +798,13 @@ class NitrogenVpnService : VpnService() {
             )
             updateNotification()
             running = true
+            val routeStartMs = System.currentTimeMillis()
+            ConnectLog.mark(
+                "dns", "resolve",
+                "resolvers=${cfg.resolvers.size} " +
+                    "records=${cfg.recordTypes.size} " +
+                    "transport=${cfg.transport.lowercase()}",
+            )
             Mobile.start(cfg.toJson(), callback)
 
             val builder = Builder()
@@ -772,10 +826,29 @@ class NitrogenVpnService : VpnService() {
             }
             tun = builder.establish()
                 ?: throw IllegalStateException("VPN permission not granted")
+            ConnectLog.routeDns(
+                tag = "dns",
+                routes = 2,
+                defaultRoute = true,
+                defaultRouteV6 = true,
+                endpointBypass = 1,
+                mtu = cfg.effectiveTunMtu(),
+                dnsServers = listOf(
+                    "8.8.8.8", "2001:4860:4860::8888",
+                ),
+                dnsSource = "public",
+                locked = cfg.locked,
+                userConfiguredDns = false,
+                durationMs = System.currentTimeMillis() -
+                    routeStartMs,
+            )
             Mobile.startTun(tun!!.detachFd().toLong())
             tun = null
         } catch (e: Exception) {
             running = false
+            ConnectLog.failed(
+                "dns", "tun", e.javaClass.simpleName,
+            )
             _status.value = TunnelStatus(
                 TunnelState.ERROR,
                 message = e.message ?: "VPN start failed",
@@ -908,6 +981,13 @@ class NitrogenVpnService : VpnService() {
                 ovpnRelay = relay
                 activeOvpnRelay = relay
                 val relayPort = relay?.start()
+                ConnectLog.mark(
+                    "openvpn", "engine-start",
+                    "mode=" + profile.ovpnMode.name.lowercase() +
+                        " remotes=${parsed.remotes.size}" +
+                        " relay=" +
+                        (if (relayPort != null) "yes" else "no"),
+                )
                 val client = OpenVpnClient(
                     this,
                     profile,
@@ -921,6 +1001,10 @@ class NitrogenVpnService : VpnService() {
                 activeOvpnClient = client
                 client.run(relayPort)
             } catch (e: Exception) {
+                ConnectLog.failed(
+                    "openvpn", "engine-start",
+                    e.javaClass.simpleName,
+                )
                 if (generation == ovpnGeneration && !userStopped) {
                     // Locked: class/stage only — the raw
                     // message can carry the hidden host/path.
@@ -1151,13 +1235,29 @@ class NitrogenVpnService : VpnService() {
                 // resolves host+proxy for every mode and
                 // leaks the hidden endpoint to the system
                 // resolver, so it is deliberately not called.
+                val resolveStartMs = System.currentTimeMillis()
+                var resolvedCount = 0
                 for (host in SshConfig.preResolveHosts(profile)) {
                     try {
-                        java.net.InetAddress.getAllByName(host)
+                        resolvedCount += java.net.InetAddress
+                            .getAllByName(host).size
                     } catch (_: Exception) {
                     }
                 }
+                ConnectLog.mark(
+                    "ssh", "resolve",
+                    "candidates=$resolvedCount resolveMs=" +
+                        (System.currentTimeMillis() -
+                            resolveStartMs),
+                )
+                val authStartMs = System.currentTimeMillis()
                 engine.start()
+                ConnectLog.mark(
+                    "ssh", "auth-probe",
+                    "authProbeMs=" +
+                        (System.currentTimeMillis() -
+                            authStartMs),
+                )
                 CrashLog.stage("ssh engine up, establishing TUN")
                 if (generation != sshGeneration || userStopped) {
                     engine.stop()
@@ -1189,6 +1289,21 @@ class NitrogenVpnService : VpnService() {
                     return@Thread
                 }
                 tun = established
+                ConnectLog.routeDns(
+                    tag = "ssh",
+                    routes = 2,
+                    defaultRoute = true,
+                    defaultRouteV6 = true,
+                    endpointBypass = 1,
+                    mtu = 1500,
+                    dnsServers = listOf(
+                        "8.8.8.8", "2001:4860:4860::8888",
+                    ),
+                    dnsSource = "public",
+                    locked = profile.locked,
+                    userConfiguredDns = false,
+                    durationMs = 0,
+                )
                 Mobile.startTun(established.detachFd().toLong())
                 if (generation != sshGeneration || userStopped) {
                     try { Mobile.stopTun() } catch (_: Exception) {}
@@ -1196,6 +1311,7 @@ class NitrogenVpnService : VpnService() {
                     return@Thread
                 }
                 CrashLog.stage("ssh TUN up")
+                ConnectLog.connected("ssh")
                 clearAutoRestartGuard()
                 sessionEstablished = true
                 if (connectedSinceMs == 0L) {
@@ -1215,6 +1331,9 @@ class NitrogenVpnService : VpnService() {
                 // (v0.8.64 video: crash to launcher, no log).
                 val safe = Redact.safeError(
                     profile, e, "ssh start",
+                )
+                ConnectLog.failed(
+                    "ssh", "connect", e.javaClass.simpleName,
                 )
                 CrashLog.record("ssh start failed: $safe")
                 if (generation == sshGeneration && !userStopped) {
@@ -1248,8 +1367,190 @@ class NitrogenVpnService : VpnService() {
      */
     private fun stopXraySession() {
         xrayGeneration += 1
+        pendingXrayUnderlayRestart?.let {
+            watchdogHandler.removeCallbacks(it)
+        }
+        pendingXrayUnderlayRestart = null
+        xrayUnderlayEstablished = false
+        xrayUnderlayConnected = false
+        xrayUnderlayProfile = null
+        xrayUnderlayJson = null
+        xrayUnderlayCallback = null
+        xrayUnderlayRestartAttempts = 0
+        xrayUnderlayRestartInFlight.set(false)
         try { XrayEngine.stop() } catch (_: Exception) {}
+        try { xraySshEngine?.stop() } catch (_: Exception) {}
+        xraySshEngine = null
         xrayProfile = null
+    }
+
+    /**
+     * Underlay died after connect: restart the Go DNS core
+     * (and the SSH-upstream phase when present) with backoff.
+     * Existing streams die; new dials ride the fresh core via
+     * the same local ports, so no TUN rebuild is needed.
+     */
+    private fun scheduleXrayUnderlayRestart(
+        generation: Int,
+        reason: String,
+    ) {
+        if (userStopped || generation != xrayGeneration ||
+            !xrayUnderlayEstablished ||
+            !xrayUnderlayConnected
+        ) {
+            return
+        }
+        val profile = xrayUnderlayProfile ?: return
+        val json = xrayUnderlayJson ?: return
+        val callback = xrayUnderlayCallback ?: return
+        if (!xrayUnderlayRestartInFlight.compareAndSet(
+                false, true,
+            )
+        ) {
+            return
+        }
+        if (xrayUnderlayStableSinceMs > 0 &&
+            System.currentTimeMillis() -
+            xrayUnderlayStableSinceMs >= 60_000L
+        ) {
+            xrayUnderlayRestartAttempts = 0
+        }
+        xrayUnderlayRestartAttempts += 1
+        ConnectLog.mark(
+            "xray", "underlay-watchdog",
+            "mode=" + profile.xrayDnsEngineNorm + "-" +
+                (if (profile.xrayDnsEngineNorm == "dnstt") {
+                    profile.xrayDnsUpstreamNorm
+                } else {
+                    "socks5"
+                }) +
+                " restartAttempt=" +
+                xrayUnderlayRestartAttempts +
+                " reason=" + reason,
+        )
+        if (xrayUnderlayRestartAttempts >
+            MAX_SLOWDNS_RESTARTS
+        ) {
+            xrayUnderlayRestartInFlight.set(false)
+            watchdogHandler.post {
+                if (generation == xrayGeneration &&
+                    !userStopped
+                ) {
+                    val message = "SlowDNS upstream keeps " +
+                        "failing. Reconnect to retry."
+                    markTerminalError(message)
+                    stopTunnel()
+                    _status.value = TunnelStatus(
+                        TunnelState.ERROR, message = message,
+                    )
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    refreshSurfaces()
+                    stopSelf()
+                }
+            }
+            return
+        }
+        val delayMs = SshEngine.backoffMs(
+            xrayUnderlayRestartAttempts,
+        )
+        _status.value = TunnelStatus(
+            TunnelState.CONNECTING,
+            message = if (profile.locked) {
+                "Connecting locked profile…"
+            } else {
+                "DNS underlay lost, restarting " +
+                    "(attempt " +
+                    "$xrayUnderlayRestartAttempts)…"
+            },
+        )
+        watchdogHandler.post { updateNotification() }
+        val restart = Runnable {
+            pendingXrayUnderlayRestart = null
+            Thread({
+                var rescheduled = false
+                try {
+                    if (generation != xrayGeneration ||
+                        userStopped ||
+                        !xrayUnderlayEstablished
+                    ) {
+                        return@Thread
+                    }
+                    try { Mobile.stop() } catch (_: Exception) {}
+                    try {
+                        xraySshEngine?.stop()
+                    } catch (_: Exception) {}
+                    xraySshEngine = null
+                    Mobile.start(json, callback)
+                    // Give the core a bounded window to come
+                    // back before re-running the SSH phase;
+                    // the phase peek/auth is the real check.
+                    val deadline = System.currentTimeMillis() +
+                        90_000L
+                    var up = false
+                    while (System.currentTimeMillis() <
+                        deadline
+                    ) {
+                        if (generation != xrayGeneration ||
+                            userStopped
+                        ) {
+                            return@Thread
+                        }
+                        if (UnderlayProbe.peek(
+                                SLOWDNS_TRANSPORT_PORT,
+                                timeoutMs = 2_000,
+                            ) != UnderlayProbe.Kind.UNREACHABLE
+                        ) {
+                            up = true
+                            break
+                        }
+                        Thread.sleep(1_000)
+                    }
+                    if (!up) {
+                        throw IllegalStateException(
+                            "underlay restart timeout",
+                        )
+                    }
+                    startXrayUnderlayPhase(profile, generation)
+                    xrayUnderlayStableSinceMs =
+                        System.currentTimeMillis()
+                    _status.value = TunnelStatus(
+                        TunnelState.CONNECTED,
+                        message = if (profile.locked) {
+                            "Connected"
+                        } else {
+                            "Connected via Xray"
+                        },
+                    )
+                    watchdogHandler.post {
+                        updateNotification()
+                    }
+                    ConnectLog.mark(
+                        "xray", "underlay-restarted",
+                        "restartAttempt=" +
+                            xrayUnderlayRestartAttempts,
+                    )
+                } catch (e: Throwable) {
+                    if (generation == xrayGeneration &&
+                        !userStopped &&
+                        xrayUnderlayEstablished
+                    ) {
+                        xrayUnderlayRestartInFlight.set(false)
+                        scheduleXrayUnderlayRestart(
+                            generation,
+                            e.javaClass.simpleName,
+                        )
+                        rescheduled = true
+                    }
+                } finally {
+                    if (!rescheduled) {
+                        xrayUnderlayRestartInFlight.set(false)
+                    }
+                }
+            }, "xray-underlay-restart")
+                .apply { isDaemon = true }.start()
+        }
+        pendingXrayUnderlayRestart = restart
+        watchdogHandler.postDelayed(restart, delayMs)
     }
 
     private fun stopWireGuardSession() {
@@ -1292,7 +1593,9 @@ class NitrogenVpnService : VpnService() {
     private fun establishSocksTun(
         mtu: Int = 1500,
         dnsOverride: String = "",
+        locked: Boolean = false,
     ) {
+        val routeStartMs = System.currentTimeMillis()
         val builder = Builder()
             .setSession("Nitrogen Tunnel")
             .addAddress("10.10.10.2", 32)
@@ -1331,10 +1634,42 @@ class NitrogenVpnService : VpnService() {
         val established = builder.establish()
             ?: throw IllegalStateException("VPN permission not granted")
         tun = established
+        val effectiveDns = dnsServers.ifEmpty {
+            listOf("8.8.8.8", "2001:4860:4860::8888")
+        }
+        ConnectLog.routeDns(
+            tag = "xray",
+            routes = 2,
+            defaultRoute = true,
+            defaultRouteV6 = true,
+            endpointBypass = 1,
+            mtu = mtu,
+            dnsServers = effectiveDns,
+            dnsSource = if (dnsServers.isEmpty()) {
+                "public"
+            } else {
+                "override"
+            },
+            locked = locked,
+            userConfiguredDns = dnsServers.isNotEmpty() &&
+                !locked,
+            durationMs = System.currentTimeMillis() -
+                routeStartMs,
+        )
         Mobile.startTun(established.detachFd().toLong())
     }
 
     private fun engineConnected(sinceMs: Long) {
+        if (wgProfile == null &&
+            xrayProfile?.xrayOverDns == true
+        ) {
+            xrayUnderlayConnected = true
+            xrayUnderlayStableSinceMs =
+                System.currentTimeMillis()
+        }
+        ConnectLog.connected(
+            if (wgProfile != null) "wireguard" else "xray",
+        )
         clearAutoRestartGuard()
         clearTerminalError()
         sessionEstablished = true
@@ -1391,12 +1726,26 @@ class NitrogenVpnService : VpnService() {
             Redact.safeError(it, e, "$tag start")
         } ?: "$tag failed (${e.javaClass.simpleName})."
         CrashLog.record("$tag start failed: $safe")
+        if (generation == current() && !userStopped &&
+            stageError?.stage != WgStage.STOPPED
+        ) {
+            ConnectLog.failed(
+                tag,
+                stageError?.stage?.wire ?: "connect",
+                e.javaClass.simpleName,
+            )
+        }
         if (generation != current() || userStopped) return
         if (stageError?.stage == WgStage.STOPPED) return
         Log.e(TAG, "$tag start failed: $safe")
         val message = when {
             stageError != null -> stageError.message
                 ?: WireGuardStages.userMessage(stageError.stage)
+            // Secret-free stage hints (SSH-upstream shape)
+            // stay visible even locked: they name no host,
+            // domain or credential.
+            e.message?.startsWith("SlowDNS upstream") == true ->
+                e.message!!
             profile?.locked == true ->
                 "Connection failed. Locked profile " +
                     "details are hidden."
@@ -1451,11 +1800,27 @@ class NitrogenVpnService : VpnService() {
         val generation = xrayGeneration
         Thread({
             try {
-                if (profile.xrayOverDns) startDnsTransportForXray(profile, generation)
+                if (profile.xrayOverDns) {
+                    startDnsTransportForXray(profile, generation)
+                    if (generation != xrayGeneration ||
+                        userStopped
+                    ) {
+                        return@Thread
+                    }
+                    startXrayUnderlayPhase(profile, generation)
+                }
                 if (generation != xrayGeneration || userStopped) return@Thread
                 CrashLog.init(applicationContext)
                 CrashLog.stage("xray start")
+                val xrayStartMs = System.currentTimeMillis()
                 XrayEngine.start(profile)
+                ConnectLog.mark(
+                    "xray", "handshake-probe",
+                    "handshakeProbeMs=" +
+                        (System.currentTimeMillis() -
+                            xrayStartMs) +
+                        " probeMs=${XrayEngine.lastProbeMs}",
+                )
                 if (generation != xrayGeneration || userStopped) {
                     XrayEngine.stop()
                     return@Thread
@@ -1463,6 +1828,7 @@ class NitrogenVpnService : VpnService() {
                 establishSocksTun(
                     profile.xrayMtu.takeIf { it in 1280..1500 } ?: 1500,
                     profile.xrayDnsOverride,
+                    locked = profile.locked,
                 )
                 CrashLog.stage("xray TUN up")
                 engineConnected(XrayEngine.connectedSinceMs)
@@ -1484,6 +1850,214 @@ class NitrogenVpnService : VpnService() {
      * publicKey fallback. Nothing secret is logged; Go error
      * text goes through Redact before it can surface.
      */
+
+    /**
+     * DNSTT upstream phase (v0.8.92), after the raw forwarder
+     * is up on 1081 and before Xray starts:
+     * - ssh: provider upstream is an SSH daemon (normal
+     *   SlowDNS account). SSH auth over the raw stream via
+     *   SshEngine, serving SOCKS on 1082; Xray's pre-dialer
+     *   then dials the Xray server through SSH direct-tcpip.
+     * - raw: upstream should be the Xray listener. Peek one
+     *   stream: an SSH banner means the account is SSH-shaped
+     *   and raw can never work — fail fast naming the fix.
+     * - socks5 / Nitrogen engine: nothing extra.
+     * Logs: mode always; resolver/record/transport class only
+     * when unlocked; never domain, key or host.
+     */
+    private fun startXrayUnderlayPhase(
+        profile: TunnelProfile,
+        generation: Int,
+    ) {
+        val engine = profile.xrayDnsEngineNorm
+        val upstream = if (engine == "dnstt") {
+            profile.xrayDnsUpstreamNorm
+        } else {
+            "socks5"
+        }
+        val link = try {
+            XrayConfig.parseAny(profile.xrayConfig.trim())
+        } catch (_: Exception) {
+            null
+        }
+        val wsTls = link?.network == "ws" &&
+            link.security == "tls"
+        ConnectLog.mark(
+            "xray", "underlay",
+            "mode=$engine-$upstream" +
+                (if (profile.locked) {
+                    ""
+                } else {
+                    " net=" + (link?.network ?: "tcp") +
+                        " security=" +
+                        (link?.security ?: "none") +
+                        " wsTls=" + (if (wsTls) "yes" else "no")
+                }),
+        )
+        if (engine != "dnstt") return
+        when (upstream) {
+            "ssh" -> {
+                if (link == null) {
+                    throw IllegalStateException(
+                        "SlowDNS upstream SSH phase needs a " +
+                            "valid Xray link.",
+                    )
+                }
+                val sshProfile = profile.copy(
+                    profileType =
+                        com.trigco.nitrogen.model
+                            .ProfileType.SSH,
+                    sshMode =
+                        com.trigco.nitrogen.model
+                            .SshMode.SLOWDNS,
+                    // Channel target identity for the probe;
+                    // the dial itself rides the raw port.
+                    sshHost = link.host,
+                    sshPort = link.port,
+                    sshUsername = profile.xrayDnsSshUsername,
+                    sshPassword = profile.xrayDnsSshPassword,
+                    sshPrivateKey = "",
+                    sshHostKeyFingerprint =
+                        profile.xrayDnsSshHostKeyFingerprint,
+                    sshConnections = 1,
+                    sshUdpgwPort = 0,
+                )
+                val sshEngine = SshEngine(
+                    profile = sshProfile,
+                    protect = { socket -> protect(socket) },
+                    transportPort = SLOWDNS_TRANSPORT_PORT,
+                    onHostKeyPin = { fingerprint, key ->
+                        persistXraySshPin(
+                            profile, fingerprint, key,
+                        )
+                    },
+                    onTransportDead = {
+                        scheduleXrayUnderlayRestart(
+                            generation, "ssh-transport",
+                        )
+                    },
+                    socksPort =
+                        XrayConfig.SSH_UPSTREAM_SOCKS_PORT,
+                )
+                xraySshEngine = sshEngine
+                val sshStartMs = System.currentTimeMillis()
+                try {
+                    sshEngine.start()
+                } catch (e: Throwable) {
+                    ConnectLog.mark(
+                        "xray", "underlay-ssh",
+                        "mode=dnstt-ssh authMs=" +
+                            (System.currentTimeMillis() -
+                                sshStartMs) +
+                            " error=" +
+                            e.javaClass.simpleName,
+                    )
+                    throw IllegalStateException(
+                        "SlowDNS upstream SSH login failed. " +
+                            "Check the SlowDNS account " +
+                            "username and password.",
+                    )
+                }
+                if (generation != xrayGeneration ||
+                    userStopped
+                ) {
+                    sshEngine.stop()
+                    throw IllegalStateException(
+                        "Xray-over-DNS cancelled",
+                    )
+                }
+                ConnectLog.mark(
+                    "xray", "underlay-ssh",
+                    "mode=dnstt-ssh authMs=" +
+                        (System.currentTimeMillis() -
+                            sshStartMs) +
+                        " socksPort=" +
+                        XrayConfig.SSH_UPSTREAM_SOCKS_PORT,
+                )
+            }
+            "raw" -> {
+                val peekStartMs = System.currentTimeMillis()
+                val kind = UnderlayProbe.peek(
+                    SLOWDNS_TRANSPORT_PORT,
+                )
+                ConnectLog.mark(
+                    "xray", "underlay-peek",
+                    "mode=dnstt-raw upstreamClass=" +
+                        kind.name.lowercase() +
+                        " peekMs=" +
+                        (System.currentTimeMillis() -
+                            peekStartMs),
+                )
+                if (kind == UnderlayProbe.Kind.SSH_BANNER) {
+                    throw IllegalStateException(
+                        "SlowDNS upstream is SSH, not Xray. " +
+                            "Edit the profile: DNSTT " +
+                            "upstream = SSH, then enter " +
+                            "the SlowDNS account username " +
+                            "and password.",
+                    )
+                }
+            }
+            else -> Unit // socks5: explicit, nothing to probe
+        }
+    }
+
+    /** Persist the SSH-upstream TOFU pin into the Xray
+     *  profile (identity-checked like the SSH profile pin). */
+    private fun persistXraySshPin(
+        profile: TunnelProfile,
+        fingerprint: String,
+        key: ByteArray,
+    ): Boolean = try {
+        runBlocking {
+            val store = ProfileStore(applicationContext)
+            val library = store.loadLibrary()
+            fun identityMatches(entry: TunnelProfile): Boolean =
+                entry.isXray &&
+                    entry.xrayConfig == profile.xrayConfig &&
+                    entry.effectiveXrayDnsDomain ==
+                    profile.effectiveXrayDnsDomain
+            val entry = library.profiles.firstOrNull {
+                profile.id.isNotBlank() && it.id == profile.id &&
+                    identityMatches(it)
+            } ?: library.active?.takeIf { identityMatches(it) }
+                ?: library.profiles
+                    .filter { identityMatches(it) }
+                    .singleOrNull()
+            when {
+                entry != null -> {
+                    when {
+                        entry.xrayDnsSshHostKeyFingerprint
+                            .isBlank() -> {
+                            store.saveLibrary(
+                                library.update(
+                                    entry.id,
+                                    entry.copy(
+                                        xrayDnsSshHostKeyFingerprint =
+                                            fingerprint,
+                                    ),
+                                ),
+                            )
+                            true
+                        }
+                        else -> SshConfig.fingerprintMatches(
+                            entry.xrayDnsSshHostKeyFingerprint,
+                            key,
+                        )
+                    }
+                }
+                else -> false
+            }
+        }
+    } catch (e: Throwable) {
+        Log.e(
+            TAG,
+            "Xray SSH pin persist failed: " +
+                e.javaClass.simpleName,
+        )
+        false
+    }
+
     private fun startDnsTransportForXray(profile: TunnelProfile, generation: Int) {
         val engine = profile.xrayDnsEngineNorm
         if (engine !in setOf("nitrogen", "dnstt")) {
@@ -1590,19 +2164,68 @@ class NitrogenVpnService : VpnService() {
             override fun onState(state: String, message: String, recordType: String) {
                 when (state) {
                     Mobile.StateConnected -> latch.countDown()
-                    Mobile.StateError -> { error.set(message); latch.countDown() }
+                    Mobile.StateError -> {
+                        error.set(message)
+                        latch.countDown()
+                        // Death after the latch was invisible
+                        // (zombie Connected): watchdog it.
+                        if (xrayUnderlayEstablished &&
+                            !userStopped &&
+                            generation == xrayGeneration
+                        ) {
+                            scheduleXrayUnderlayRestart(
+                                generation, "core-error",
+                            )
+                        }
+                    }
                     else -> Unit
                 }
             }
         }
+        val resolverClass = when {
+            explicitResolver.isNotEmpty() -> "user"
+            dnstt -> "public"
+            else -> "profile"
+        }
+        ConnectLog.mark(
+            "xray", "underlay-start",
+            "mode=$engine" +
+                (if (engine == "dnstt") {
+                    "-" + profile.xrayDnsUpstreamNorm
+                } else {
+                    "-socks5"
+                }) +
+                (if (profile.locked) {
+                    ""
+                } else {
+                    " resolverClass=$resolverClass" +
+                        " resolvers=${resolvers.size}" +
+                        " recordClass=" +
+                        (if (dnstt) "txt" else record) +
+                        " transportClass=$transport"
+                }),
+        )
+        val underlayStartMs = System.currentTimeMillis()
         slowDnsActive = true
         Mobile.start(json, callback)
         val ready = latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
+        ConnectLog.mark(
+            "xray", "underlay-ready",
+            "mode=$engine ready=" +
+                (if (ready && error.get() == null) {
+                    "yes"
+                } else {
+                    "no"
+                }) +
+                " underlayMs=" +
+                (System.currentTimeMillis() - underlayStartMs),
+        )
         if (generation != xrayGeneration || userStopped) {
             throw IllegalStateException("Xray-over-DNS cancelled")
         }
         if (!ready || error.get() != null) {
             slowDnsActive = false
+            xrayUnderlayEstablished = false
             try { Mobile.stop() } catch (_: Exception) {}
             throw IllegalStateException(
                 Redact.safeMessage(
@@ -1614,6 +2237,12 @@ class NitrogenVpnService : VpnService() {
                 ),
             )
         }
+        xrayUnderlayProfile = profile
+        xrayUnderlayJson = json
+        xrayUnderlayCallback = callback
+        xrayUnderlayEstablished = true
+        xrayUnderlayStableSinceMs =
+            System.currentTimeMillis()
     }
 
     private fun startWireGuard(profile: TunnelProfile) {
@@ -1666,8 +2295,21 @@ class NitrogenVpnService : VpnService() {
                 // first A record was ever tried. Now every A
                 // record is a candidate and an unresolvable
                 // endpoint fails fast with stage=resolve.
+                val resolveStartMs = System.currentTimeMillis()
                 val candidates =
                     WireGuardEngine.resolveCandidates(cfg)
+                ConnectLog.mark(
+                    "wireguard", "resolve",
+                    "peers=${cfg.peers.size} candidates=" +
+                        candidates.sumOf { it.size } +
+                        " candidateCounts=" +
+                        candidates.joinToString(",") {
+                            it.size.toString()
+                        } +
+                        " resolveMs=" +
+                        (System.currentTimeMillis() -
+                            resolveStartMs),
+                )
                 val attempts = WireGuardStages.attemptCount(
                     candidates.map { it.size },
                 )
@@ -1741,6 +2383,15 @@ class NitrogenVpnService : VpnService() {
                         "wireguard start mtu=$mtu " +
                             "attempt=$attempt/$attempts",
                     )
+                    ConnectLog.mark(
+                        "wireguard", "candidate",
+                        "candidateIndex=${attempt - 1} " +
+                            "candidates=" +
+                            candidates.sumOf { it.size } +
+                            " attempt=$attempt/$attempts",
+                    )
+                    val handshakeStartMs =
+                        System.currentTimeMillis()
                     try {
                         WireGuardEngine.startAttempt(
                             profile, cfg, resolved,
@@ -1748,6 +2399,15 @@ class NitrogenVpnService : VpnService() {
                             timeoutSeconds, attempt, attempts,
                         )
                     } catch (e: WgStageException) {
+                        ConnectLog.mark(
+                            "wireguard", "handshake",
+                            "attempt=$attempt/$attempts " +
+                                "candidateIndex=${attempt - 1}" +
+                                " handshakeMs=" +
+                                (System.currentTimeMillis() -
+                                    handshakeStartMs) +
+                                " stage=${e.stage.wire}",
+                        )
                         lastFailure = e
                         // Only a handshake timeout earns the
                         // next A record: resolve/config/tun/
@@ -1777,6 +2437,14 @@ class NitrogenVpnService : VpnService() {
                         WireGuardEngine.stop()
                         return@Thread
                     }
+                    ConnectLog.mark(
+                        "wireguard", "handshake-probe",
+                        "attempt=$attempt/$attempts " +
+                            "candidateIndex=${attempt - 1}" +
+                            " handshakeProbeMs=" +
+                            (System.currentTimeMillis() -
+                                handshakeStartMs),
+                    )
                     CrashLog.stage("wireguard handshake up")
                     engineConnected(
                         WireGuardEngine.connectedSinceMs,
@@ -1816,6 +2484,7 @@ class NitrogenVpnService : VpnService() {
         cfg: WireGuardConfig.Config,
         mtu: Int,
     ): android.os.ParcelFileDescriptor {
+        val routeStartMs = System.currentTimeMillis()
         val builder = Builder()
             .setSession("Nitrogen Tunnel")
             .setMtu(mtu)
@@ -1837,6 +2506,7 @@ class NitrogenVpnService : VpnService() {
         }
         val fullV4 = routes.contains("0.0.0.0/0")
         val fullV6 = routes.contains("::/0")
+        var blockingRouteOk = true
         val hasV4Addr = cfg.addresses.any { !it.contains(":") }
         val hasV6Addr = cfg.addresses.any { it.contains(":") }
         try {
@@ -1853,6 +2523,7 @@ class NitrogenVpnService : VpnService() {
                 builder.addRoute("0.0.0.0", 0)
             }
         } catch (e: Throwable) {
+            blockingRouteOk = false
             com.trigco.nitrogen.core.AppLog.add(
                 "wireguard",
                 "stage=tun-blocking-route result=fail " +
@@ -1860,17 +2531,40 @@ class NitrogenVpnService : VpnService() {
                     "(other family may bypass TUN)",
             )
         }
-        WireGuardConfig.effectiveDnsServers(profile, cfg)
-            .forEach { builder.addDnsServer(it) }
+        val dnsServers =
+            WireGuardConfig.effectiveDnsServers(profile, cfg)
+        dnsServers.forEach { builder.addDnsServer(it) }
+        val dnsSource = when {
+            profile.wgDnsOverride.isNotBlank() -> "override"
+            cfg.dns.isNotEmpty() -> "config"
+            else -> "public"
+        }
         try {
             builder.addDisallowedApplication(packageName)
         } catch (_: PackageManager.NameNotFoundException) {
         }
-        return builder.establish()
+        val established = builder.establish()
             ?: throw WgStageException(
                 WgStage.TUN,
                 WireGuardStages.userMessage(WgStage.TUN),
             )
+        ConnectLog.routeDns(
+            tag = "wireguard",
+            routes = routes.size,
+            defaultRoute = fullV4,
+            defaultRouteV6 = fullV6 ||
+                (fullV4 && blockingRouteOk),
+            endpointBypass = 1,
+            mtu = mtu,
+            dnsServers = dnsServers,
+            dnsSource = dnsSource,
+            locked = profile.locked,
+            userConfiguredDns =
+                dnsSource == "override" && !profile.locked,
+            durationMs = System.currentTimeMillis() -
+                routeStartMs,
+        )
+        return established
     }
 
     private fun startSlowDnsTransport(
@@ -1889,6 +2583,19 @@ class NitrogenVpnService : VpnService() {
         slowDnsActive = true
         slowDnsEstablished = false
         slowDnsRestartAttempts = 0
+        val underlayStartMs = System.currentTimeMillis()
+        ConnectLog.mark(
+            "ssh", "underlay-start",
+            "mode=dnstt-ssh" +
+                (if (profile.locked) {
+                    ""
+                } else {
+                    " resolverClass=profile resolvers=1" +
+                        " recordClass=txt" +
+                        " transportClass=" +
+                        profile.sshDnsTransport.name.lowercase()
+                }),
+        )
         try {
             startSlowDnsCore(profile, generation)
         } catch (e: Throwable) {
@@ -1901,6 +2608,12 @@ class NitrogenVpnService : VpnService() {
         }
         slowDnsEstablished = true
         slowDnsStableSinceMs = System.currentTimeMillis()
+        ConnectLog.mark(
+            "ssh", "underlay-ready",
+            "mode=dnstt-ssh ready=yes underlayMs=" +
+                (System.currentTimeMillis() -
+                    underlayStartMs),
+        )
         return SLOWDNS_TRANSPORT_PORT
     }
 
@@ -1920,7 +2633,7 @@ class NitrogenVpnService : VpnService() {
             Redact.safeMessage(
                 profile,
                 "stage=start transport=${cfg.transport} " +
-                    "resolver=${cfg.resolver} records=txt " +
+                    "resolvers=1 records=txt " +
                     "dnsttCompat=true",
                 "slowdns start",
             ),
@@ -2270,6 +2983,7 @@ class NitrogenVpnService : VpnService() {
         if (generation != ovpnGeneration) return
         when (status.state) {
             TunnelState.CONNECTED -> {
+                ConnectLog.connected("openvpn")
                 if (connectedSinceMs == 0L) {
                     connectedSinceMs =
                         ovpnClient?.connectedSinceMs
@@ -2286,6 +3000,15 @@ class NitrogenVpnService : VpnService() {
             }
             TunnelState.ERROR, TunnelState.DISCONNECTED -> {
                 sessionEstablished = false
+                if (status.state == TunnelState.ERROR) {
+                    ConnectLog.failed(
+                        "openvpn",
+                        status.ovpnError?.stage?.name
+                            ?.lowercase() ?: "connect",
+                        status.ovpnError?.stage?.name
+                            ?.lowercase() ?: "error",
+                    )
+                }
                 if (status.state == TunnelState.DISCONNECTED) {
                     connectedSinceMs = 0L
                 }

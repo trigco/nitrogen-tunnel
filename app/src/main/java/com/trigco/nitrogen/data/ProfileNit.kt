@@ -980,6 +980,10 @@ object ProfileNit {
             "xrayOverDns" to profile.xrayOverDns,
             "xrayDnsEngine" to profile.xrayDnsEngine,
             "xrayDnsUpstream" to profile.xrayDnsUpstream,
+            "xrayDnsSshUsername" to profile.xrayDnsSshUsername,
+            "xrayDnsSshPassword" to profile.xrayDnsSshPassword,
+            "xrayDnsSshHostKeyFingerprint" to
+                profile.xrayDnsSshHostKeyFingerprint,
             "xrayDnsDomain" to profile.xrayDnsDomain,
             "xrayDnsPublicKey" to profile.xrayDnsPublicKey,
             "xrayDnsResolver" to profile.xrayDnsResolver,
@@ -1067,6 +1071,15 @@ object ProfileNit {
                     "Unknown Xray DNS record type in profile file.",
                 )
             }
+            val dnsUpstream = str("xrayDnsUpstream")
+                .lowercase()
+            if (dnsUpstream !in
+                setOf("", "raw", "socks5", "ssh")
+            ) {
+                throw NitException(
+                    "Unknown DNSTT upstream in profile file.",
+                )
+            }
             val legacyResolver = str("resolver").takeIf {
                 it.isNotEmpty() && it.none { c -> c.isWhitespace() }
             }
@@ -1119,7 +1132,11 @@ object ProfileNit {
                 xrayExpectStatus = (obj["xrayExpectStatus"] as? Number)?.toInt() ?: 0,
                 xrayOverDns = overDns,
                 xrayDnsEngine = dnsEngine,
-                xrayDnsUpstream = str("xrayDnsUpstream").lowercase(),
+                xrayDnsUpstream = dnsUpstream,
+                xrayDnsSshUsername = str("xrayDnsSshUsername"),
+                xrayDnsSshPassword = raw("xrayDnsSshPassword"),
+                xrayDnsSshHostKeyFingerprint =
+                    str("xrayDnsSshHostKeyFingerprint"),
                 xrayDnsDomain = str("xrayDnsDomain"),
                 xrayDnsPublicKey = str("xrayDnsPublicKey"),
                 xrayDnsResolver = str("xrayDnsResolver"),

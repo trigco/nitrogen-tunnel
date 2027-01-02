@@ -1480,6 +1480,26 @@ object XrayConfig {
                 return "Xray over $label needs the $label " +
                     "public key (64 hex)."
             }
+            val upstream = profile.xrayDnsUpstreamNorm
+            if (dnstt && upstream !in
+                setOf("raw", "socks5", "ssh")
+            ) {
+                return "Unknown DNSTT upstream — choose Raw, " +
+                    "SOCKS5 or SSH."
+            }
+            if (upstream == "ssh") {
+                if (!dnstt) {
+                    return "SSH upstream needs the DNSTT " +
+                        "engine — Nitrogen DNS already " +
+                        "carries the Xray stream."
+                }
+                if (profile.xrayDnsSshUsername.isBlank() ||
+                    profile.xrayDnsSshPassword.isEmpty()
+                ) {
+                    return "SSH upstream needs the SlowDNS " +
+                        "account username and password."
+                }
+            }
         }
         val pin = profile.xrayPinnedPeerCertSha256
             .ifBlank { link.pinnedPeerCertSha256 }
@@ -1550,6 +1570,10 @@ object XrayConfig {
      *  starts the DNS transport on this port first. */
     const val DNS_TRANSPORT_SOCKS_PORT = 1081
 
+    /** Local SOCKS the SSH-upstream phase serves (DNSTT raw
+     *  1081 -> SSH auth -> this SOCKS -> Xray pre-dialer). */
+    const val SSH_UPSTREAM_SOCKS_PORT = 1082
+
     /**
      * Structured profile JSON for Go StartXray (schema in
      * vaydns-xwg/mobile/xray.go header). ONLY schema fields are
@@ -1585,7 +1609,7 @@ object XrayConfig {
         // name outside the DNSTT/Nitrogen underlay, and the
         // pre-dialer match is on this exact address string.
         val dialHost = runCatching {
-            val h = link.host.trim().trim('[', ']')
+            val h = canonicalDialHost(link.host)
             if (profile.xrayOverDns ||
                 h.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
                 h.contains(':')
@@ -1759,7 +1783,30 @@ object XrayConfig {
         putJson("finalmask", link.finalmask)
         if (link.mux.trimStart().startsWith("{")) putJson("mux", link.mux)
         putJson("sniffing", link.sniffing)
-        putJson("sockopt", link.sockopt)
+        // Pre-dialer fail-closed (v0.8.92): with a combo /
+        // over-DNS chain the Go pre-dialer matches the exact
+        // address:port. A sockopt domainStrategy of UseIP /
+        // IPIfNonMatch resolves the name first, the dial
+        // address becomes an IP, the match misses and Xray
+        // dials DIRECT with no log. Force AsIs so the name
+        // reaches the pre-dialer unresolved, always.
+        if (comboObject(profile) != null) {
+            val sockopt = try {
+                if (link.sockopt.isBlank()) {
+                    JSONObject()
+                } else {
+                    JSONObject(link.sockopt)
+                }
+            } catch (e: Exception) {
+                throw IllegalArgumentException(
+                    "sockopt is not valid JSON",
+                )
+            }
+            sockopt.put("domainStrategy", "AsIs")
+            o.put("sockopt", sockopt)
+        } else {
+            putJson("sockopt", link.sockopt)
+        }
         putJson("headers", link.headers)
         if (link.extra.isNotBlank() && link.network == "xhttp") {
             putJson("xhttpExtra", link.extra)
@@ -1871,6 +1918,27 @@ object XrayConfig {
     }
 
     /**
+     * Canonical dial address for the pre-dialer exact match:
+     * hostname lowercased, trailing dot stripped; IPv6 in
+     * compressed canonical form without brackets/zone. A
+     * non-canonical spelling (EXAMPLE.com., [0:0::1]) used to
+     * miss the Go match and dial direct silently.
+     */
+    fun canonicalDialHost(raw: String): String {
+        val h = raw.trim().trim('[', ']')
+            .substringBefore('%')
+        if (h.contains(':')) {
+            return try {
+                java.net.InetAddress.getByName(h)
+                    .hostAddress?.lowercase() ?: h.lowercase()
+            } catch (_: Exception) {
+                h.lowercase()
+            }
+        }
+        return h.lowercase().trimEnd('.')
+    }
+
+    /**
      * Embedded combo object (Go comboConfig), or null for
      * direct. Xray-over-DNS maps to socks5 via the DNS engine
      * SOCKS — the same pre-dialer shape, no Go field needed.
@@ -1884,14 +1952,24 @@ object XrayConfig {
             // Only an explicit socks5 upstream (own server
             // -> microsocks) and the Nitrogen engine (its
             // balancer re-speaks SOCKS) use socks5 mode.
+            val sshUpstream =
+                profile.xrayDnsEngineNorm == "dnstt" &&
+                    profile.xrayDnsUpstreamNorm == "ssh"
             val mode = if (
                 profile.xrayDnsEngineNorm == "dnstt" &&
-                profile.xrayDnsUpstreamNorm != "socks5"
+                profile.xrayDnsUpstreamNorm == "raw"
             ) "raw" else "socks5"
             return JSONObject()
                 .put("mode", mode)
                 .put("proxyHost", "127.0.0.1")
-                .put("proxyPort", DNS_TRANSPORT_SOCKS_PORT)
+                .put(
+                    "proxyPort",
+                    if (sshUpstream) {
+                        SSH_UPSTREAM_SOCKS_PORT
+                    } else {
+                        DNS_TRANSPORT_SOCKS_PORT
+                    },
+                )
         }
         val combo = profile.xrayCombo.trim().lowercase()
         if (combo.isEmpty() || combo == "direct") return null

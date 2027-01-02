@@ -823,6 +823,30 @@ class MainViewModel(
             xrayOverDns = template.xrayOverDns,
             xrayDnsEngine = template.xrayDnsEngine.trim()
                 .lowercase().ifEmpty { "nitrogen" },
+            // Explicit upstream/SSH creds from the template:
+            // inheriting the previous profile's stale socks5
+            // here resurrected the DNSTT greeting bug.
+            xrayDnsUpstream = if (template.xrayOverDns) {
+                template.xrayDnsUpstream.trim().lowercase()
+            } else {
+                ""
+            },
+            xrayDnsSshUsername = if (template.xrayOverDns) {
+                template.xrayDnsSshUsername
+            } else {
+                ""
+            },
+            xrayDnsSshPassword = if (template.xrayOverDns) {
+                template.xrayDnsSshPassword
+            } else {
+                ""
+            },
+            xrayDnsSshHostKeyFingerprint =
+                if (template.xrayOverDns) {
+                    template.xrayDnsSshHostKeyFingerprint
+                } else {
+                    ""
+                },
             // Underlay secrets only while over-DNS is on
             // (same rule as withoutStaleEngineFields).
             xrayDnsDomain = if (template.xrayOverDns) {
@@ -974,6 +998,26 @@ class MainViewModel(
                 "dnstt"
             } else {
                 "nitrogen"
+            },
+            xrayDnsUpstream = if (panelOverDns) {
+                xray.dnsUpstream.trim().lowercase()
+            } else {
+                ""
+            },
+            xrayDnsSshUsername = if (panelOverDns) {
+                xray.dnsSshUsername
+            } else {
+                ""
+            },
+            xrayDnsSshPassword = if (panelOverDns) {
+                xray.dnsSshPassword
+            } else {
+                ""
+            },
+            xrayDnsSshHostKeyFingerprint = if (panelOverDns) {
+                xray.dnsSshHostKeyFingerprint
+            } else {
+                ""
             },
             xrayDnsDomain = if (panelOverDns) {
                 xray.dnsDomain.trim()

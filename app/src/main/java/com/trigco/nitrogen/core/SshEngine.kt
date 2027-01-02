@@ -78,6 +78,10 @@ class SshEngine(
      * keeps retrying against the same raw port meanwhile.
      */
     private val onTransportDead: (() -> Unit)? = null,
+    /** Local SOCKS listen port. 1080 for a normal SSH
+     *  profile (tun2socks target); the Xray SSH-upstream
+     *  phase serves 1082 so it never collides with TUN. */
+    private val socksPort: Int = SOCKS_PORT,
 ) {
     @Volatile
     private var running = false
@@ -604,6 +608,18 @@ class SshEngine(
                 " bytesOut=${transportBytesOut.get()}" +
                 " banners=${bannerCount.get()}",
         )
+        ConnectLog.mark(
+            "ssh", "auth",
+            "authMs=" +
+                (System.currentTimeMillis() - started) +
+                " credKind=" +
+                (if (profile.sshPrivateKey.isNotBlank()) {
+                    "key"
+                } else {
+                    "password"
+                }) +
+                " banners=${bannerCount.get()}",
+        )
         return session
     }
 
@@ -626,7 +642,7 @@ class SshEngine(
                         ) {
                             AppLog.add(
                                 "ssh",
-                                "Host key $fingerprint (first " +
+                                "Host key seen (first " +
                                     "seen; pinning to profile)",
                             )
                         }
@@ -793,6 +809,12 @@ class SshEngine(
             val line = firstLine.toString()
             if (line.startsWith("SSH-")) {
                 bannerCount.incrementAndGet()
+                ConnectLog.mark(
+                    "ssh", "banner",
+                    "bannerMs=" +
+                        (System.currentTimeMillis() -
+                            dialStartedMs),
+                )
                 AppLog.add(
                     "ssh",
                     "stage=banner ms=" +
@@ -916,7 +938,7 @@ class SshEngine(
     private fun startSocksServer() {
         val server = ServerSocket()
         server.reuseAddress = true
-        server.bind(InetSocketAddress("127.0.0.1", SOCKS_PORT))
+        server.bind(InetSocketAddress("127.0.0.1", socksPort))
         socksServer = server
         Thread({
             while (running) {
@@ -1166,6 +1188,18 @@ class SshEngine(
                         " bytesIn=${transportBytesIn.get()}" +
                         " bytesOut=${transportBytesOut.get()}",
                 )
+                ConnectLog.mark(
+                    "ssh", "probe",
+                    "target=$target probeMs=" +
+                        (System.currentTimeMillis() - started),
+                )
+                if (target == "dns") {
+                    ConnectLog.dnsProbe(
+                        "ssh", "ok",
+                        System.currentTimeMillis() - started,
+                        "target=dns",
+                    )
+                }
                 CrashLog.stage("ssh probe ok")
                 return
             }

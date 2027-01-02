@@ -40,6 +40,8 @@ class OpenVpnClient(
      *  the tail so cert-only -> vpn/vpn advances once each. */
     private val credAttempts:
         List<OpenVpnConfig.CredAttempt>? = null,
+    private val credAttemptIndex: Int = 1,
+    private val credAttemptTotal: Int = 0,
     private val onStatus: (TunnelStatus) -> Unit,
 ) : ClientAPI_OpenVPNClient() {
 
@@ -53,6 +55,15 @@ class OpenVpnClient(
     private var configSearchDomains = emptyList<String>()
     private var mtu = 0
     private var sessionName = "Nitrogen Tunnel"
+    private var tunRoutes = 0
+    private var tunDefaultV4 = false
+    private var tunDefaultV6 = false
+    private var tunExcludedRoutes = 0
+    private var tunAddresses = 0
+    private var tunEstablishStartMs = 0L
+    private var connectStartMs = 0L
+    private var authStartMs = 0L
+    private val seenEvents = mutableSetOf<String>()
 
     @Volatile
     private var connectedSinceMsInternal: Long = 0
@@ -210,6 +221,15 @@ class OpenVpnClient(
      * ONCE with that pair before any error reaches the UI.
      */
     fun run(relayPort: Int?) {
+        ConnectLog.credAttempt(
+            "openvpn",
+            credAttemptIndex,
+            if (credAttemptTotal > 0) {
+                credAttemptTotal
+            } else {
+                attempts.size
+            },
+        )
         attempts.firstOrNull()?.let { first ->
             forceAuthUserPass = first.forceAuthUserPass
             effective = profile.copy(
@@ -342,6 +362,14 @@ class OpenVpnClient(
                         prompt,
                         onStoreProfile,
                         credAttempts = attempts.drop(1),
+                        credAttemptIndex = credAttemptIndex + 1,
+                        credAttemptTotal = if (
+                            credAttemptTotal > 0
+                        ) {
+                            credAttemptTotal
+                        } else {
+                            attempts.size
+                        },
                         onStatus = onStatus,
                     )
                     activeChild = child
@@ -433,7 +461,10 @@ class OpenVpnClient(
             configSearchDomains = parsed.searchDomains
             if (!profile.locked) {
                 parsed.warnings.forEach {
-                    AppLog.add("openvpn", it)
+                    AppLog.add(
+                        "openvpn",
+                        SafeError.redactIdentifiers(it),
+                    )
                 }
             }
         }
@@ -618,6 +649,17 @@ class OpenVpnClient(
                 message = connectingMessage(),
             ),
         )
+        connectStartMs = System.currentTimeMillis()
+        ConnectLog.mark(
+            "openvpn", "first-packet",
+            "relay=" + (if (relayPort != null) "yes" else "no") +
+                " credAttempt=$credAttemptIndex/" +
+                (if (credAttemptTotal > 0) {
+                    credAttemptTotal
+                } else {
+                    attempts.size
+                }),
+        )
         val status = connect()
         if (userStopped) {
             onStatus(TunnelStatus(message = "Disconnected"))
@@ -693,12 +735,10 @@ class OpenVpnClient(
         } catch (_: Exception) {
             null
         }
-        val server = info?.serverHost.orEmpty()
         val proto = info?.serverProto.orEmpty().uppercase()
         return buildString {
             append("Connected via OpenVPN")
             if (proto.isNotEmpty()) append(" · $proto")
-            if (server.isNotEmpty()) append(" · $server")
         }
     }
 
@@ -751,6 +791,36 @@ class OpenVpnClient(
             (event.fatal && name.contains("AUTH", true))
         ) {
             authFailed = true
+        }
+        if (name in setOf(
+                "WAIT", "AUTH", "GET_CONFIG", "ASSIGN_IP",
+                "ADD_ROUTES", "CONNECTED",
+            ) && seenEvents.add(name)
+        ) {
+            if (name == "AUTH") {
+                authStartMs = System.currentTimeMillis()
+            }
+            ConnectLog.mark(
+                "openvpn",
+                name.lowercase().replace('_', '-'),
+                "event=$name" +
+                    (if (name == "CONNECTED" &&
+                        authStartMs > 0
+                    ) {
+                        " authMs=" +
+                            (System.currentTimeMillis() -
+                                authStartMs)
+                    } else {
+                        ""
+                    }) +
+                    (if (connectStartMs > 0) {
+                        " connectMs=" +
+                            (System.currentTimeMillis() -
+                                connectStartMs)
+                    } else {
+                        ""
+                    }),
+            )
         }
         when {
             name == "CONNECTED" -> {
@@ -812,7 +882,10 @@ class OpenVpnClient(
             Log.i(TAG, "core log (locked profile, hidden)")
         } else {
             Log.i(TAG, safe)
-            AppLog.add("openvpn", safe)
+            AppLog.add(
+                "openvpn",
+                SafeError.redactIdentifiers(safe),
+            )
         }
     }
 
@@ -894,6 +967,12 @@ class OpenVpnClient(
         dnsServers = mutableListOf()
         searchDomains = mutableListOf()
         mtu = 0
+        tunRoutes = 0
+        tunDefaultV4 = false
+        tunDefaultV6 = false
+        tunExcludedRoutes = 0
+        tunAddresses = 0
+        tunEstablishStartMs = System.currentTimeMillis()
         return true
     }
 
@@ -914,9 +993,10 @@ class OpenVpnClient(
         if (address.isNullOrEmpty()) return false
         return try {
             builder?.addAddress(address, prefixLength)
+            tunAddresses += 1
             true
         } catch (e: Exception) {
-            if (!profile.locked) Log.w(TAG, "addAddress $address/$prefixLength: ${e.message}")
+            Log.w(TAG, "addAddress failed: ${e.javaClass.simpleName}")
             false
         }
     }
@@ -931,8 +1011,16 @@ class OpenVpnClient(
         flags: Long,
     ): Boolean {
         return try {
-            if (ipv4) builder?.addRoute("0.0.0.0", 0)
-            if (ipv6) builder?.addRoute("::", 0)
+            if (ipv4) {
+                builder?.addRoute("0.0.0.0", 0)
+                tunDefaultV4 = true
+                tunRoutes += 1
+            }
+            if (ipv6) {
+                builder?.addRoute("::", 0)
+                tunDefaultV6 = true
+                tunRoutes += 1
+            }
             true
         } catch (e: Exception) {
             Log.w(TAG, "reroute_gw: ${e.message}")
@@ -949,9 +1037,12 @@ class OpenVpnClient(
         if (address.isNullOrEmpty()) return false
         return try {
             builder?.addRoute(address, prefixLength)
+            tunRoutes += 1
+            if (prefixLength == 0 && ipv6) tunDefaultV6 = true
+            if (prefixLength == 0 && !ipv6) tunDefaultV4 = true
             true
         } catch (e: Exception) {
-            if (!profile.locked) Log.w(TAG, "addRoute $address/$prefixLength: ${e.message}")
+            Log.w(TAG, "addRoute failed: ${e.javaClass.simpleName}")
             false
         }
     }
@@ -971,9 +1062,10 @@ class OpenVpnClient(
                     prefixLength,
                 ),
             )
+            tunExcludedRoutes += 1
             true
         } catch (e: Exception) {
-            if (!profile.locked) Log.w(TAG, "excludeRoute $address: ${e.message}")
+            Log.w(TAG, "excludeRoute failed: ${e.javaClass.simpleName}")
             true
         }
     }
@@ -1024,6 +1116,12 @@ class OpenVpnClient(
         // config dhcp-option DNS; else a public resolver inside
         // the tunnel (never carrier DNS).
         val override = profile.ovpnDnsOverride.trim()
+        val dnsSource = when {
+            override.isNotEmpty() -> "override"
+            dnsServers.isNotEmpty() -> "pushed"
+            configDns.isNotEmpty() -> "config"
+            else -> "public"
+        }
         val dns = when {
             override.isNotEmpty() -> listOf(override)
             dnsServers.isNotEmpty() -> dnsServers
@@ -1034,7 +1132,7 @@ class OpenVpnClient(
             try {
                 b.addDnsServer(server)
             } catch (e: Exception) {
-                if (!profile.locked) Log.w(TAG, "addDnsServer $server: ${e.message}")
+                Log.w(TAG, "addDnsServer failed: ${e.javaClass.simpleName}")
             }
             // Host route for the resolver itself: on a split
             // tunnel (route-only, no redirect-gateway) this is
@@ -1044,10 +1142,14 @@ class OpenVpnClient(
             // already covers it.
             try {
                 when {
-                    OpenVpnConfig.parseIpv4(server) != null ->
+                    OpenVpnConfig.parseIpv4(server) != null -> {
                         b.addRoute(server, 32)
-                    OpenVpnConfig.parseIpv6(server) != null ->
+                        tunRoutes += 1
+                    }
+                    OpenVpnConfig.parseIpv6(server) != null -> {
                         b.addRoute(server, 128)
+                        tunRoutes += 1
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -1064,7 +1166,42 @@ class OpenVpnClient(
             b.addDisallowedApplication(service.packageName)
         } catch (_: PackageManager.NameNotFoundException) {
         }
-        val tun = b.establish() ?: return -1
+        val tun = b.establish()
+        if (tun == null) {
+            ConnectLog.mark(
+                "openvpn", "tun-establish",
+                "established=no routes=$tunRoutes " +
+                    "excludedRoutes=$tunExcludedRoutes",
+            )
+            return -1
+        }
+        ConnectLog.routeDns(
+            tag = "openvpn",
+            routes = tunRoutes,
+            defaultRoute = tunDefaultV4,
+            defaultRouteV6 = tunDefaultV6,
+            endpointBypass = 1 + tunExcludedRoutes,
+            mtu = effectiveMtu,
+            dnsServers = dns,
+            dnsSource = dnsSource,
+            locked = profile.locked,
+            userConfiguredDns =
+                override.isNotEmpty() && !profile.locked,
+            durationMs = if (tunEstablishStartMs > 0) {
+                System.currentTimeMillis() -
+                    tunEstablishStartMs
+            } else {
+                0L
+            },
+        )
+        ConnectLog.mark(
+            "openvpn", "tun-detail",
+            "addresses=$tunAddresses " +
+                "excludedRoutes=$tunExcludedRoutes " +
+                "searchDomainCount=" +
+                (searchDomains + configSearchDomains)
+                    .distinct().size,
+        )
         return tun.detachFd()
     }
 

@@ -355,6 +355,18 @@ class ProfileStore(context: Context) {
             .put("xrayDnsEngine", profile.xrayDnsEngine)
             .put("xrayDnsUpstream", profile.xrayDnsUpstream)
             .put(
+                "xrayDnsSshUsername",
+                CredentialCipher.encrypt(profile.xrayDnsSshUsername),
+            )
+            .put(
+                "xrayDnsSshPassword",
+                CredentialCipher.encrypt(profile.xrayDnsSshPassword),
+            )
+            .put(
+                "xrayDnsSshHostKeyFingerprint",
+                profile.xrayDnsSshHostKeyFingerprint,
+            )
+            .put(
                 "xrayDnsDomain",
                 CredentialCipher.encrypt(profile.xrayDnsDomain),
             )
@@ -543,7 +555,15 @@ class ProfileStore(context: Context) {
             xrayOverDns = obj.optBoolean("xrayOverDns", false),
             xrayDnsEngine = obj.optString("xrayDnsEngine"),
             xrayDnsUpstream = obj.optString("xrayDnsUpstream")
-                .trim().lowercase().ifEmpty { "nitrogen" },
+                .trim().lowercase(),
+            xrayDnsSshUsername = CredentialCipher.decrypt(
+                obj.optString("xrayDnsSshUsername"),
+            ),
+            xrayDnsSshPassword = CredentialCipher.decrypt(
+                obj.optString("xrayDnsSshPassword"),
+            ),
+            xrayDnsSshHostKeyFingerprint =
+                obj.optString("xrayDnsSshHostKeyFingerprint"),
             xrayDnsDomain = CredentialCipher.decrypt(
                 obj.optString("xrayDnsDomain"),
             ),

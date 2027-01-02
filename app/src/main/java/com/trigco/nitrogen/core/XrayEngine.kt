@@ -154,8 +154,14 @@ object XrayEngine {
             )
         }
         lastProbeMs = probe.latencyMs
-        checkCounters(profile, countersBefore)
         connectedSinceMs = System.currentTimeMillis()
+        // Stats grace runs async: TUN + Connected must not
+        // wait up to 1.5 s for counters to move.
+        Thread({
+            if (gen == generation) {
+                checkCounters(profile, countersBefore)
+            }
+        }, "xray-counters").apply { isDaemon = true }.start()
         log(
             locked,
             "stage=connected probe=${probe.method} " +
@@ -281,9 +287,12 @@ object XrayEngine {
         // costs tunnel RTTs, so it gets a longer budget. A combo
         // payload/proxy hop is slower than direct too.
         val slow = profile.xrayOverDns
+        // DNSTT legs are multi-second TXT round trips: 15 s
+        // legs inside a 60 s deadline false-failed healthy
+        // SlowDNS connects (one round burned 45 s).
         val deadlineMs = System.currentTimeMillis() +
-            if (slow) 60_000 else 30_000
-        val attemptTimeoutMs = if (slow) 15_000 else 7_000
+            if (slow) 120_000 else 30_000
+        val attemptTimeoutMs = if (slow) 25_000 else 7_000
         var attempts = 0
         var round = 0
         var lastKinds = listOf<String>()
@@ -351,7 +360,13 @@ object XrayEngine {
             // Inbound not listening yet is a startup race: retry
             // fast. A listening inbound with a dead outbound gets
             // a short backoff so a slow server can still come up.
-            val backoff = if (!inboundSeen) 250L else 1500L
+            val backoff = if (!inboundSeen) {
+                250L
+            } else if (slow) {
+                3_000L
+            } else {
+                1500L
+            }
             val remaining = deadlineMs - System.currentTimeMillis()
             if (remaining <= 0) break
             try {
@@ -370,6 +385,18 @@ object XrayEngine {
             if (!inboundSeen) {
                 "Xray core did not open its local SOCKS inbound — " +
                     "the core failed to start properly."
+            } else if (profile.xrayOverDns) {
+                // Classified underlay hint, secret-free so it
+                // can show even locked (service allowlist).
+                "SlowDNS upstream check: no data through " +
+                    "the DNS underlay " +
+                    "(${lastKinds.joinToString(", ")}). " +
+                    "If the provider upstream is SSH, set " +
+                    "DNSTT upstream = SSH with the " +
+                    "SlowDNS account. A WS+TLS link needs " +
+                    "a TLS upstream port; plain WS needs " +
+                    "the plain WS port — link address/port " +
+                    "must match the upstream."
             } else {
                 "Xray connected to the server but no data came " +
                     "through the tunnel (${lastKinds.joinToString(", ")}). " +
@@ -617,7 +644,7 @@ object XrayEngine {
             .firstOrNull {
                 it.matches(Regex("""^(\d{1,3}\.){3}\d{1,3}$"""))
             } ?: "8.8.8.8"
-        val timeoutMs = if (profile.xrayOverDns) 15_000 else 6_000
+        val timeoutMs = if (profile.xrayOverDns) 25_000 else 6_000
         repeat(3) { attempt ->
             if (gen != generation) return false
             val t0 = System.currentTimeMillis()
@@ -629,12 +656,22 @@ object XrayEngine {
                         "attempt=${attempt + 1} " +
                         "ms=${System.currentTimeMillis() - t0}",
                 )
+                ConnectLog.dnsProbe(
+                    "xray", "ok",
+                    System.currentTimeMillis() - t0,
+                    "attempt=${attempt + 1}",
+                )
                 return true
             } catch (e: ProbeFail) {
                 log(
                     locked,
                     "stage=probe-tun-dns result=failed " +
                         "kind=${e.kind} attempt=${attempt + 1}",
+                )
+                ConnectLog.dnsProbe(
+                    "xray", "failed",
+                    System.currentTimeMillis() - t0,
+                    "kind=${e.kind} attempt=${attempt + 1}",
                 )
             }
         }

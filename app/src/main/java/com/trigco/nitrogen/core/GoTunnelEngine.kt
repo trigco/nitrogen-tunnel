@@ -44,12 +44,51 @@ class GoTunnelEngine : TunnelEngine {
     private val callback = object : Callback {
         override fun onState(state: String, message: String, recordType: String) {
             when (state) {
-                Mobile.StateConnecting -> _status.value = TunnelStatus(
+                Mobile.StateConnecting -> {
+                    ConnectLog.mark(
+                        "dns", "first-packet",
+                        "mode=socks" +
+                            (if (profile?.locked == true) {
+                                ""
+                            } else {
+                                " recordClass=" +
+                                    recordType.lowercase()
+                                        .ifBlank { "auto" }
+                            }),
+                    )
+                    _status.value = TunnelStatus(
                     TunnelState.CONNECTING,
                     activeRecordType = recordType.uppercase().ifEmpty { null },
                     message = message,
-                )
-                Mobile.StateConnected -> _status.value = TunnelStatus(
+                    )
+                }
+                Mobile.StateConnected -> {
+                    val current = profile
+                    ConnectLog.routeDns(
+                        tag = "dns",
+                        routes = 0,
+                        defaultRoute = false,
+                        defaultRouteV6 = false,
+                        endpointBypass = 0,
+                        mtu = current?.mtu ?: 0,
+                        dnsServers = emptyList(),
+                        dnsSource = "socks",
+                        locked = current?.locked ?: true,
+                        userConfiguredDns = false,
+                        durationMs = 0L,
+                    )
+                    ConnectLog.connected(
+                        "dns",
+                        "mode=socks" +
+                            (if (current?.locked == true) {
+                                ""
+                            } else {
+                                " recordClass=" +
+                                    recordType.lowercase()
+                                        .ifBlank { "auto" }
+                            }),
+                    )
+                    _status.value = TunnelStatus(
                     // Only the Go session-established callback may set
                     // CONNECTED; its message names the exact record
                     // type + resolver combination that won the probe.
@@ -58,7 +97,8 @@ class GoTunnelEngine : TunnelEngine {
                     message = message.ifBlank {
                         "Connected via ${recordType.uppercase()}"
                     } + " · SOCKS5 127.0.0.1:1080",
-                )
+                    )
+                }
                 Mobile.StateDisconnected -> {
                     if (_status.value.state != TunnelState.ERROR) {
                         _status.value = TunnelStatus(message = message)
@@ -66,7 +106,14 @@ class GoTunnelEngine : TunnelEngine {
                 }
                 Mobile.StateError -> {
                     if (!userStopped) {
-                        _status.value = TunnelStatus(TunnelState.ERROR, message = message)
+                        ConnectLog.failed(
+                            "dns", "engine", "error",
+                        )
+                        _status.value = TunnelStatus(
+                            TunnelState.ERROR,
+                            message = SafeError.sanitize(message)
+                                .ifBlank { "DNS tunnel failed." },
+                        )
                     }
                 }
             }
@@ -85,6 +132,7 @@ class GoTunnelEngine : TunnelEngine {
 
     override suspend fun start(profile: TunnelProfile) {
         if (profile.recordTypes.isEmpty()) {
+            ConnectLog.failed("dns", "config", "no-record")
             _status.value = TunnelStatus(
                 TunnelState.ERROR,
                 message = "Select at least one record type first",
@@ -142,6 +190,19 @@ class GoTunnelEngine : TunnelEngine {
             // 6s probe window per combination round.
             put("connectTimeoutSeconds", 6)
         }
+        ConnectLog.mark(
+            "dns", "resolve",
+            "mode=socks" +
+                (if (profile.locked) {
+                    ""
+                } else {
+                    " resolvers=${resolvers.size}" +
+                        " recordCount=" +
+                        profile.recordTypes.size +
+                        " transportClass=" +
+                        profile.transport.name.lowercase()
+                }),
+        )
         _status.value = TunnelStatus(
             TunnelState.CONNECTING,
             message = if (profile.quicTransport) {
@@ -156,9 +217,14 @@ class GoTunnelEngine : TunnelEngine {
         try {
             Mobile.start(config.toString(), callback)
         } catch (e: Exception) {
+            ConnectLog.failed(
+                "dns", "engine-start",
+                e.javaClass.simpleName,
+            )
             _status.value = TunnelStatus(
                 TunnelState.ERROR,
-                message = e.message ?: "Failed to start tunnel",
+                message = SafeError.sanitize(e.message)
+                    .ifBlank { "Failed to start tunnel" },
             )
         }
     }

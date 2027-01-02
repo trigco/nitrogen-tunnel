@@ -297,10 +297,20 @@ data class TunnelProfile(
      *  "tlsa", …). DNSTT always forces TXT. */
     val xrayDnsRecord: String = "auto",
     /** DNSTT upstream type: "raw" (provider fixed upstream is
-     *  the Xray listener itself — the normal SlowDNS account)
-     *  or "socks5" (own dnstt-server -> microsocks). Blank =
-     *  raw for DNSTT. Nitrogen engine always speaks SOCKS. */
+     *  the Xray listener itself), "socks5" (own dnstt-server
+     *  -> microsocks) or "ssh" (provider fixed upstream is an
+     *  SSH daemon — the normal SlowDNS account: SSH auth over
+     *  the raw stream, then a direct-tcpip channel to the
+     *  Xray server). Blank = raw for DNSTT. Nitrogen engine
+     *  always speaks SOCKS. */
     val xrayDnsUpstream: String = "",
+    /** SSH-upstream credentials (SlowDNS account user/pass).
+     *  Secret-bearing: encrypted at rest, hidden when locked. */
+    val xrayDnsSshUsername: String = "",
+    val xrayDnsSshPassword: String = "",
+    /** Pinned SSH host-key fingerprint for the upstream
+     *  daemon ("SHA256:..."); "" = trust on first use. */
+    val xrayDnsSshHostKeyFingerprint: String = "",
     /** Non-secret locked overrides (editable when locked). */
     val xraySni: String = "",
     val xrayWsHost: String = "",
@@ -749,6 +759,19 @@ fun TunnelProfile.mergeLockedEdit(
         // options, domain/key follow the same blank-keep rule
         // as the proxy host so a locked form cannot wipe them.
         xrayDnsEngine = keep(edited.xrayDnsEngine, xrayDnsEngine),
+        xrayDnsUpstream = keep(
+            edited.xrayDnsUpstream, xrayDnsUpstream,
+        ),
+        xrayDnsSshUsername = keepRaw(
+            edited.xrayDnsSshUsername, xrayDnsSshUsername,
+        ),
+        xrayDnsSshPassword = keepRaw(
+            edited.xrayDnsSshPassword, xrayDnsSshPassword,
+        ),
+        xrayDnsSshHostKeyFingerprint = keep(
+            edited.xrayDnsSshHostKeyFingerprint,
+            xrayDnsSshHostKeyFingerprint,
+        ),
         xrayDnsDomain = keep(edited.xrayDnsDomain, xrayDnsDomain),
         xrayDnsPublicKey = keep(
             edited.xrayDnsPublicKey, xrayDnsPublicKey,
@@ -825,7 +848,10 @@ fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile {
         xrayProxyUsername = "", xrayProxyPassword = "",
         xrayProxyTls = false, xrayPayload = "",
         xrayExpectStatus = 0, xrayOverDns = false,
-        xrayDnsEngine = "nitrogen", xrayDnsDomain = "",
+        xrayDnsEngine = "nitrogen", xrayDnsUpstream = "",
+        xrayDnsSshUsername = "", xrayDnsSshPassword = "",
+        xrayDnsSshHostKeyFingerprint = "",
+        xrayDnsDomain = "",
         xrayDnsPublicKey = "", xrayDnsResolver = "",
         xrayDnsTransport = "udp", xrayDnsRecord = "auto",
         xraySni = "", xrayWsHost = "", xrayWsPath = "",
@@ -882,6 +908,26 @@ fun TunnelProfile.withoutStaleEngineFields(): TunnelProfile {
                     xrayDnsRecord
                 } else {
                     "auto"
+                },
+                xrayDnsUpstream = if (xrayOverDns) {
+                    xrayDnsUpstream
+                } else {
+                    ""
+                },
+                xrayDnsSshUsername = if (xrayOverDns) {
+                    xrayDnsSshUsername
+                } else {
+                    ""
+                },
+                xrayDnsSshPassword = if (xrayOverDns) {
+                    xrayDnsSshPassword
+                } else {
+                    ""
+                },
+                xrayDnsSshHostKeyFingerprint = if (xrayOverDns) {
+                    xrayDnsSshHostKeyFingerprint
+                } else {
+                    ""
                 },
                 smartTransport = false, quicTransport = false,
             )

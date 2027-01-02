@@ -21,6 +21,9 @@ object CredentialCipher {
     private const val ALIAS = "nitrogen_profile_secrets"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     fun encrypt(value: String): String {
         if (value.isEmpty()) return value
         // No PREFIX shortcut: a user secret that literally
@@ -38,7 +41,9 @@ object CredentialCipher {
                     body, Base64.NO_WRAP,
                 )
             } catch (_: Exception) {
-                // Transient Keystore failure: one retry.
+                // Transient Keystore failure / invalidated
+                // cached key: drop cache, one retry.
+                cachedKey = null
             }
         }
         // Fail closed: never store a secret in plaintext because
@@ -69,6 +74,7 @@ object CredentialCipher {
             cipher.doFinal(body.copyOfRange(12, body.size))
                 .toString(Charsets.UTF_8)
         } catch (_: Exception) {
+            cachedKey = null
             // Key invalidated (lock-screen reset / restore on a new
             // device): the secret is gone, the profile shell remains
             // so the user can re-enter credentials.
@@ -77,6 +83,16 @@ object CredentialCipher {
     }
 
     private fun key(): SecretKey {
+        cachedKey?.let { return it }
+        synchronized(this) {
+            cachedKey?.let { return it }
+            val loaded = loadOrGenerateKey()
+            cachedKey = loaded
+            return loaded
+        }
+    }
+
+    private fun loadOrGenerateKey(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply {
             load(null)
         }

@@ -69,6 +69,7 @@ import com.trigco.nitrogen.data.DefaultServer
 import com.trigco.nitrogen.data.DefaultServerList
 import com.trigco.nitrogen.data.AutoPoolSelector
 import com.trigco.nitrogen.data.AutoPoolStrategy
+import com.trigco.nitrogen.core.ConnectLog
 import com.trigco.nitrogen.data.DefaultServers
 import com.trigco.nitrogen.model.OvpnMode
 import com.trigco.nitrogen.ui.theme.NitrogenFontFamily
@@ -125,8 +126,23 @@ internal fun matches(server: DefaultServer, rawQuery: String): Boolean {
 // that churns ids inherits the measured value instead of
 // restarting every row on "… ms". "~" and the prefs
 // separators , : are stripped from names.
+private val pingKeyPartRegex = Regex("[,:~]")
+
+/** Measured ping stays fresh 15 min; older = re-probe. */
+private const val PING_TTL_MS = 15 * 60_000L
+
+private fun parsePingTimestamps(raw: String): MutableMap<String, Long> =
+    raw.split(",").mapNotNull { pair ->
+        val kv = pair.split(":")
+        if (kv.size == 2) {
+            kv[1].toLongOrNull()?.let { kv[0] to it }
+        } else {
+            null
+        }
+    }.toMap().toMutableMap()
+
 private fun pingKeyPart(raw: String): String =
-    raw.lowercase().replace(Regex("[,:~]"), " ").trim()
+    raw.lowercase().replace(pingKeyPartRegex, " ").trim()
 
 private fun ovpnPingGroupKey(server: DefaultServer): String =
     "g~" + pingKeyPart(server.country) + "~" +
@@ -218,18 +234,26 @@ fun DefaultServersScreen(
     var expanded by remember { mutableStateOf<String?>(null) }
     var sheetServer by remember { mutableStateOf<DefaultServer?>(null) }
     var showAutoSheet by remember { mutableStateOf(false) }
+    val pingAt = remember {
+        parsePingTimestamps(prefs.getString("pingsAt", "")!!)
+    }
     val pings = remember {
         mutableStateMapOf<String, Int>().apply {
+            val nowMs = System.currentTimeMillis()
             prefs.getString("pings", "")!!.split(",")
                 .forEach { pair ->
                     val kv = pair.split(":")
                     // Cached dead (-1) is NOT restored: it
                     // used to dash rows forever with no TTL.
-                    // Unmeasured ("… ms") + re-probe instead;
-                    // dash only after an in-session failure.
+                    // Measured values expire after PING_TTL_MS
+                    // (legacy entries seed their timestamp now).
                     if (kv.size == 2) kv[1].toIntOrNull()
-                        ?.takeIf { it > 0 }?.let {
-                            put(kv[0], it)
+                        ?.takeIf { it > 0 }?.let { ms ->
+                            val at = pingAt[kv[0]] ?: nowMs
+                            if (nowMs - at <= PING_TTL_MS) {
+                                pingAt[kv[0]] = at
+                                put(kv[0], ms)
+                            }
                         }
                 }
         }
@@ -252,15 +276,24 @@ fun DefaultServersScreen(
         mutableStateOf<((DefaultServerList) -> Unit)?>(null)
     }
 
+    val wgPingAt = remember {
+        parsePingTimestamps(prefs.getString("wgPingsAt", "")!!)
+    }
     val wgPings = remember {
         mutableStateMapOf<String, Int>().apply {
+            val nowMs = System.currentTimeMillis()
             prefs.getString("wgPings", "")!!.split(",")
                 .forEach { kv ->
                     val parts = kv.split(":")
                     if (parts.size == 2) {
                         parts[1].toIntOrNull()
-                            ?.takeIf { it > 0 }?.let {
-                                put(parts[0], it)
+                            ?.takeIf { it > 0 }?.let { ms ->
+                                val at = wgPingAt[parts[0]]
+                                    ?: nowMs
+                                if (nowMs - at <= PING_TTL_MS) {
+                                    wgPingAt[parts[0]] = at
+                                    put(parts[0], ms)
+                                }
                             }
                     }
                 }
@@ -326,7 +359,7 @@ fun DefaultServersScreen(
                 else -> 3
             }
         }
-        val groups = grouped.entries
+        val allGroups = grouped.entries
             .sortedWith(
                 compareBy(
                     { tier(it.value) },
@@ -334,7 +367,26 @@ fun DefaultServersScreen(
                     { it.value.first().city.lowercase() },
                 ),
             )
+        // TTL: fresh measured groups (non-visible) are not
+        // re-probed; visible/unmeasured/dead/stale are.
+        val groups = if (force) {
+            allGroups
+        } else {
+            allGroups.filter { (key, group) ->
+                tier(group) == 0 ||
+                    (wgPings[key] ?: 0) <= 0 ||
+                    System.currentTimeMillis() -
+                    (wgPingAt[key] ?: 0L) > PING_TTL_MS
+            }
+        }
+        ConnectLog.pingSweepStart(
+            "wireguard", groups.size,
+            groups.sumOf { it.value.size },
+        )
         wgPingJob = scope.launch {
+            val sweepStartMs = System.currentTimeMillis()
+            var sweepResults = 0
+            var sweepOk = 0
             // Batched flush/persist like OpenVPN (was: a
             // full prefs rewrite per result on Main).
             val pending =
@@ -343,18 +395,27 @@ fun DefaultServersScreen(
             var lastPersistAt = 0L
             fun persist() {
                 lastPersistAt = System.currentTimeMillis()
-                prefs.edit().putString(
-                    "wgPings",
-                    wgPings.entries
-                        .filter {
-                            it.value > 0 &&
-                                (it.key in ids ||
-                                    it.key.startsWith("w~"))
-                        }
-                        .joinToString(",") {
+                val kept = wgPings.entries.filter {
+                    it.value > 0 &&
+                        (it.key in ids ||
+                            it.key.startsWith("w~"))
+                }
+                prefs.edit()
+                    .putString(
+                        "wgPings",
+                        kept.joinToString(",") {
                             "${it.key}:${it.value}"
                         },
-                ).apply()
+                    )
+                    .putString(
+                        "wgPingsAt",
+                        kept.joinToString(",") {
+                            "${it.key}:" +
+                                (wgPingAt[it.key]
+                                    ?: System.currentTimeMillis())
+                        },
+                    )
+                    .apply()
             }
             fun flush(forcePersist: Boolean = false) {
                 if (pending.isEmpty()) {
@@ -365,7 +426,12 @@ fun DefaultServersScreen(
                 while (pending.isNotEmpty()) {
                     val (groupIds, key, ms) =
                         pending.removeFirst()
-                    if (ms > 0) wgPings[key] = ms
+                    if (ms > 0) {
+                        wgPings[key] = ms
+                        val at = System.currentTimeMillis()
+                        wgPingAt[key] = at
+                        groupIds.forEach { wgPingAt[it] = at }
+                    }
                     groupIds.forEach { id ->
                         val old = wgPings[id]
                         if (ms > 0 || old == null) {
@@ -375,7 +441,7 @@ fun DefaultServersScreen(
                 }
                 if (forcePersist ||
                     System.currentTimeMillis() -
-                    lastPersistAt >= 1_000
+                    lastPersistAt >= 5_000
                 ) {
                     persist()
                 }
@@ -413,6 +479,8 @@ fun DefaultServersScreen(
                     }
                 }
                 for (result in results) {
+                    sweepResults += 1
+                    if (result.third > 0) sweepOk += 1
                     pending.addLast(result)
                     if (pending.size >= 10 ||
                         System.currentTimeMillis() -
@@ -425,6 +493,12 @@ fun DefaultServersScreen(
                 flush(forcePersist = true)
             } finally {
                 flush(forcePersist = true)
+                ConnectLog.pingSweepDone(
+                    "wireguard", groups.size, sweepResults,
+                    sweepOk, sweepResults - sweepOk,
+                    System.currentTimeMillis() - sweepStartMs,
+                    cancelled = sweepResults < groups.size,
+                )
             }
         }
     }
@@ -486,7 +560,7 @@ fun DefaultServersScreen(
                 else -> 3
             }
         }
-        val groups = grouped.entries.sortedWith(
+        val allGroups = grouped.entries.sortedWith(
             compareBy(
                 { tier(it.value) },
                 { it.value.first().country.lowercase() },
@@ -494,7 +568,24 @@ fun DefaultServersScreen(
                 { it.value.first().proto.lowercase() },
             ),
         )
+        val groups = if (force) {
+            allGroups
+        } else {
+            allGroups.filter { (key, group) ->
+                tier(group) == 0 ||
+                    (pings[key] ?: 0) <= 0 ||
+                    System.currentTimeMillis() -
+                    (pingAt[key] ?: 0L) > PING_TTL_MS
+            }
+        }
+        ConnectLog.pingSweepStart(
+            "openvpn", groups.size,
+            groups.sumOf { it.value.size },
+        )
         pingJob = scope.launch {
+            val sweepStartMs = System.currentTimeMillis()
+            var sweepResults = 0
+            var sweepOk = 0
             // Shared 24-probe budget with WireGuard, no
             // chunk barrier: one silent host no longer
             // stalls the next servers, and results apply on
@@ -509,16 +600,27 @@ fun DefaultServersScreen(
                 // Positives only: a persisted -1 dashed rows
                 // forever on the next open (no TTL). Dead is
                 // an in-session fact; next visit re-probes.
-                prefs.edit().putString(
-                    "pings",
-                    pings.entries
-                        .filter {
-                            it.value > 0 &&
-                                (it.key in ids ||
-                                    it.key.startsWith("g~"))
-                        }
-                        .joinToString(",") { "${it.key}:${it.value}" },
-                ).apply()
+                val kept = pings.entries.filter {
+                    it.value > 0 &&
+                        (it.key in ids ||
+                            it.key.startsWith("g~"))
+                }
+                prefs.edit()
+                    .putString(
+                        "pings",
+                        kept.joinToString(",") {
+                            "${it.key}:${it.value}"
+                        },
+                    )
+                    .putString(
+                        "pingsAt",
+                        kept.joinToString(",") {
+                            "${it.key}:" +
+                                (pingAt[it.key]
+                                    ?: System.currentTimeMillis())
+                        },
+                    )
+                    .apply()
             }
             fun flush(forcePersist: Boolean = false) {
                 if (pending.isEmpty()) {
@@ -529,7 +631,12 @@ fun DefaultServersScreen(
                 while (pending.isNotEmpty()) {
                     val (groupIds, key, ms) =
                         pending.removeFirst()
-                    if (ms > 0) pings[key] = ms
+                    if (ms > 0) {
+                        pings[key] = ms
+                        val at = System.currentTimeMillis()
+                        pingAt[key] = at
+                        groupIds.forEach { pingAt[it] = at }
+                    }
                     groupIds.forEach { id ->
                         val old = pings[id]
                         when {
@@ -558,7 +665,7 @@ fun DefaultServersScreen(
                 // away every measurement, so the next visit
                 // started from "… ms" all over again.
                 if (forcePersist ||
-                    System.currentTimeMillis() - lastPersistAt >= 1_000
+                    System.currentTimeMillis() - lastPersistAt >= 5_000
                 ) {
                     persist()
                 }
@@ -592,6 +699,8 @@ fun DefaultServersScreen(
                     }
                 }
                 for (result in results) {
+                    sweepResults += 1
+                    if (result.third > 0) sweepOk += 1
                     pending.addLast(result)
                     if (pending.size >= 10 ||
                         System.currentTimeMillis() - lastFlushAt >= 150
@@ -605,6 +714,12 @@ fun DefaultServersScreen(
                 // Cancelled (left screen / forced restart):
                 // keep whatever already measured.
                 flush(forcePersist = true)
+                ConnectLog.pingSweepDone(
+                    "openvpn", groups.size, sweepResults,
+                    sweepOk, sweepResults - sweepOk,
+                    System.currentTimeMillis() - sweepStartMs,
+                    cancelled = sweepResults < groups.size,
+                )
             }
         }
     }
@@ -670,13 +785,20 @@ fun DefaultServersScreen(
         }
         if (ageMs < 24L * 60 * 60 * 1000) {
             if (stale || current.isStale()) load()
+            ConnectLog.fetchWaitBegin("fresh-cache")
+            ConnectLog.fetchWaitEnd("no-wait")
             action(current)
             return
         }
         if (refreshing) {
-            pendingConnect = action
+            ConnectLog.fetchWaitBegin("refresh-running")
+            pendingConnect = { fresh ->
+                ConnectLog.fetchWaitEnd("refresh-done")
+                action(fresh)
+            }
             return
         }
+        ConnectLog.fetchWaitBegin("stale-cache")
         refreshing = true
         refreshFailed = false
         scope.launch {
@@ -696,12 +818,14 @@ fun DefaultServersScreen(
                 stale = false
                 pingAll(fresh.servers)
                 pingWireGuard(fresh.wireguardProfiles)
+                ConnectLog.fetchWaitEnd("fresh-list")
                 action(fresh)
             } else {
                 // Fetch slow/failed: dial the saved list
                 // now; the banner already says it is saved.
                 stale = true
                 refreshFailed = true
+                ConnectLog.fetchWaitEnd("saved-list")
                 action(current)
             }
             pendingConnect?.let { queued ->

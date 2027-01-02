@@ -6,9 +6,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -249,20 +249,27 @@ fun PremiumFlag(
     // "Helsinki") to the drawn flag; unknown draws a neutral
     // tonal disc — never an invented tricolour that reads as
     // another country's flag (Helsinki showed Lithuania-like).
-    val resolved = com.trigco.nitrogen.core.ServerIdentityParser
-        .resolveFlagCode(null, null, country, country)
-    val spec = FLAG_SPECS[country]
-        ?: com.trigco.nitrogen.core.ServerIdentityParser
-            .countryNameForCode(resolved)
-            ?.let { FLAG_SPECS[it] }
+    val spec = remember(country) {
+        val resolved = com.trigco.nitrogen.core
+            .ServerIdentityParser
+            .resolveFlagCode(null, null, country, country)
+        FLAG_SPECS[country]
+            ?: com.trigco.nitrogen.core.ServerIdentityParser
+                .countryNameForCode(resolved)
+                ?.let { FLAG_SPECS[it] }
+    }
+    val colors = remember(spec) {
+        spec?.colors?.map { flagColor(it) }.orEmpty()
+    }
     val unknownBg =
         MaterialTheme.colorScheme.surfaceContainerHighest
     val unknownDot = MaterialTheme.colorScheme.primary
-    val shape = RoundedCornerShape(size * 0.32f)
+    val shape = remember(size) {
+        RoundedCornerShape(size * 0.32f)
+    }
     Canvas(
         modifier
             .size(size)
-            .shadow(3.dp, shape)
             .clip(shape)
             .border(
                 1.dp,
@@ -279,7 +286,6 @@ fun PremiumFlag(
             )
             return@Canvas
         }
-        val colors = spec.colors.map { flagColor(it) }
         when (spec.kind) {
             "V" -> colors.forEachIndexed { i, color ->
                 drawRect(

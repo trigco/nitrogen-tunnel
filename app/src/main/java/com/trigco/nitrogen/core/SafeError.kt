@@ -18,10 +18,33 @@ import javax.net.ssl.SSLException
 object SafeError {
 
     private val urlRegex = Regex("""https?://\S+""")
+    // Any dotted name whose last label is alphabetic (a real
+    // hostname, any TLD) — version strings like 0.8.92 have
+    // numeric labels and survive. Port is kept: remotePort is
+    // diagnostic, the host never is.
     private val hostRegex = Regex(
-        """\b(?:[a-zA-Z0-9-]+\.)+(?:com|net|org|io|bond|xyz|tech|cv|cd|cc|me|info|site|online|top|app|dev|gg|tv|co|us|uk|de|nl|sg|bd)\b(?::\d+)?(?:/\S*)?"""
+        """\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b(?::(\d+))?(?:/\S*)?"""
     )
-    private val ipv4Regex = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b""")
+    // Remote IP:port -> server:port. A bare IP survives only
+    // where a caller deliberately logs a public/user DNS server
+    // (ConnectLog.dnsLabel gates that); endpoints are host:port
+    // shaped in every engine log line.
+    private val ipv4PortRegex = Regex(
+        """\b\d{1,3}(?:\.\d{1,3}){3}:(\d+)\b"""
+    )
+    private val ipv6PortRegex = Regex(
+        """\[[0-9a-fA-F:]+\]:(\d+)"""
+    )
+    private val uuidRegex = Regex(
+        """\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-""" +
+            """[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"""
+    )
+    private val bareIpv4Regex = Regex(
+        """\b\d{1,3}(?:\.\d{1,3}){3}\b"""
+    )
+    private val bareIpv6Regex = Regex(
+        """\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b"""
+    )
     private val quotedHostRegex = Regex(""""[^"]*\.[a-zA-Z]{2,}"""")
     private val exceptionPrefix = Regex(
         """^(?:[a-z]+(?:\.[a-z]+)+)?[A-Z][A-Za-z]*Exception:\s*"""
@@ -31,9 +54,15 @@ object SafeError {
     fun sanitize(text: String?): String {
         if (text.isNullOrBlank()) return ""
         var out = text
+            .replace(uuidRegex, "id")
             .replace(urlRegex, "server")
             .replace(quotedHostRegex, "server")
-            .replace(hostRegex, "server")
+            .replace(ipv6PortRegex) { "server:${it.groupValues[1]}" }
+            .replace(ipv4PortRegex) { "server:${it.groupValues[1]}" }
+            .replace(hostRegex) {
+                val port = it.groupValues[1]
+                if (port.isEmpty()) "server" else "server:$port"
+            }
             .replace(exceptionPrefix, "")
             .replace(Regex("""\s+"""), " ")
             .trim()
@@ -56,6 +85,26 @@ object SafeError {
         }
         return out
     }
+
+    /**
+     * Engine-ring lines (Go core): strip every identifier —
+     * host, URL, UUID and bare IP (resolver or remote alike) —
+     * keeping stage words, counts and ports. Unlike [sanitize]
+     * this never collapses the line into a canned sentence, so
+     * timeout=20s and friends stay diagnosable.
+     */
+    fun redactIdentifiers(text: String): String =
+        text.replace(uuidRegex, "id")
+            .replace(urlRegex, "server")
+            .replace(quotedHostRegex, "server")
+            .replace(ipv6PortRegex) { "server:${it.groupValues[1]}" }
+            .replace(ipv4PortRegex) { "server:${it.groupValues[1]}" }
+            .replace(hostRegex) {
+                val port = it.groupValues[1]
+                if (port.isEmpty()) "server" else "server:$port"
+            }
+            .replace(bareIpv4Regex, "server")
+            .replace(bareIpv6Regex, "server")
 
     /** Short user message for a failure; never raw e.message. */
     fun userMessage(e: Throwable?, fallback: String): String {

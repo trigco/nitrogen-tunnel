@@ -175,6 +175,10 @@ object TunnelController {
             return TunnelActionOutcome(TunnelActionResult.AlreadyActive)
         }
         val profile = profileOverride ?: loadProfile(appContext)
+        // Detailed trace (v0.8.92): tap -> guards -> dispatch ->
+        // engine stages -> connected summary. Port only, never
+        // host/credential (ConnectLog).
+        ConnectLog.tap(profile)
 
         // Panel ban (v0.8.55): last fetched payload is cached
         // encrypted on device; a banned device never connects,
@@ -187,6 +191,7 @@ object TunnelController {
         }
         if (subscription?.accessBlocked == true) {
             AppLog.add("profile", "Connect refused: access blocked")
+            ConnectLog.failed("connect", "guard", "access-blocked")
             return TunnelActionOutcome(
                 TunnelActionResult.AccessBlocked,
                 subscription.reason.ifBlank {
@@ -222,6 +227,7 @@ object TunnelController {
 
         if (!profile.isConfigured) {
             AppLog.add("profile", "Connect refused: no profile set up")
+            ConnectLog.failed("connect", "guard", "no-profile")
             return TunnelActionOutcome(
                 TunnelActionResult.NoProfile,
                 when {
@@ -243,6 +249,7 @@ object TunnelController {
         }
         if (!Hwid.matches(profile.boundHwid, DeviceHwid.current(appContext))) {
             AppLog.add("profile", "Connect refused: HWID mismatch")
+            ConnectLog.failed("connect", "guard", "hwid-mismatch")
             return TunnelActionOutcome(
                 TunnelActionResult.HwidMismatch,
                 "This profile is bound to a different device " +
@@ -251,6 +258,7 @@ object TunnelController {
         }
         if (profile.isExpired()) {
             AppLog.add("profile", "Connect refused: profile expired")
+            ConnectLog.failed("connect", "guard", "expired")
             val expiry = SimpleDateFormat(
                 "dd MMM yyyy, hh:mm a", Locale.ENGLISH,
             ).format(Date(profile.expiresAtEpochMs))
@@ -269,6 +277,7 @@ object TunnelController {
                 OpenVpnConfig.parse(profile.ovpnConfig, profile.ovpnMode)
             } catch (e: OpenVpnConfig.ConfigException) {
                 AppLog.add("profile", "OpenVPN config refused")
+                ConnectLog.failed("connect", "config", "openvpn-config")
                 return TunnelActionOutcome(
                     TunnelActionResult.Failed, e.message ?: "Invalid .ovpn config.",
                 )
@@ -292,6 +301,7 @@ object TunnelController {
             val xrayError = XrayConfig.validate(profile)
             if (xrayError != null) {
                 AppLog.add("profile", "Xray config refused")
+                ConnectLog.failed("connect", "config", "xray-config")
                 return TunnelActionOutcome(
                     TunnelActionResult.Failed, xrayError,
                 )
@@ -302,6 +312,7 @@ object TunnelController {
             val wgError = WireGuardConfig.validate(profile)
             if (wgError != null) {
                 AppLog.add("profile", "WireGuard config refused")
+                ConnectLog.failed("connect", "config", "wireguard-config")
                 return TunnelActionOutcome(
                     TunnelActionResult.Failed, wgError,
                 )
@@ -312,6 +323,7 @@ object TunnelController {
             val sshError = SshConfig.validate(profile)
             if (sshError != null) {
                 AppLog.add("profile", "SSH config refused")
+                ConnectLog.failed("connect", "config", "ssh-config")
                 return TunnelActionOutcome(
                     TunnelActionResult.Failed, sshError,
                 )
@@ -327,6 +339,10 @@ object TunnelController {
             // callers pass no hook.
             onBeforeVpnPermission?.invoke()
             if (VpnService.prepare(appContext) != null) {
+                ConnectLog.mark(
+                    "connect", "vpn-permission",
+                    "needed=yes",
+                )
                 return TunnelActionOutcome(
                     TunnelActionResult.NeedsVpnPermission,
                 )
@@ -342,6 +358,7 @@ object TunnelController {
                 appContext, profile.serverProfileId,
             )
         ) {
+            val validateStartMs = System.currentTimeMillis()
             try {
                 val key = withContext(Dispatchers.IO) {
                     ServerKeyClient.fetchKey(
@@ -349,7 +366,17 @@ object TunnelController {
                     )
                 }
                 key.fill(0)
+                ConnectLog.mark(
+                    "connect", "validate",
+                    "fetchMs=" +
+                        (System.currentTimeMillis() -
+                            validateStartMs),
+                )
             } catch (e: Exception) {
+                ConnectLog.failed(
+                    "connect", "validate",
+                    e.javaClass.simpleName,
+                )
                 AppLog.add(
                     "profile",
                     "Server profile validation failed: ${e.message}",
@@ -371,6 +398,17 @@ object TunnelController {
             } else {
                 GoTunnelEngine.shared.start(profile)
             }
+            ConnectLog.mark(
+                "connect", "dispatch",
+                "engine=" +
+                    if (profile.isVpnEngine ||
+                        profile.mode == TunnelMode.VPN
+                    ) {
+                        "vpn-service"
+                    } else {
+                        "socks"
+                    },
+            )
             refreshSurfaces(appContext, profile)
             // Usage telemetry labels: display names only. The
             // default-server profile name IS "Country · City"
@@ -383,6 +421,9 @@ object TunnelController {
             )
             TunnelActionOutcome(TunnelActionResult.Started)
         } catch (e: Exception) {
+            ConnectLog.failed(
+                "connect", "dispatch", e.javaClass.simpleName,
+            )
             AppLog.add(
                 "tunnel",
                 "Connect failed: " + Redact.safeError(
@@ -420,7 +461,11 @@ object TunnelController {
             refreshSurfaces(appContext, profile = null)
             TunnelActionOutcome(TunnelActionResult.Stopped)
         } catch (e: Exception) {
-            AppLog.add("tunnel", "Disconnect failed: ${e.message}")
+            AppLog.add(
+                "tunnel",
+                "Disconnect failed: " +
+                    SafeError.sanitize(e.message),
+            )
             TunnelActionOutcome(
                 TunnelActionResult.Failed,
                 e.message ?: "Failed to stop tunnel.",

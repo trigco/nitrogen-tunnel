@@ -55,7 +55,11 @@ object EngineDiagnostics {
 
     fun engineLogs(): List<String> {
         val text = callMobileString("logs") ?: return emptyList()
+        // Sanitized at read from the ring, before any UI or
+        // export sees it: host/IP/UUID never leave the engine
+        // log, locked or not.
         return text.lines().filter { it.isNotBlank() }
+            .map { SafeError.redactIdentifiers(it) }
     }
 
     /** Total download rate across sessions, or null if unavailable. */

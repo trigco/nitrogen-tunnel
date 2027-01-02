@@ -206,6 +206,7 @@ import com.trigco.nitrogen.BuildConfig
 import com.trigco.nitrogen.R
 import com.trigco.nitrogen.core.AppActions
 import com.trigco.nitrogen.core.AppLog
+import com.trigco.nitrogen.core.ConnectLog
 import com.trigco.nitrogen.core.AppShortcuts
 import com.trigco.nitrogen.core.PendingAppAction
 import com.trigco.nitrogen.core.TunnelActionResult
@@ -1364,7 +1365,12 @@ fun NitrogenApp(
                 )
             }
         } catch (e: Exception) {
-            AppLog.add("update", "Auto update check failed: ${e.message}")
+            AppLog.add(
+                "update",
+                "Auto update check failed: " +
+                    com.trigco.nitrogen.core.SafeError
+                        .sanitize(e.message),
+            )
         }
     }
 
@@ -1378,7 +1384,12 @@ fun NitrogenApp(
         if (profile.locked) {
             AppLog.add("tunnel", "State: ${status.state} (locked profile)")
         } else if (status.message.isNotBlank()) {
-            AppLog.add("tunnel", "${status.state}: ${status.message}")
+            AppLog.add(
+                "tunnel",
+                "${status.state}: " +
+                    com.trigco.nitrogen.core.SafeError
+                        .redactIdentifiers(status.message),
+            )
         } else {
             AppLog.add("tunnel", "State: ${status.state}")
         }
@@ -1600,6 +1611,12 @@ fun NitrogenApp(
                 stage == com.trigco.nitrogen.core
                     .OpenVpnErrorStage.NETWORK_UNREACHABLE
             ) {
+                if (action != null) {
+                    ConnectLog.fallback(
+                        "opposite-proto",
+                        stage.name.lowercase(),
+                    )
+                }
                 action?.invoke()
             }
         }
@@ -1627,14 +1644,23 @@ fun NitrogenApp(
     suspend fun measureAutoPings(
         pool: List<DefaultServer>,
     ): Map<String, Int> = withContext(Dispatchers.IO) {
+        ConnectLog.pingSweepStart("auto", pool.size, pool.size)
+        val sweepStartMs = System.currentTimeMillis()
         val gate = Semaphore(24)
-        pool.map { server ->
+        val results = pool.map { server ->
             async {
                 gate.withPermit {
                     server.id to DefaultServers.pingMs(server)
                 }
             }
         }.awaitAll().toMap()
+        val ok = results.values.count { it > 0 }
+        ConnectLog.pingSweepDone(
+            "auto", pool.size, results.size, ok,
+            results.size - ok,
+            System.currentTimeMillis() - sweepStartMs,
+        )
+        results
     }
 
     // Create the ephemeral Auto profile and connect. Returns
@@ -1732,6 +1758,16 @@ fun NitrogenApp(
                         endAutoAllFailed(session)
                         return@launch
                     }
+                    ConnectLog.fallback(
+                        "auto-rotate",
+                        if (markCurrentFailed) {
+                            "server-failed"
+                        } else {
+                            "timer-or-faster"
+                        },
+                        "pool=${pool.size} " +
+                            "failed=${session.failedIds.size}",
+                    )
                     Toast.makeText(
                         context,
                         "Auto: switching to ${next.displayName}…",
@@ -2174,6 +2210,7 @@ fun NitrogenApp(
                 )
                 else -> LogsScreen(
                     locked = profile.locked,
+                    protocol = profile.typeLabel,
                     snackbarHostState = snackbarHostState,
                 )
             }
@@ -3629,7 +3666,12 @@ private fun ImportProfileSheet(
                 e.message ?: "Import failed.",
             )
         }
-        AppLog.add("profile", "Import failed: ${e.message}")
+        AppLog.add(
+            "profile",
+            "Import failed: " +
+                com.trigco.nitrogen.core.SafeError
+                    .sanitize(e.message),
+        )
     }
 
     suspend fun succeed(profile: TunnelProfile) {
@@ -10669,7 +10711,12 @@ private fun ProfileFileCard(
                 }
             } catch (e: Exception) {
                 statusMessage = e.message ?: "Import failed."
-                AppLog.add("profile", "Import failed: ${e.message}")
+                AppLog.add(
+            "profile",
+            "Import failed: " +
+                com.trigco.nitrogen.core.SafeError
+                    .sanitize(e.message),
+        )
             }
         }
     }
@@ -11310,16 +11357,77 @@ private data class LogEntry(
     val count: Int = 1,
 )
 
+// Milliseconds stay visible (v0.8.92): connect stages land
+// tens of ms apart and HH:mm:ss alone hid their order.
 private val logLinePattern = Regex(
-    """^(\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+\[(\w+)]\s*(.*)$""",
+    """^(\d{2}:\d{2}:\d{2}(?:\.\d{3})?)\s+\[(\w+)]\s*(.*)$""",
 )
 private val logTimePattern = Regex(
-    """^(\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+(.*)$""",
+    """^(\d{2}:\d{2}:\d{2}(?:\.\d{3})?)\s+(.*)$""",
 )
 private val logErrorPattern = Regex(
-    """(?i)\b(error|failed|failure|exception|timeout|timed out|""" +
+    """(?i)\b(error|failed|failure|exception|timed out|""" +
         """refused|unreachable|panic|fatal)\b""",
 )
+// key=value diagnostics are not errors by keyword: a healthy
+// line carrying timeout=20s / stageMs=.. must not read ERROR.
+private val logKvPattern = Regex(
+    """\b\w+(?:Ms|ms|timeout|attempt|attempts|count|bytes|""" +
+        """port|mtu|routes|groups|results|ok|dead)=\S+""",
+)
+
+/** Error level: explicit result first, keywords second. */
+private fun isLogError(message: String): Boolean {
+    val lower = message.lowercase()
+    if ("result=error" in lower || "result=failed" in lower ||
+        "stage=failed" in lower || message.startsWith("ERROR")
+    ) {
+        return true
+    }
+    if ("result=ok" in lower || "result=start" in lower ||
+        "result=done" in lower || "result=fired" in lower
+    ) {
+        return false
+    }
+    return logErrorPattern.containsMatchIn(
+        message.replace(logKvPattern, " "),
+    )
+}
+
+/** Milliseconds-of-day for interleave sorting; -1 when absent. */
+private fun logTimeMs(time: String): Long {
+    val parts = time.split(":", ".")
+    if (parts.size < 3) return -1L
+    val h = parts[0].toLongOrNull() ?: return -1L
+    val m = parts[1].toLongOrNull() ?: return -1L
+    val sec = parts[2].toLongOrNull() ?: return -1L
+    val ms = parts.getOrNull(3)?.toLongOrNull() ?: 0L
+    return ((h * 60 + m) * 60 + sec) * 1000 + ms
+}
+
+/**
+ * App + engine lines interleaved by timestamp (stable: equal
+ * or missing times keep source order, missing times inherit
+ * the previous line's time within their own source).
+ */
+private fun mergeLogEntries(
+    appLines: List<String>,
+    engineLines: List<String>,
+): List<LogEntry> {
+    fun timed(lines: List<String>): List<Pair<Long, LogEntry>> {
+        var last = 0L
+        return lines.map { line ->
+            val entry = parseLogLine(line)
+            val at = logTimeMs(entry.time)
+            if (at >= 0) last = at
+            last to entry
+        }
+    }
+    return (timed(appLines) +
+        timed(engineLines.map { "[engine] $it" }))
+        .sortedBy { it.first }
+        .map { it.second }
+}
 
 /** Engine "stream ... ready" chatter: one line per stream/pipe. */
 private fun isStreamReady(message: String): Boolean {
@@ -11334,8 +11442,7 @@ private fun parseLogLine(line: String): LogEntry {
             time = time,
             source = source.lowercase(),
             message = message,
-            isError = logErrorPattern.containsMatchIn(message) ||
-                message.startsWith("ERROR"),
+            isError = isLogError(message),
         )
     }
     if (line.startsWith("[engine] ")) {
@@ -11346,14 +11453,14 @@ private fun parseLogLine(line: String): LogEntry {
             time = timed?.groupValues?.get(1) ?: "",
             source = "engine",
             message = message,
-            isError = logErrorPattern.containsMatchIn(message),
+            isError = isLogError(message),
         )
     }
     return LogEntry(
         time = "",
         source = "app",
         message = line,
-        isError = logErrorPattern.containsMatchIn(line),
+        isError = isLogError(line),
     )
 }
 
@@ -11403,6 +11510,7 @@ private fun collapseLogEntries(entries: List<LogEntry>): List<LogEntry> {
 @Composable
 private fun LogsScreen(
     locked: Boolean = false,
+    protocol: String = "",
     snackbarHostState: SnackbarHostState? = null,
 ) {
     val logScope = rememberCoroutineScope()
@@ -11434,14 +11542,52 @@ private fun LogsScreen(
             delay(3_000)
         }
     }
-    val lines = appLines + engineLines.map { "[engine] $it" }
-    // Copy/share export the raw lines exactly as before.
-    fun dumpAll(): String = lines.joinToString("\n")
+    // Clear hides the engine ring too (no Go clear API): the
+    // cleared snapshot is a cutoff prefix; lines after it are
+    // new and show. Undo restores both buffers.
+    var clearedEngine by remember {
+        mutableStateOf<List<String>>(emptyList())
+    }
+    val visibleEngineLines = if (clearedEngine.isNotEmpty() &&
+        engineLines.size >= clearedEngine.size &&
+        engineLines.subList(0, clearedEngine.size) == clearedEngine
+    ) {
+        engineLines.drop(clearedEngine.size)
+    } else if (clearedEngine.isNotEmpty() &&
+        engineLines == clearedEngine
+    ) {
+        emptyList()
+    } else {
+        engineLines
+    }
+    val lines = appLines +
+        visibleEngineLines.map { "[engine] $it" }
+    // Copy/share: header (version/date/api/proto/locked, no
+    // host or credential) + interleaved raw lines.
+    fun dumpAll(): String {
+        val date = java.text.SimpleDateFormat(
+            "yyyy-MM-dd HH:mm:ss", java.util.Locale.US,
+        ).format(java.util.Date())
+        val header = "Nitrogen Tunnel logs\n" +
+            "version=${BuildConfig.VERSION_NAME} " +
+            "code=${BuildConfig.VERSION_CODE} date=$date " +
+            "api=${Build.VERSION.SDK_INT} " +
+            "proto=${protocol.lowercase()} " +
+            "locked=${if (locked) "yes" else "no"}\n---"
+        val merged = mergeLogEntries(appLines, visibleEngineLines)
+        val body = merged.joinToString("\n") { entry ->
+            val time = entry.time.ifEmpty { "--:--:--.---" }
+            "$time  [${entry.source}] ${entry.message}"
+        }
+        return header + "\n" + body
+    }
     val colors = MaterialTheme.colorScheme
     var copied by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(LogFilter.All) }
-    val entries = remember(lines) {
-        collapseLogEntries(lines.map(::parseLogLine))
+    val entries = remember(appLines, visibleEngineLines) {
+        collapseLogEntries(
+            mergeLogEntries(appLines, visibleEngineLines),
+        )
     }
     val visible = remember(entries, filter) {
         when (filter) {
@@ -11549,9 +11695,11 @@ private fun LogsScreen(
                 )
                 FilledTonalIconButton(
                     onClick = {
-                        // Snapshot first so Undo can restore the buffer
-                        // (engine lines are a separate ring, untouched).
+                        // Snapshot first so Undo can restore both
+                        // buffers (engine ring via cutoff prefix).
                         val clearedLines = AppLog.lines.value
+                        val clearedEngineSnapshot = engineLines
+                        clearedEngine = engineLines
                         AppLog.clear()
                         copied = false
                         logScope.launch {
@@ -11564,6 +11712,11 @@ private fun LogsScreen(
                             )
                             if (result == SnackbarResult.ActionPerformed) {
                                 AppLog.restore(clearedLines)
+                                if (clearedEngine ==
+                                    clearedEngineSnapshot
+                                ) {
+                                    clearedEngine = emptyList()
+                                }
                             }
                         }
                     },
@@ -11757,7 +11910,7 @@ private fun LogEntryRow(entry: LogEntry) {
         )
         Spacer(Modifier.width(10.dp))
         NitrogenText(
-            entry.time.ifEmpty { "--:--:--" },
+            entry.time.ifEmpty { "--:--:--.---" },
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
             ),
@@ -11765,7 +11918,7 @@ private fun LogEntryRow(entry: LogEntry) {
             maxLines = 1,
             softWrap = false,
             modifier = Modifier
-                .widthIn(min = 62.dp)
+                .widthIn(min = 82.dp)
                 .padding(top = 2.dp),
         )
         Surface(

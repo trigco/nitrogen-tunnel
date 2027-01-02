@@ -249,6 +249,7 @@ class Socks5ProxyServer(
         check(!running) { "Proxy already running" }
         val socket = ServerSocket()
         socket.reuseAddress = true
+        socket.receiveBufferSize = 512 * 1024
         socket.bind(InetSocketAddress(bindAddress, port), 64)
         serverSocket = socket
         running = true
@@ -295,6 +296,8 @@ class Socks5ProxyServer(
             }
             client.soTimeout = HANDSHAKE_TIMEOUT_MS
             client.tcpNoDelay = true
+            client.receiveBufferSize = 512 * 1024
+            client.sendBufferSize = 512 * 1024
             val input = PushbackInputStream(
                 BufferedInputStream(client.getInputStream()), 1,
             )
@@ -560,6 +563,8 @@ class Socks5ProxyServer(
         val address = network.getAllByName(host).firstOrNull()
             ?: throw IOException("Could not resolve $host")
         val socket = Socket()
+        socket.receiveBufferSize = 512 * 1024
+        socket.sendBufferSize = 512 * 1024
         clientSockets += socket
         try {
             network.bindSocket(socket)
@@ -597,6 +602,8 @@ class Socks5ProxyServer(
             return connectViaVpn(host, port)
         }
         val upstream = Socket()
+        upstream.receiveBufferSize = 512 * 1024
+        upstream.sendBufferSize = 512 * 1024
         clientSockets += upstream
         try {
             upstream.connect(
@@ -684,7 +691,7 @@ class Socks5ProxyServer(
     }
 
     private fun pump(input: InputStream, output: OutputStream, counter: AtomicLong) {
-        val buffer = ByteArray(16 * 1024)
+        val buffer = ByteArray(64 * 1024)
         try {
             while (true) {
                 val read = input.read(buffer)
@@ -758,7 +765,7 @@ object HotspotProxy {
             publish(lastError = "")
             AppLog.add(
                 "hotspot",
-                "Proxy started on ${hotspot.address.hostAddress}:$port " +
+                "Proxy started on hotspot:$port " +
                     "(${hotspot.name})",
             )
             Result.success(Unit)

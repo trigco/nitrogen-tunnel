@@ -535,6 +535,12 @@ data class DefaultXrayProfile(
     val dnsTransport: String = "udp",
     /** "auto" or one record name; DNSTT forces TXT. */
     val dnsRecord: String = "auto",
+    /** DNSTT upstream: "raw" | "socks5" | "ssh" ("" = raw). */
+    val dnsUpstream: String = "",
+    /** SSH-upstream SlowDNS account (connect-only secret). */
+    val dnsSshUsername: String = "",
+    val dnsSshPassword: String = "",
+    val dnsSshHostKeyFingerprint: String = "",
     val sni: String = "",
     val wsHost: String = "",
     val wsPath: String = "",
@@ -929,8 +935,11 @@ object DefaultServers {
                 }
             }
             out.toString(Charsets.UTF_8.name())
-        } finally {
+        } catch (e: Exception) {
+            // Error path only: success keeps the connection
+            // in the pool for the next fetch (keep-alive).
             conn.disconnect()
+            throw e
         }
         val sessionKey = SecretKeySpec(
             MessageDigest.getInstance("SHA-256").digest(
@@ -1242,32 +1251,30 @@ object DefaultServers {
      * and provider server codes never show in the app, even
      * from an older cached payload. Country + city only.
      */
-    internal fun cleanServerLabel(raw: String): String = raw
-        .replace(
-            Regex(
-                "\\s*·\\s*Proton\\s+[A-Z]{2}[A-Z0-9-]*#\\d+",
-                RegexOption.IGNORE_CASE,
-            ), "",
-        )
-        .replace(
-            Regex("\\bProton VPN\\b\\s*·?\\s*",
-                RegexOption.IGNORE_CASE), "",
-        )
-        .replace(
-            Regex("\\bVPN ?Gate\\b\\s*",
-                RegexOption.IGNORE_CASE), "",
-        )
-        .replace(
-            Regex("\\bVPNBook\\b\\s*",
-                RegexOption.IGNORE_CASE), "",
-        )
-        .replace(
-            Regex(
-                "^Free\\s+(\\d+)(\\s*·\\s*(TCP|UDP)\\s*\\d+)?$",
-                RegexOption.IGNORE_CASE,
-            ), "$1",
-        )
-        .replace(Regex("\\s{2,}"), " ").trim()
+    private val cleanLabelRegexes = listOf(
+        Regex(
+            "\\s*·\\s*Proton\\s+[A-Z]{2}[A-Z0-9-]*#\\d+",
+            RegexOption.IGNORE_CASE,
+        ) to "",
+        Regex(
+            "\\bProton VPN\\b\\s*·?\\s*",
+            RegexOption.IGNORE_CASE,
+        ) to "",
+        Regex("\\bVPN ?Gate\\b\\s*", RegexOption.IGNORE_CASE) to "",
+        Regex("\\bVPNBook\\b\\s*", RegexOption.IGNORE_CASE) to "",
+        Regex(
+            "^Free\\s+(\\d+)(\\s*·\\s*(TCP|UDP)\\s*\\d+)?$",
+            RegexOption.IGNORE_CASE,
+        ) to "$1",
+    )
+
+    private val cleanLabelSpaceRegex = Regex("\\s{2,}")
+
+    internal fun cleanServerLabel(raw: String): String =
+        cleanLabelRegexes.fold(raw) { acc, (regex, repl) ->
+            acc.replace(regex, repl)
+        }
+        .replace(cleanLabelSpaceRegex, " ").trim()
         .trimEnd('·', '-', ' ')
 
     internal fun parseRoot(root: JSONObject): DefaultServerList {
@@ -2271,6 +2278,14 @@ object DefaultServers {
             ) {
                 continue
             }
+            val dnsUpstream = first(
+                "dnsUpstream", "dns_upstream",
+            ).trim().lowercase()
+            if (dnsUpstream !in
+                setOf("", "raw", "socks5", "ssh")
+            ) {
+                continue // unknown upstream: reject, no silent raw
+            }
             out += DefaultXrayProfile(
                 id = first("id").ifEmpty { "xray-$i" },
                 name = first("name", "title").ifEmpty { "Xray server" },
@@ -2296,6 +2311,16 @@ object DefaultServers {
                 ).trim(),
                 dnsTransport = dnsTransport,
                 dnsRecord = dnsRecord,
+                dnsUpstream = dnsUpstream,
+                dnsSshUsername = first(
+                    "dnsSshUsername", "dns_ssh_username",
+                ),
+                dnsSshPassword = first(
+                    "dnsSshPassword", "dns_ssh_password",
+                ),
+                dnsSshHostKeyFingerprint = first(
+                    "dnsSshHostKeyFingerprint",
+                ).trim(),
                 sni = first("sni").trim(),
                 wsHost = first("wsHost", "ws_host").trim(),
                 wsPath = first("wsPath", "ws_path").trim(),

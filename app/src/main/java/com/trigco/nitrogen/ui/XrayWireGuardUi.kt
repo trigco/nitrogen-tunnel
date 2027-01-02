@@ -207,6 +207,14 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
     var dnsUpstream by mutableStateOf(
         profile.xrayDnsUpstream.ifBlank { "raw" },
     )
+    // SSH-upstream SlowDNS account: secrets, so locked
+    // values never enter form state (build keeps base).
+    var dnsSshUsername by mutableStateOf(
+        if (profile.locked) "" else profile.xrayDnsSshUsername,
+    )
+    var dnsSshPassword by mutableStateOf(
+        if (profile.locked) "" else profile.xrayDnsSshPassword,
+    )
     var sni by mutableStateOf(profile.xraySni)
     var wsHost by mutableStateOf(profile.xrayWsHost)
     var wsPath by mutableStateOf(profile.xrayWsPath)
@@ -515,7 +523,33 @@ class XrayForm(profile: TunnelProfile = TunnelProfile()) {
             },
             xrayDnsTransport = dnsTransport,
             xrayDnsRecord = dnsRecord,
-            xrayDnsUpstream = dnsUpstream,
+            xrayDnsUpstream = if (overDns &&
+                dnsEngine == "dnstt"
+            ) {
+                dnsUpstream
+            } else {
+                ""
+            },
+            xrayDnsSshUsername = when {
+                base.locked -> base.xrayDnsSshUsername
+                overDns && dnsEngine == "dnstt" &&
+                    dnsUpstream == "ssh" -> dnsSshUsername
+                else -> ""
+            },
+            xrayDnsSshPassword = when {
+                base.locked -> base.xrayDnsSshPassword
+                overDns && dnsEngine == "dnstt" &&
+                    dnsUpstream == "ssh" -> dnsSshPassword
+                else -> ""
+            },
+            xrayDnsSshHostKeyFingerprint = if (overDns &&
+                dnsEngine == "dnstt" &&
+                dnsUpstream == "ssh"
+            ) {
+                base.xrayDnsSshHostKeyFingerprint
+            } else {
+                ""
+            },
             xraySni = sni.trim(),
             xrayWsHost = wsHost.trim(),
             xrayWsPath = wsPath.trim(),
@@ -1589,6 +1623,53 @@ fun XrayFormFields(
                 if (it == "dnstt") form.dnsRecord = "txt"
             }
         }
+        if (underlay == "dnstt") {
+            XwSheetSelect(
+                "SlowDNS upstream",
+                listOf(
+                    "raw" to "Xray server (provider account)",
+                    "ssh" to "SSH (SlowDNS account)",
+                    "socks5" to "SOCKS5 (own server)",
+                ),
+                form.dnsUpstream,
+            ) { form.dnsUpstream = it }
+            NitrogenText(
+                when (form.dnsUpstream) {
+                    "ssh" -> "Provider upstream is SSH. " +
+                        "The Xray link address/port are " +
+                        "dialled through SSH and must " +
+                        "match the Xray server."
+                    "socks5" -> "Only for your own DNSTT " +
+                        "server whose upstream is SOCKS5."
+                    else -> "Raw: link address/port are " +
+                        "ignored by DNSTT and must match " +
+                        "the provider upstream. WS+TLS " +
+                        "needs a TLS upstream port; " +
+                        "plain WS needs the plain port."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme
+                    .onSurfaceVariant,
+            )
+            if (!locked && form.dnsUpstream == "ssh") {
+                XwField(
+                    form.dnsSshUsername,
+                    { form.dnsSshUsername = it },
+                    "SlowDNS SSH username",
+                )
+                SecretTextField(
+                    value = form.dnsSshPassword,
+                    onValueChange = {
+                        form.dnsSshPassword = it
+                    },
+                    label = "SlowDNS SSH password",
+                    secretName = "SlowDNS SSH password",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp),
+                )
+            }
+        }
         if (!locked && underlay != "direct") {
             XwField(
                 form.dnsDomain, { form.dnsDomain = it },
@@ -1618,16 +1699,6 @@ fun XrayFormFields(
                 placeholder = "Auto",
                 supporting = "Blank = auto resolver",
             )
-            if (underlay == "dnstt") {
-                XwSheetSelect(
-                    "SlowDNS upstream",
-                    listOf(
-                        "raw" to "Xray server (provider account)",
-                        "socks5" to "SOCKS5 (own server)",
-                    ),
-                    form.dnsUpstream,
-                ) { form.dnsUpstream = it }
-            }
             XwSheetSelect(
                 "Resolver transport",
                 XRAY_DNS_TRANSPORTS,

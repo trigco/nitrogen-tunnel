@@ -103,6 +103,7 @@ class OpenVpnRelay(
         }
         val socket = ServerSocket()
         socket.reuseAddress = true
+        socket.receiveBufferSize = 512 * 1024
         socket.bind(InetSocketAddress("127.0.0.1", 0))
         server = socket
         running = true
@@ -146,6 +147,8 @@ class OpenVpnRelay(
         var upstream: Socket? = null
         try {
             client.tcpNoDelay = true
+            client.receiveBufferSize = 512 * 1024
+            client.sendBufferSize = 512 * 1024
             val up = dialUpstream()
             lastError = null
             AppLog.add(
@@ -290,6 +293,8 @@ class OpenVpnRelay(
         val bare = OpenVpnConfig.bareHost(host)
         val socket = Socket()
         socket.tcpNoDelay = true
+        socket.receiveBufferSize = 512 * 1024
+        socket.sendBufferSize = 512 * 1024
         // Protect BEFORE connect so the socket bypasses our own TUN.
         // No host in the log: it may be a locked profile's.
         if (!vpnService.protect(socket)) {
@@ -590,7 +595,7 @@ class OpenVpnRelay(
         output: OutputStream,
         onBytes: (Int) -> Unit,
     ) {
-        val buffer = ByteArray(32 * 1024)
+        val buffer = ByteArray(64 * 1024)
         try {
             while (true) {
                 val read = input.read(buffer)
