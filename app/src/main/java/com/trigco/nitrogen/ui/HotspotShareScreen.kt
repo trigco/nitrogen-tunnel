@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.CardDefaults
@@ -51,19 +50,16 @@ import androidx.compose.ui.unit.dp
 import com.trigco.nitrogen.core.HotspotDetector
 import com.trigco.nitrogen.core.HotspotInterface
 import com.trigco.nitrogen.core.HotspotProxy
-import com.trigco.nitrogen.core.RootNat
 import com.trigco.nitrogen.core.TunnelState
 import com.trigco.nitrogen.ui.theme.LocalPresetPersonality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Hotspot share tool (v0.8.16). Honest copy throughout: Android
  * tethering bypasses the VPN, proxy mode needs a client-side proxy
- * setting, root mode is the only full-route option and runs only
- * on an explicit tap behind the system root prompt.
+ * setting.
  */
 @Composable
 fun HotspotShareScreen(
@@ -85,21 +81,11 @@ fun HotspotShareScreen(
     val personality = LocalPresetPersonality.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
 
     val proxyState by HotspotProxy.state.collectAsState()
     var hotspot by remember { mutableStateOf<HotspotInterface?>(null) }
     var tunInterface by remember { mutableStateOf<String?>(null) }
-    // Last seen values so root-rule cleanup still works after the
-    // hotspot/VPN (and their interfaces) have gone down.
-    var lastHotspot by remember { mutableStateOf<HotspotInterface?>(null) }
-    var lastTunInterface by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableStateOf(0) }
-    val rootDetected = remember { RootNat.suDetected() }
-    var rootApplied by remember { mutableStateOf(false) }
-    var rootBusy by remember { mutableStateOf(false) }
-    var rootMessage by remember { mutableStateOf("") }
-    var showRootConfirm by remember { mutableStateOf(false) }
     var copiedLabel by remember { mutableStateOf("") }
 
     // Re-detect while open so turning the hotspot on/off (or the VPN
@@ -112,10 +98,6 @@ fun HotspotShareScreen(
             }
             hotspot = detected.first
             tunInterface = detected.second
-            if (detected.first != null) lastHotspot = detected.first
-            if (detected.second != null) {
-                lastTunInterface = detected.second
-            }
             delay(3_000)
         }
     }
@@ -232,7 +214,6 @@ fun HotspotShareScreen(
                                 when {
                                     proxyState.running ->
                                         "Sharing via proxy"
-                                    rootApplied -> "Sharing via root NAT"
                                     else -> "Not sharing yet"
                                 },
                                 style = MaterialTheme.typography.titleLarge,
@@ -264,8 +245,7 @@ fun HotspotShareScreen(
                         "Android hotspot traffic bypasses the VPN by " +
                             "design — clients normally get your direct " +
                             "connection. Proxy mode below routes clients " +
-                            "that set a proxy through Nitrogen; root " +
-                            "mode routes the whole hotspot subnet.",
+                            "that set a proxy through Nitrogen.",
                         style = MaterialTheme.typography.bodySmall,
                         color = heroForeground().copy(alpha = 0.9f),
                     )
@@ -348,7 +328,7 @@ fun HotspotShareScreen(
 
             // Proxy mode.
             HotspotCard {
-                SectionRow(NitrogenIcons.Share, "2 · Proxy mode (no root)")
+                SectionRow(NitrogenIcons.Share, "2 · Proxy mode")
                 NitrogenText(
                     "SOCKS5 + HTTP CONNECT on one port, forwarded " +
                         "through the " +
@@ -521,178 +501,10 @@ fun HotspotShareScreen(
                 )
             }
 
-            // Root mode.
-            HotspotCard {
-                SectionRow(NitrogenIcons.Shield, "3 · Root mode (optional)")
-                if (!rootDetected) {
-                    NitrogenText(
-                        "No root (su) detected on this device, so full-" +
-                            "subnet routing is unavailable. Proxy mode " +
-                            "above is the no-root route.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                } else {
-                    NitrogenText(
-                        "Full route: iptables NAT forwards the whole " +
-                            "hotspot subnet into the VPN TUN, so clients " +
-                            "need no proxy setting. Rules are tagged " +
-                            "and removed exactly by the button below. " +
-                            "Nothing runs until you tap and approve the " +
-                            "system root prompt.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    NitrogenText(
-                        "Hotspot: ${hotspot?.subnetCidr ?: "not detected"} · " +
-                            "TUN: ${tunInterface ?: "VPN not up"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (rootMessage.isNotBlank()) {
-                        NitrogenText(
-                            rootMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PillButton(
-                            text = if (rootApplied) {
-                                "Root routing on"
-                            } else {
-                                "Enable root routing"
-                            },
-                            icon = NitrogenIcons.Shield,
-                            height = 52.dp,
-                            enabled = !rootBusy && !rootApplied &&
-                                hotspot != null && tunInterface != null,
-                            modifier = Modifier.weight(1.2f),
-                            onClick = { showRootConfirm = true },
-                        )
-                        PillButton(
-                            text = "Remove root rules",
-                            icon = NitrogenIcons.Delete,
-                            kind = PillKind.Outlined,
-                            height = 52.dp,
-                            enabled = !rootBusy &&
-                                (hotspot ?: lastHotspot) != null &&
-                                (tunInterface ?: lastTunInterface) != null,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val detected = hotspot ?: lastHotspot
-                                val tun = tunInterface ?: lastTunInterface
-                                if (detected != null && tun != null) {
-                                    rootBusy = true
-                                    scope.launch {
-                                        val result = withContext(
-                                            Dispatchers.IO,
-                                        ) {
-                                            RootNat.runAsRoot(
-                                                RootNat.removeCommands(
-                                                    detected, tun,
-                                                ),
-                                            )
-                                        }
-                                        rootBusy = false
-                                        rootApplied = false
-                                        rootMessage = if (result.success) {
-                                            "Root rules removed."
-                                        } else {
-                                            "Cleanup: ${result.output}"
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    NitrogenText(
-                        "Best-effort: some OEM kernels/routing policies " +
-                            "still keep tethered traffic off the TUN. " +
-                            "If clients lose internet, remove the rules " +
-                            "and use proxy mode.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-            }
-
             Spacer(Modifier.height(8.dp))
         }
     }
 
-    if (showRootConfirm) {
-        AlertDialog(
-            onDismissRequest = { showRootConfirm = false },
-            shape = RoundedCornerShape(32.dp),
-            containerColor = colors.surfaceContainerHigh,
-            icon = {
-                IconBadge(
-                    NitrogenIcons.Shield, size = 44.dp,
-                    container = colors.errorContainer,
-                    content = colors.onErrorContainer,
-                    accent = colors.error,
-                )
-            },
-            title = {
-                NitrogenText(
-                    "Enable root routing?",
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            text = {
-                NitrogenText(
-                    "This asks for root and adds iptables NAT rules " +
-                        "routing ${hotspot?.subnetCidr} into " +
-                        "${tunInterface ?: "the VPN TUN"}. " +
-                        "Rules are tagged \"nitrogen-hotspot\" and " +
-                        "the Remove button deletes exactly those " +
-                        "rules. No root command runs without this tap " +
-                        "and the system root prompt.",
-                )
-            },
-            confirmButton = {
-                PillButton(
-                    text = "Ask root & enable",
-                    icon = NitrogenIcons.Shield,
-                    height = 48.dp,
-                    onClick = {
-                        showRootConfirm = false
-                        val detected = hotspot
-                        val tun = tunInterface
-                        if (detected != null && tun != null) {
-                            rootBusy = true
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    RootNat.runAsRoot(
-                                        RootNat.applyCommands(detected, tun),
-                                    )
-                                }
-                                rootBusy = false
-                                rootApplied = result.success
-                                rootMessage = if (result.success) {
-                                    "Root routing enabled for " +
-                                        "${detected.subnetCidr} → $tun."
-                                } else {
-                                    "Root routing failed: ${result.output}"
-                                }
-                            }
-                        }
-                    },
-                )
-            },
-            dismissButton = {
-                PillButton(
-                    text = "Cancel",
-                    kind = PillKind.Outlined,
-                    height = 48.dp,
-                    onClick = { showRootConfirm = false },
-                )
-            },
-        )
-    }
 }
 
 @Composable

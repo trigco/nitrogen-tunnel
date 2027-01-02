@@ -413,10 +413,17 @@ object Updater {
             .map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
 
     /**
-     * Downloads [asset] into cacheDir/updates, reporting 0f..1f progress
-     * (or -1f when the size is unknown). When the manifest published a
-     * SHA-256, the download is verified while streaming; a mismatch
-     * deletes the file and throws. Returns the downloaded file.
+     * Downloads [asset] into cacheDir/updates, reporting 0f..1f
+     * progress (or -1f when size unknown).
+     *
+     * Resume + reinstall: a verified APK already in cache is
+     * returned as-is (no re-download when the user retries install),
+     * and an interrupted download keeps its `.part` file so the
+     * next attempt resumes with an HTTP Range request instead of
+     * starting over. A server that ignores Range (200 instead of
+     * 206) simply restarts the file. SHA-256, when published, is
+     * verified over the whole file including the resumed prefix;
+     * a mismatch deletes both files and throws.
      */
     suspend fun download(
         context: Context,
@@ -424,10 +431,6 @@ object Updater {
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Every version downloads under a new filename; without
-        // pruning, each in-app update left another ~7MB APK in
-        // cache forever (owner report). Keep only this download.
-        dir.listFiles()?.forEach { it.delete() }
         // Asset name is server-supplied: basename only, so a
         // "../../" name can never write outside updates/.
         val safeName = asset.name
@@ -438,65 +441,203 @@ object Updater {
             .ifBlank { "nitrogen-tunnel-update" }
             .let { if (it.endsWith(".apk", true)) it else "$it.apk" }
         val target = File(dir, safeName)
+        val part = File(dir, "$safeName.part")
+        val meta = File(dir, "$safeName.meta")
+        // Identity binding: cached/resumed bytes are only trusted
+        // for the exact URL+SHA+size they were downloaded from.
+        val identity = asset.downloadUrl + "\n" + asset.sha256 +
+            "\n" + asset.sizeBytes
+        if ((target.exists() || part.exists()) &&
+            (!meta.isFile || meta.readText() != identity)
+        ) {
+            target.delete(); part.delete()
+        }
+        meta.writeText(identity)
         require(
             target.canonicalPath.startsWith(
                 dir.canonicalPath + File.separator,
             ),
         ) { "Invalid update file name" }
-        val connection = (URL(asset.downloadUrl).openConnection() as HttpURLConnection).apply {
+        // Prune other versions, keep this asset's APK/.part.
+        dir.listFiles()?.forEach {
+            if (it != target && it != part && it != meta) it.delete()
+        }
+        // Reinstall from cache: complete + verified, no network.
+        if (target.isFile && target.length() > 0 &&
+            (asset.sizeBytes <= 0 || target.length() == asset.sizeBytes) &&
+            (asset.sha256.isBlank() ||
+                sha256Matches(sha256Hex(target), asset.sha256))
+        ) {
+            onProgress(1f)
+            return@withContext target
+        }
+        if (target.exists()) target.delete()
+        // A .part at/over the published size cannot resume.
+        if (asset.sizeBytes > 0 && part.length() >= asset.sizeBytes) {
+            part.delete()
+        }
+        val resumeFrom = if (part.isFile) part.length() else 0L
+        val connection = (URL(asset.downloadUrl).openConnection()
+            as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 60_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "NitrogenTunnel-Android")
+            setRequestProperty("Accept-Encoding", "identity")
+            if (resumeFrom > 0) {
+                setRequestProperty("Range", "bytes=$resumeFrom-")
+            }
         }
         try {
             val code = connection.responseCode
+            if (code == 416) {
+                // Stale .part at/over real size: drop it so the
+                // next tap starts fresh instead of looping.
+                part.delete()
+                throw IllegalStateException(
+                    "Download restarted — tap again.",
+                )
+            }
             if (code !in 200..299) {
                 throw IllegalStateException("Download failed: HTTP $code")
             }
-            val total = connection.contentLengthLong.takeIf { it > 0 } ?: asset.sizeBytes
+            val rangeStart = connection.getHeaderField("Content-Range")
+                ?.substringAfter("bytes ", "")?.substringBefore("-")
+                ?.toLongOrNull()
+            val appending = resumeFrom > 0 && code == 206 &&
+                rangeStart == resumeFrom
+            val total = when {
+                asset.sizeBytes > 0 -> asset.sizeBytes
+                appending && connection.contentLengthLong > 0 ->
+                    resumeFrom + connection.contentLengthLong
+                else -> connection.contentLengthLong
+            }
+            if (code == 206 && !appending) {
+                part.delete()
+                throw IllegalStateException(
+                    "Download restarted — tap again.",
+                )
+            }
             val digest = MessageDigest.getInstance("SHA-256")
-            connection.inputStream.use { input ->
-                target.outputStream().use { output ->
+            var downloaded = 0L
+            if (appending) {
+                part.inputStream().use { input ->
                     val buffer = ByteArray(64 * 1024)
-                    var downloaded = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+                downloaded = resumeFrom
+                onProgress(
+                    if (total > 0) downloaded.toFloat() / total else -1f,
+                )
+            }
+            connection.inputStream.use { input ->
+                java.io.FileOutputStream(part, appending).use { output ->
+                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
                         downloaded += read
-                        onProgress(if (total > 0) downloaded.toFloat() / total else -1f)
+                        onProgress(
+                            if (total > 0) {
+                                downloaded.toFloat() / total
+                            } else {
+                                -1f
+                            },
+                        )
                     }
                 }
+            }
+            if (downloaded <= 0) {
+                part.delete()
+                throw IllegalStateException("Download failed: empty file")
+            }
+            if (total > 0 && downloaded != total) {
+                // Keep .part: next tap resumes from here.
+                throw IllegalStateException(
+                    "Download incomplete — tap again to resume.",
+                )
             }
             if (asset.sha256.isNotBlank() &&
                 !sha256Matches(digest.digest().toHex(), asset.sha256)
             ) {
+                part.delete()
                 throw IllegalStateException(
                     "Downloaded file failed SHA-256 verification — " +
                         "the download may be corrupted. Please retry.",
                 )
             }
-        } catch (e: Exception) {
-            target.delete()
-            throw e
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+            }
         } finally {
             connection.disconnect()
         }
         target
     }
 
+    /** SHA-256 hex of a whole file, streamed. */
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().toHex()
+    }
+
     /**
-     * Deletes downloaded update APKs from cacheDir/updates. Called
-     * on app start: a leftover APK is either already installed
-     * (this build) or stale, and each one is ~7MB of cache the
-     * owner noticed growing with every in-app update.
+     * Prunes cacheDir/updates on app start, but keeps an APK newer
+     * than the installed build (and its .part) so a dismissed or
+     * failed install can be retried from cache without downloading
+     * again. Installed/stale APKs are deleted.
      */
     fun cleanupUpdateCache(context: Context) {
         try {
-            File(context.cacheDir, "updates").listFiles()
-                ?.forEach { it.delete() }
+            val installedCode = try {
+                val info = installedInfo(
+                    context.packageManager, context.packageName,
+                )
+                @Suppress("DEPRECATION")
+                info?.versionCode ?: 0
+            } catch (_: Exception) {
+                0
+            }
+            val files = File(context.cacheDir, "updates")
+                .listFiles()?.toList().orEmpty()
+            val newestPart = files.filter {
+                it.name.endsWith(".part")
+            }.maxByOrNull { it.lastModified() }
+            files.forEach { file ->
+                if (file.name.endsWith(".part")) {
+                    val sibling = File(
+                        file.parentFile,
+                        file.name.removeSuffix(".part"),
+                    )
+                    if (file != newestPart || sibling.exists()) {
+                        file.delete()
+                    }
+                    return@forEach
+                }
+                val code = try {
+                    @Suppress("DEPRECATION")
+                    archiveInfo(context.packageManager, file)
+                        ?.versionCode ?: 0
+                } catch (_: Exception) {
+                    0
+                }
+                if (code <= installedCode) file.delete()
+            }
         } catch (_: Exception) {
         }
     }

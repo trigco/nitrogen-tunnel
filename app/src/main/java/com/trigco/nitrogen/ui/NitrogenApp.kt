@@ -5556,7 +5556,7 @@ private fun HomeScreen(
                         )
                         NitrogenText(
                             "Share the tunnel with hotspot " +
-                                "clients via proxy (or root NAT) " +
+                                "clients via proxy " +
                                 "— every profile type.",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -8491,8 +8491,7 @@ private fun SettingsScreen(
                         NitrogenText(
                             "Android hotspot clients bypass " +
                                 "the VPN. Share the tunnel via " +
-                                "a local proxy, or root NAT " +
-                                "if available — works with DNS " +
+                                "a local proxy — works with DNS " +
                                 "and OpenVPN profiles.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,

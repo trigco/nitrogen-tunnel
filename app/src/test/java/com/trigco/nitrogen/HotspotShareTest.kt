@@ -2,7 +2,6 @@ package com.trigco.nitrogen
 
 import com.trigco.nitrogen.core.HotspotDetector
 import com.trigco.nitrogen.core.HotspotInterface
-import com.trigco.nitrogen.core.RootNat
 import com.trigco.nitrogen.core.Socks5ProxyServer
 import java.io.InputStream
 import java.net.Inet4Address
@@ -12,12 +11,11 @@ import java.net.Socket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * v0.8.16 hotspot share: detector scoring, subnet math, root
- * command shape, and the SOCKS5/HTTP-CONNECT proxy relaying
+ * v0.8.16 hotspot share: detector scoring, subnet math, and the
+ * SOCKS5/HTTP-CONNECT proxy relaying
  * through a fake upstream SOCKS server into an echo server.
  */
 class HotspotShareTest {
@@ -61,39 +59,6 @@ class HotspotShareTest {
         assertFalse(
             hotspot.contains(InetAddress.getByName("192.168.44.77")),
         )
-    }
-
-    @Test
-    fun rootCommandsAreTaggedAndReversible() {
-        val hotspot = HotspotInterface(
-            name = "ap0",
-            address = InetAddress.getByName("192.168.43.1")
-                as Inet4Address,
-            prefixLength = 24,
-        )
-        val apply = RootNat.applyCommands(hotspot, "tun0")
-        val remove = RootNat.removeCommands(hotspot, "tun0")
-        assertTrue(apply.all { it.contains("nitrogen-hotspot") ||
-            it.startsWith("sysctl") })
-        assertTrue(apply.any { it.contains("MASQUERADE") })
-        assertTrue(remove.all { it.contains(" -D ") })
-        assertTrue(remove.any { it.contains("192.168.43.0/24") })
-    }
-
-    @Test
-    fun rootCommandsRejectShellInjection() {
-        val evil = HotspotInterface(
-            name = "ap0; rm -rf /",
-            address = InetAddress.getByName("192.168.43.1")
-                as Inet4Address,
-            prefixLength = 24,
-        )
-        try {
-            RootNat.applyCommands(evil, "tun0")
-            fail("Expected IllegalArgumentException")
-        } catch (_: IllegalArgumentException) {
-            // expected
-        }
     }
 
     // ---- Proxy relay through fake upstream SOCKS -------------------

@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * get the carrier/Wi-Fi uplink directly, never the TUN. There is no
  * public API to change that. The two workable routes are:
  *
- *  1. Proxy mode (no root): a SOCKS5 + HTTP CONNECT proxy bound to
+ *  Proxy mode: a SOCKS5 + HTTP CONNECT proxy bound to
  *     the hotspot interface address. DNS profiles forward through
  *     the tunnel's own SOCKS endpoint (127.0.0.1:1080); OpenVPN
  *     profiles bind each proxy socket to the VPN network so it
@@ -40,9 +40,6 @@ import kotlinx.coroutines.flow.asStateFlow
  *     CONNECT, or a SOCKS5 setting inside apps like Telegram).
  *     If the tunnel is down the upstream simply refuses — traffic
  *     never falls back to a direct connection.
- *  2. Root mode (optional, explicit tap only): iptables NAT rules
- *     forwarding the tethered subnet into the TUN interface, fully
- *     reversible from the same screen.
  */
 
 /** One detected hotspot/tethering interface. */
@@ -160,7 +157,7 @@ object HotspotDetector {
         return found.sortedByDescending { it.first }.map { it.second }
     }
 
-    /** TUN interface name while the VPN is up (root mode), or null. */
+    /** TUN interface name while the VPN is up, or null. */
     fun detectTunInterface(): String? {
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
@@ -806,127 +803,5 @@ object HotspotProxy {
             lastError = lastError ?: _state.value.lastError,
             viaVpn = viaVpn && current?.running == true,
         )
-    }
-}
-
-/**
- * Optional root NAT routing. Detection is passive (su binary
- * presence only — never executes anything). Rules are applied and
- * removed ONLY from explicit UI taps, are tagged with an iptables
- * comment, checked with -C before -A, and deleted with the exact
- * inverse -D commands on cleanup.
- */
-object RootNat {
-    private val SU_PATHS = listOf(
-        "/system/bin/su", "/system/xbin/su", "/sbin/su",
-        "/su/bin/su", "/data/adb/magisk/magisk", "/system/bin/magisk",
-    )
-
-    /** Passive su detection; does not execute su (no prompt). */
-    fun suDetected(): Boolean = SU_PATHS.any { path ->
-        try {
-            val file = java.io.File(path)
-            file.exists() && file.canExecute()
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    data class RootResult(val success: Boolean, val output: String)
-
-    private fun validInterface(name: String): Boolean =
-        name.matches(Regex("[A-Za-z0-9_.-]{1,16}"))
-
-    private fun validCidr(cidr: String): Boolean {
-        val parts = cidr.split("/")
-        if (parts.size != 2) return false
-        val prefix = parts[1].toIntOrNull() ?: return false
-        if (prefix !in 0..32) return false
-        val octets = parts[0].split(".")
-        return octets.size == 4 && octets.all {
-            (it.toIntOrNull() ?: -1) in 0..255
-        }
-    }
-
-    /** iptables commands that route [hotspot] subnet into [tun]. */
-    fun applyCommands(hotspot: HotspotInterface, tun: String): List<String> {
-        require(validInterface(hotspot.name) && validInterface(tun))
-        require(validCidr(hotspot.subnetCidr))
-        val subnet = hotspot.subnetCidr
-        val ap = hotspot.name
-        val tag = "-m comment --comment nitrogen-hotspot"
-        return listOf(
-            "sysctl -w net.ipv4.ip_forward=1 || true",
-            "iptables -w -t nat -C POSTROUTING -s $subnet -o $tun $tag " +
-                "-j MASQUERADE 2>/dev/null || " +
-                "iptables -w -t nat -A POSTROUTING -s $subnet -o $tun $tag " +
-                "-j MASQUERADE",
-            "iptables -w -C FORWARD -i $ap -o $tun $tag -j ACCEPT " +
-                "2>/dev/null || " +
-                "iptables -w -A FORWARD -i $ap -o $tun $tag -j ACCEPT",
-            "iptables -w -C FORWARD -i $tun -o $ap " +
-                "-m state --state RELATED,ESTABLISHED $tag -j ACCEPT " +
-                "2>/dev/null || " +
-                "iptables -w -A FORWARD -i $tun -o $ap " +
-                "-m state --state RELATED,ESTABLISHED $tag -j ACCEPT",
-        )
-    }
-
-    /** Exact inverse of [applyCommands] (ip_forward left as-is). */
-    fun removeCommands(hotspot: HotspotInterface, tun: String): List<String> {
-        require(validInterface(hotspot.name) && validInterface(tun))
-        require(validCidr(hotspot.subnetCidr))
-        val subnet = hotspot.subnetCidr
-        val ap = hotspot.name
-        val tag = "-m comment --comment nitrogen-hotspot"
-        return listOf(
-            "iptables -w -t nat -D POSTROUTING -s $subnet -o $tun $tag " +
-                "-j MASQUERADE 2>/dev/null; true",
-            "iptables -w -D FORWARD -i $ap -o $tun $tag -j ACCEPT " +
-                "2>/dev/null; true",
-            "iptables -w -D FORWARD -i $tun -o $ap " +
-                "-m state --state RELATED,ESTABLISHED $tag -j ACCEPT " +
-                "2>/dev/null; true",
-        )
-    }
-
-    /**
-     * Run [commands] via su. Call ONLY from an explicit user tap;
-     * the system root prompt is the consent gate.
-     */
-    fun runAsRoot(commands: List<String>): RootResult {
-        val script = commands.joinToString(" && ") + "; echo NITROGEN_DONE_$?"
-        return try {
-            val process = ProcessBuilder("su", "-c", script)
-                .redirectErrorStream(true)
-                .start()
-            val output = StringBuilder()
-            val reader = Thread {
-                try {
-                    process.inputStream.bufferedReader().forEachLine {
-                        synchronized(output) { output.appendLine(it) }
-                    }
-                } catch (_: Exception) {
-                }
-            }
-            reader.isDaemon = true
-            reader.start()
-            val finished = process.waitFor(
-                30, java.util.concurrent.TimeUnit.SECONDS,
-            )
-            if (!finished) {
-                process.destroyForcibly()
-                return RootResult(false, "Root command timed out")
-            }
-            reader.join(1_000)
-            val text = synchronized(output) { output.toString() }.trim()
-            RootResult(
-                success = process.exitValue() == 0 &&
-                    text.contains("NITROGEN_DONE_0"),
-                output = text,
-            )
-        } catch (e: Exception) {
-            RootResult(false, e.message ?: "su failed")
-        }
     }
 }

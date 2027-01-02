@@ -35,7 +35,7 @@ android {
         // (arm32=411, arm64=412 for v0.8.30). Next release: bump base
         // by 1 and versionName.
         // CI passes -Pabi=...; default is arm64-v8a.
-        val baseVersionCode = 103
+        val baseVersionCode = 104
         val abi = project.findProperty("abi") as String? ?: "arm64-v8a"
         val abiDigit = when (abi) {
             "armeabi-v7a" -> 1
@@ -45,7 +45,9 @@ android {
             )
         }
         versionCode = baseVersionCode * 10 + abiDigit
-        versionName = "0.8.92"
+        versionName = "0.8.93"
+        // App strings are hardcoded EN/BN; drop library locales.
+        resConfigs("en")
         buildConfigField("String", "ABI", "\"$abi\"")
         ndk {
             abiFilters += abi
@@ -157,6 +159,10 @@ android {
             "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:" +
             "!picasa.ini:!*~:pie_openvpn*"
     }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -180,7 +186,6 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.datastore.preferences)
