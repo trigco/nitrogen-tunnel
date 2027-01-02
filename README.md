@@ -1,34 +1,48 @@
 # Nitrogen Tunnel
 
-Optimized Android client for our VayDNS fork
-([trigco/vaydns](https://github.com/trigco/vaydns)) — Kotlin +
-Jetpack Compose + Material 3.
+A fast, premium multi-protocol VPN client for Android — Kotlin, Jetpack Compose and Material 3 Expressive.
 
-## Features (skeleton)
+**Download:** https://app.nitrogen.bond
 
-- **36 DNS record types**, multi-select with rotation / failover:
-  TXT, NULL, CNAME, A, AAAA, MX, NS, SRV, CAA, PTR, DNAME, KX, AFSDB,
-  RT, NAPTR, RP, MINFO, SOA, NSEC, RRSIG, TLSA, SMIMEA, SSHFP, CERT,
-  DS, DNSKEY, OPENPGPKEY, DHCID, IPSECKEY, CSYNC, ZONEMD, SVCB, HTTPS,
-  URI, HINFO, SPF — all on one tunnel domain.
-- Resolver scanner (UI ready, engine pending).
-- UDP / DoH / DoT transport, SOCKS / VPN (TUN) modes.
-- Default profile: `v.nitrogen.bond` (DNSSEC-signed parent zone).
+## Protocols
+
+- **OpenVPN** — own `.ovpn` import, Direct UDP/TCP, HTTP proxy + payload, SOCKS5, SSL/SNI, certificate/password/OTP auth, built-in OpenVPN3 core
+- **WireGuard** — `.conf` import/paste, built-in wireguard-go
+- **Xray** — VLESS, VMess, Trojan, Shadowsocks, SOCKS, HTTP, WireGuard and Hysteria2 outbounds; RAW/WS/gRPC/XHTTP/mKCP transports; TLS/uTLS/Reality; subscriptions (links, JSON, SIP008, Clash); DNS underlay (Direct / Nitrogen engine / DNSTT-SlowDNS)
+- **SSH** — Direct, payload, HTTP/SOCKS proxy, SSL/SNI, WebSocket, SlowDNS, UDP gateway
+- **DNS tunnel** — multi-record DNS transport with UDP/DoH/DoT resolvers
+
+## Features
+
+- One-tap default servers with country/city search, live ping, favourites and auto-best
+- Profile library: import by file, link or paste; `.nit` profile files
+- Real data probe before "Connected" — no false-connected state
+- Detailed per-protocol logs (connect stages, route, DNS, forwarding)
+- Hotspot sharing, Quick Settings tile, premium notification
+- In-app updater with resume and reinstall from verified cache
+- Bangla + English UI, dark-first brand theme, optional Material You dynamic colour
+- Admin panel for server catalogue, users, bandwidth, announcements and device messages
 
 ## Build
 
-Open in Android Studio, or:
-
 ```bash
-./gradlew assembleDebug
+./gradlew assembleRelease
 ```
 
-## Roadmap
+Release builds are split per ABI (arm64/arm32), R8-minified, with native engines
+(OpenVPN3, Go Xray/WireGuard/DNS) bundled in the APK — nothing is downloaded
+and executed after install.
 
-1. Go core → gomobile AAR (`mobile` package in the fork) and wire
-   `TunnelEngine` to it (replace `StubTunnelEngine`).
-2. Multi-type engine: parallel sessions per record type, health
-   checks, automatic failover.
-3. Resolver × record-type scanner with speed ranking.
-4. TUN mode via tun2socks, per-app proxy, QR/profile import.
-5. Bangla + English UI.
+## Privacy
+
+Nitrogen Tunnel requests only the permissions a VPN client needs
+(internet, network state, foreground service, notifications, wake lock,
+battery-optimization exemption for the user-started tunnel, and install
+permission for its own signed self-update). No accessibility service, no
+device admin, no overlay, and no access to SMS, contacts, call logs or
+location. Verify any download against the SHA-256 published on the
+download page.
+
+## Developer
+
+Md Mominul — Mominul Tech
